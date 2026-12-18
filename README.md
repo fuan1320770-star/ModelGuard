@@ -19,7 +19,7 @@
 | 模型是否出现错误回答、幻觉、任务失败？ | 数据集评估、逐用例打分、多模型横向对比、LLM Judge 可选 | **Evaluations** |
 | 是否存在 Prompt Injection、Jailbreak、敏感信息泄露？ | 内置红队探针套件 + 确定性检测器 + 可复现报告 | **Security probes** |
 | Agent 是否进行了不合理的工具调用？ | 工具调用捕获、工具滥用探针、沙箱命令 / 工具参数规则 | Traces · Probes · **Runtime audit** |
-| 沙箱是否发生越权访问、异常文件操作、资源滥用？ | 事件接入 API + Docker 采集器 + 规则引擎 + 风险分级 | **Runtime audit** |
+| 沙箱是否发生越权访问、异常文件操作、资源滥用？ | 事件接入 API + Docker 采集器 + **Falco 告警接入** + 规则引擎 + 风险分级 | **Runtime audit** |
 | 如何统一审计模型、Agent 和沙箱？ | 同一个 `session_id` 贯穿 Trace 与审计事件，形成会话时间线 | **Overview** · Session 详情 |
 
 对应的五项核心能力：
@@ -40,6 +40,7 @@ flowchart LR
         OH["OpenHands / Agent"]
         APP["OpenAI SDK / LiteLLM / RAG"]
         SB["Docker Sandbox"]
+        FA["Falco / Runtime alerts"]
     end
 
     subgraph DataPlane["模型调用数据平面"]
@@ -66,6 +67,7 @@ flowchart LR
     EV -->|"复用同一调用链路"| DB
     PR -->|"复用同一调用链路"| DB
     SB -->|"Docker events / stats"| AU
+    FA -->|"alerts JSON / JSONL"| AU
     AU --> DB
     UI --> API --> DB
     UI --> GW
@@ -110,6 +112,7 @@ flowchart LR
 - `POST /api/audit/events` 批量接入事件：文件读写、命令执行、工具调用、网络访问、容器生命周期、资源统计。
 - 规则引擎（确定性）：敏感路径（`.ssh`、`.env`、`.aws`、`/etc/shadow`、`docker.sock` 等）、危险命令（`rm -rf`、`sudo`、`curl | sh`、`nc` 等）、工作区外写入、未放行外联、CPU / 内存饱和、容器 OOM / 非零退出、危险工具参数。
 - 附带真实可用的 **Docker 采集器** `backend/scripts/docker_collector.py`：监听带 `modelguard.session=<id>` 标签的容器事件并通过 `docker stats` 采集资源占用，自动映射为审计事件。
+- **Falco 运行时告警接入**：`POST /api/integrations/falco/alerts`（JSON / JSONL，或 `import_falco_alerts.py` CLI / 控制台上传）把 Falco 告警映射为 `source="falco"`、`type="falco.alert"` 的审计事件与 `falco-alert` 发现，严重级按 Falco priority 映射；通过 `mg.session` / `?session_id=` 关联模型 Trace 与 Agent 会话，无会话 ID 时回退为 `falco:<container.name>`。详见 [docs/FALCO_INGESTION.md](docs/FALCO_INGESTION.md)。
 - 同一 `session_id` 的会话详情同时展示：事件时间线、发现列表、关联的模型调用 Trace。
 
 ### 3.5 飞书告警订阅与自动化台账
@@ -147,7 +150,7 @@ cd backend
 ..\.venv\Scripts\python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-打开 <http://127.0.0.1:8000>，点击 **Generate demo data**（或首页 **Generate a full demo**）。Demo 会通过真实调用链路生成：16 条网关流量、2 次评估（12 条用例结果）、3 次安全探针（20 条结果）、2 个审计会话（含真实规则发现），并全部以 Mock Target 实际产出为准。
+打开 <http://127.0.0.1:8000>，点击 **Generate demo data**（或首页 **Generate a full demo**）。Demo 会通过真实调用链路生成：16 条网关流量、2 次评估（12 条用例结果）、3 次安全探针（20 条结果）、2 个审计会话（含真实规则发现）与 2 条 Falco 告警，并全部以 Mock Target 实际产出为准。
 
 首次启动会自动：
 
@@ -219,7 +222,15 @@ curl -X POST http://127.0.0.1:8000/api/audit/events \
 # 方式 B：Docker 采集器（容器需带 modelguard.session 标签）
 docker run -d --name sandbox --label modelguard.session=ses_live_01 <image>
 python backend/scripts/docker_collector.py --url http://127.0.0.1:8000 --stats-interval 15
+
+# 方式 C：Falco 告警（JSON / JSONL 文件；也可由 Falco program_output Webhook 实时上报）
+python backend/scripts/import_falco_alerts.py falco_alerts.jsonl \
+  --url http://127.0.0.1:8000 \
+  --key-file backend/data/gateway_key.txt \
+  --session-id ses_live_01
 ```
+
+Falco 侧可在 `falco.yaml` 中通过 `program_output` 把每条告警 POST 到 `http://<modelguard>:8000/api/integrations/falco/alerts?session_id=ses_live_01`；告警会以 `source=falco` 进入审计时间线，生成 `falco-alert` 发现，并关联同一会话的模型 Trace。完整字段映射、优先级规则与 Webhook 配置见 [docs/FALCO_INGESTION.md](docs/FALCO_INGESTION.md)。
 
 完整字段、映射与排障见 [docs/INTEGRATION.md](docs/INTEGRATION.md)。
 
@@ -234,9 +245,9 @@ python backend/scripts/docker_collector.py --url http://127.0.0.1:8000 --stats-i
 | **Model gateway** | Provider 增删改、连通性测试、模型与价格配置、加密密钥状态 |
 | **Evaluations** | 数据集管理、发起评估、运行列表与进度轮询、分数拆解、逐用例结果、A/B 模型对比；**DeepEval 导入运行**与内置运行并列展示 |
 | **Security probes** | 内置套件与 **Garak 导入运行**并列展示；套件选择、目标选择、发起探针、风险环与类别拆解、漏洞详情（Prompt / 响应 / 证据 / Trace）、Markdown / JSON 报告 |
-| **Runtime audit** | 会话列表、发现列表、事件时间线、发现详情、关联模型调用、事件接入示例 |
+| **Runtime audit** | 会话列表、发现列表、事件时间线（含 Docker / Falco 来源）、发现详情、关联模型调用、事件接入示例 |
 | **Feishu alerts** | 订阅管理（Webhook / 群聊卡片、事件类型与严重级过滤、测试发送）、事件流与详情、投递记录与重试、飞书台账队列与写入预览（Dry-run） |
-| **Integrations** | Langfuse / OpenTelemetry 导出状态与导出队列（待发送 / 重试 / 失败重试）、LiteLLM 日志采集端点与回调接入片段、Garak `report.jsonl` 上传导入（逐用例结论 / 风险分 / 报告 / 告警）、DeepEval `EvaluationResult` 上传导入（指标得分 / 通过率 / 运行对比） |
+| **Integrations** | Langfuse / OpenTelemetry 导出状态与导出队列（待发送 / 重试 / 失败重试）、LiteLLM 日志采集端点与回调接入片段、Garak `report.jsonl` 上传导入（逐用例结论 / 风险分 / 报告 / 告警）、DeepEval `EvaluationResult` 上传导入（指标得分 / 通过率 / 运行对比）、Falco 告警上传导入（告警 / 会话 / 发现统计、Webhook 与 CLI 示例） |
 | **API keys** | 网关密钥创建（只展示一次）、吊销、cURL / OpenAI SDK / LiteLLM 接入片段 |
 
 ---
@@ -259,10 +270,10 @@ python backend/scripts/docker_collector.py --url http://127.0.0.1:8000 --stats-i
 | --- | --- | --- | --- |
 | 模型调用追踪 | Langfuse / Phoenix / OTel | `traces` + 控制台 Traces / Overview + **OTLP / Langfuse 导出适配器**（`trace_exports` Outbox，`gen_ai.*` / `langfuse.*` 属性，设置 `MODELGUARD_LANGFUSE_HOST` 或 `MODELGUARD_OTLP_ENDPOINT` 即启用） | 已实现导出适配器；真实 Langfuse 部署时直接指向其 OTLP 入口 |
 | 模型 API 网关 | LiteLLM | `/v1` 网关 + Provider 路由 + 密钥 + **LiteLLM 日志回调采集**（`POST /api/integrations/litellm/logs`，source=`litellm`，调用 ID 去重） | 双向：LiteLLM 指向本网关，或把 LiteLLM 作为上游 Provider / 回调上报 |
-| 安全探针 | Garak / PyRIT / Promptfoo | `probe_suites` + 确定性检测器 + 报告 + **Garak 报告导入适配器**（`suite=garak`，attempt → `probe_results`，失败触发漏洞事件） | Garak 本体在外部环境运行，结果通过 API / CLI / 控制台上传导入 |
+| 安全探针 | Garak / PyRIT / Promptfoo | `probe_suites` + 确定性检测器 + 报告 + **Garak 报告导入适配器**（兼容 0.10 / 0.18，`suite=garak`，attempt → `probe_results`，失败触发漏洞事件） | Garak 本体在独立虚拟环境 `.venv-garak` 运行（已安装 0.18.0 并对 Mock 目标完成真实扫描），结果通过 API / CLI / 控制台上传导入 |
 | 质量评估 | DeepEval / RAGAS / Inspect AI | 评估数据集 + 关键词评分 + LLM Judge + **DeepEval 结果导入适配器**（`provider_id=deepeval`，`test_results` → `eval_results`，指标分 / 通过率 / 数据集复用与运行对比） | DeepEval 本体在外部环境运行，结果通过 API / CLI / 控制台上传导入 |
-| 工具权限治理 | OLO ToolGate | 工具调用采集 + 工具滥用探针 + 审计规则 | 在 `agent.tool_call` 事件上增加策略引擎 / 人工审批流 |
-| 运行时安全 | Falco / cAdvisor / Docker | Docker 事件采集器 + 资源统计 + 规则引擎 | 接入 Falco 告警作为 `source=falco` 的审计事件 |
+| 工具权限治理 | OLO ToolGate | 网关完整记录 `tool_calls`；探针含工具滥用用例；审计规则检查 `agent.tool_call` + **工具策略引擎 / 人工审批 / 决策审计**（`services/tool_policy.py`，`/api/tool-gate` 与 `/api/tool-approvals`） | 外部 MCP / 工具执行器在执行前调用 `POST /api/tool-gate/check` 并遵守决策；见 [docs/TOOL_GOVERNANCE.md](docs/TOOL_GOVERNANCE.md) |
+| 运行时安全 | Falco / cAdvisor / Docker | Docker 事件采集器 + 资源统计 + 规则引擎 + **Falco 告警接入适配器**（`POST /api/integrations/falco/alerts` 与 `import_falco_alerts.py`，`source=falco` → 审计时间线 + `falco-alert` 发现，按 `mg.session` / `?session_id=` 关联 Trace 与会话） | 真实 Falco 通过 `program_output` Webhook 转发运行时告警；见 [docs/FALCO_INGESTION.md](docs/FALCO_INGESTION.md) |
 
 推荐的阶段实施顺序、开源项目去重结论与自主开发的“连接层”边界见 [docs/OPENSOURCE_MAPPING.md](docs/OPENSOURCE_MAPPING.md)。核心自研价值集中在：**数据关联层（Trace ↔ Session ↔ Sandbox）、统一监督分析、检测任务编排、综合风险视图、报告整合**。
 
@@ -287,14 +298,14 @@ python backend/scripts/smoke_test.py --base-url http://127.0.0.1:8000 --key-file
 
 当前验证结果见 [docs/VALIDATION.md](docs/VALIDATION.md)，包含：
 
-- 后端 42 个 pytest 用例全部通过（8 个端到端 API 测试 + 5 个规则 / 评分类单元测试 + 9 个通知 / 飞书订阅与台账同步测试 + 6 个 Langfuse/OTLP 导出与 LiteLLM 采集测试 + 7 个 Garak 导入与回调脚本测试 + 7 个 DeepEval 导入与 CLI 测试），Ruff lint 与格式检查通过；
+- 后端 56 个 pytest 用例全部通过（8 个端到端 API 测试 + 5 个规则 / 评分类单元测试 + 9 个通知 / 飞书订阅与台账同步测试 + 6 个 Langfuse/OTLP 导出与 LiteLLM 采集测试 + 8 个 Garak 导入与回调脚本测试 + 7 个 DeepEval 导入与 CLI 测试 + 6 个工具治理策略 / 审批 / 决策测试 + 7 个 Falco 告警解析 / 导入 / CLI 测试），Ruff lint 与格式检查通过；
 - 前端 11 个 Vitest 用例全部通过（格式化工具与 API 客户端），ESLint 0 警告与 Vite 生产构建通过；
-- 端到端冒烟脚本 65 项检查通过（健康检查、前端托管、Demo 生成、Overview 聚合、网关 401 / 非流式 / SSE 流式 / 工具调用、Trace 落库、评估对比、探针报告、会话关联、通知事件与订阅 CRUD、台账预览、LiteLLM 日志采集与去重、导出队列状态、Garak 报告导入与报告渲染、DeepEval 结果导入与评估详情），已在本地全新数据目录与全新构建的 Docker 容器内验证；
+- 端到端冒烟脚本 82 项检查通过（健康检查、前端托管、Demo 生成、Overview 聚合、网关 401 / 非流式 / SSE 流式 / 工具调用、Trace 落库、评估对比、探针报告、会话关联、通知事件与订阅 CRUD、台账预览、LiteLLM 日志采集与去重、导出队列状态、Garak 报告导入与报告渲染、DeepEval 结果导入与评估详情、工具治理策略 / 审批 / 决策日志、Falco 告警导入与审计关联），已在本地全新数据目录与全新构建的 Docker 容器内验证；
 - 飞书集成：Webhook 签名、应用消息卡片、多维表格自动建表与字段校验、电子表格建页签 / 写表头 / 追加行、失败重试均通过 MockTransport 端到端测试；真实飞书多维表格的读取已验证，写入因应用对目标文档只有只读权限（403 / 91403）暂未完成，详见 VALIDATION 文档；
 - 用 curl 实际验证网关非流式、SSE 流式、401 鉴权与工具调用采集；
 - 真实 Docker 容器 + `docker_collector.py` 跑通容器生命周期、exec 命令与 CPU 统计事件，并产出 critical / high / medium 发现；
 - 浏览器逐页检查 Overview、Traces、Trace 详情、Evaluations、对比页、Security、Probe 详情、Audit、Session 详情、Models、Keys，并验证 Provider 测试与 Key 创建交互；控制台无报错；
-- Docker 镜像构建成功（约 301MB），容器内 `/api/health`、前端页面、Demo 生成与 Overview 聚合均通过。
+- Docker 镜像构建成功（约 302MB），容器内 `/api/health`、前端页面、Demo 生成与 Overview 聚合均通过。
 
 > 验证基于内置 Mock Target 与本地 Docker，不等同于对真实 vLLM / Baichuan / OpenHands 的实测；相关依赖与未完成项在 VALIDATION 文档中明确列出。
 
@@ -307,9 +318,9 @@ python backend/scripts/smoke_test.py --base-url http://127.0.0.1:8000 --key-file
 | 阶段 | 内容 | 门禁 |
 | --- | --- | --- |
 | **Static gates** | Ruff lint、Ruff format check、actionlint 校验全部工作流 | 任何告警即失败 |
-| **Backend tests** | Python 3.11 / 3.12 矩阵运行 pytest | 42 个用例全过 |
+| **Backend tests** | Python 3.11 / 3.12 矩阵运行 pytest | 56 个用例全过 |
 | **Frontend checks** | `npm ci` → ESLint（`--max-warnings=0`）→ `tsc --noEmit` → Vitest → Vite 构建 | 0 警告、11 个用例全过 |
-| **Container** | Buildx 构建镜像 → 启动容器 → 运行 `smoke_test.py` 端到端验证 → 失败时输出容器日志 | 65 项冒烟检查全过 |
+| **Container** | Buildx 构建镜像 → 启动容器 → 运行 `smoke_test.py` 端到端验证 → 失败时输出容器日志 | 82 项冒烟检查全过 |
 | **Publish** | 仅在 `main` / tag 推送时触发：推送镜像到 `ghcr.io/<owner>/modelguard`（`latest`、分支、语义化版本、`sha-*`），并用 cosign 进行无密钥签名 | 依赖前四个阶段全部通过 |
 
 配套维护：
@@ -348,6 +359,8 @@ ModelGuard/
 │  │     ├─ probe_service.py   # 探针执行器、风险分、报告
 │  │     ├─ garak_import.py    # Garak report.jsonl → 探针运行 / 结果 / 漏洞事件
 │  │     ├─ deepeval_import.py # DeepEval EvaluationResult → 评估运行 / 结果 / 数据集
+│  │     ├─ tool_policy.py     # 工具治理策略引擎、人工审批与决策审计
+│  │     ├─ falco_ingest.py    # Falco 告警 → 审计事件 / 发现 / 会话关联
 │  │     ├─ audit_rules.py     # 沙箱事件规则引擎
 │  │     ├─ audit_service.py   # 审计事件入库
 │  │     ├─ notifications.py   # 事件总线、订阅匹配、Outbox 分发与台账渲染
@@ -360,6 +373,7 @@ ModelGuard/
 │  │  ├─ litellm_callback.py   # LiteLLM 回调适配器（成功 / 失败上报）
 │  │  ├─ import_garak_report.py # Garak 报告上传 CLI（stdlib）
 │  │  ├─ import_deepeval_report.py # DeepEval 结果上传 CLI（stdlib）
+│  │  ├─ import_falco_alerts.py # Falco 告警上传 CLI（stdlib）
 │  │  └─ smoke_test.py         # 打包后端到端冒烟脚本（stdlib）
 │  ├─ tests/test_api.py        # 端到端 API 测试
 │  ├─ tests/test_units.py      # 规则 / 评分单元测试
@@ -367,6 +381,8 @@ ModelGuard/
 │  ├─ tests/test_integrations.py  # OTLP / Langfuse 导出、LiteLLM 采集与回调脚本测试
 │  ├─ tests/test_garak_import.py  # Garak 报告解析、导入 API 与 CLI 测试
 │  ├─ tests/test_deepeval_import.py # DeepEval 结果解析、导入 API 与 CLI 测试
+│  ├─ tests/test_tool_gate.py  # 工具治理策略、审批与网关工具调用测试
+│  ├─ tests/test_falco_ingest.py # Falco 告警解析、导入 API 与 CLI 测试
 │  └─ requirements*.txt
 ├─ frontend/                   # React 19 + TypeScript + Vite 控制台
 │  ├─ eslint.config.js         # ESLint 10 flat config
@@ -375,6 +391,8 @@ ModelGuard/
 ├─ docs/
 │  ├─ ARCHITECTURE.md
 │  ├─ INTEGRATION.md
+│  ├─ FALCO_INGESTION.md
+│  ├─ TOOL_GOVERNANCE.md
 │  ├─ OPENSOURCE_MAPPING.md
 │  └─ VALIDATION.md
 ├─ Dockerfile · docker-compose.yml
@@ -390,7 +408,7 @@ ModelGuard/
 - 控制台 API 未内置多用户登录与 RBAC，定位为本机/内网工具；生产化需要接入统一身份与反向代理。
 - 单机 SQLite + 进程内后台任务，适合单机与小团队；规模化方向：PostgreSQL、独立任务队列、网关与检测面独立部署。
 - 数据保留天数（`retention_days`）目前仅为配置项，自动清理任务尚未实现；Prompt/Response 明文落库，生产需加密与脱敏。
-- 路线图：MCP 工具策略与人工审批、Falco 事件源、多工作区与 RBAC。Langfuse / OpenTelemetry 导出、LiteLLM 双向集成、Garak 报告导入与 DeepEval 结果导入已实现。
+- 路线图：多工作区与 RBAC。Langfuse / OpenTelemetry 导出、LiteLLM 双向集成、Garak 报告导入、DeepEval 结果导入、工具权限治理（策略引擎 / 人工审批）与 Falco 运行时告警接入已实现。
 
 ---
 

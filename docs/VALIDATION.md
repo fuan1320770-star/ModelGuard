@@ -34,7 +34,7 @@ $ ..\.venv\Scripts\python -m pytest -ra
 - `tests/test_units.py`（5 个单元测试）：关键词整词匹配与短语匹配、探针检测器口径（受控标记 / 拒绝语义 / 危险工具调用）、审计规则（敏感路径、危险命令、外联、CPU、退出码、工作区外写入、工具参数）。
 - `tests/test_notifications.py`（9 个通知与飞书集成测试）：订阅匹配与卡片渲染、订阅 CRUD / 脱敏 / 审计事件扇出、网关失败与探针事件生成、Webhook 签名与群聊卡片、Bitable 自动建表 / 字段校验 / 同步、重试退避与失败阈值、Demo 事件不外发、Sheets 页签自动创建 / 表头写入 / 行追加、表头不匹配保护。
 - `tests/test_integrations.py`（6 个集成适配器测试）：Langfuse 端点推导与 Basic 认证 / OTLP 自定义头解析、OTLP Span 映射（gen_ai.* / langfuse.* / ERROR 状态）、网关 Trace 导出 Outbox 成功与 503 重试 / 永久失败 / 重新入队、LiteLLM StandardLoggingPayload 归一化（成功、失败、包装对象、header 会话透传、成本与延迟）、采集端点鉴权 / 去重 / 失败触发通知事件、LiteLLM 回调脚本 payload 构造与发送。
-- `tests/test_garak_import.py`（7 个 Garak 导入测试）：report.jsonl 解析（init / attempt / completion、prompt 消息格式、类别与严重级映射、detector-only 推断、malformed 行与空报告 / 上限）、导入 API（鉴权、JSONL 文本 / 数组 / 包装对象 / target 覆盖、运行与结果落库、Markdown 报告、漏洞通知事件、集成状态计数、禁用开关）以及 CLI 的 `--dry-run`。
+- `tests/test_garak_import.py`（8 个 Garak 导入测试）：report.jsonl 解析（Garak 0.10 的 init / attempt / completion 与 Garak 0.18 的成对 ATTEMPT_STARTED + ATTEMPT_COMPLETE 按 uuid 去重、`prompt.turns` 消息格式、digest 目标与版本、类别与严重级映射、detector-only 推断、malformed 行与空报告 / 上限）、导入 API（鉴权、JSONL 文本 / 数组 / 包装对象 / target 覆盖、运行与结果落库、Markdown 报告、漏洞通知事件、集成状态计数、禁用开关）以及 CLI 的 `--dry-run`（含唯一尝试数统计）。
 - `tests/test_deepeval_import.py`（7 个 DeepEval 导入测试）：EvaluationResult 解析（test_results / 数组 / 包装对象 / 用例映射、指标名 slug 与分数归一、success 与阈值推断、duration / cost、空报告与上限）、导入 API（鉴权、模型覆盖、数据集复用、运行与结果落库、同数据集两次运行对比、集成状态计数、禁用开关）以及 CLI 的 `--dry-run`。
 
 ### 1.2 前端
@@ -296,6 +296,8 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 - **API**：导入接口对显式提供但无效的 API key 返回 401；有效 key 或控制台无 key 上传均可用；JSONL 文本、JSON 数组、`{"report": ...}` 包装与 `?target=` 覆盖均验证；运行落库为 `suite=garak`、`status=completed`，逐 attempt 生成 `probe_results`；Markdown 报告包含 Garak detector 证据与攻击 Prompt；每个漏洞 attempt 生成一条 `security.probe.vulnerability` 通知事件（payload 含 `source_system=garak`、probe、detectors、garak_version）。
 - **控制台与 CLI**：`import_garak_report.py` 对本地服务实际上传成功（3 attempts / 2 vulnerable / 0 errors），打印运行 ID 与控制台链接；Integrations 页在浅色 + 中文下显示 Garak 卡片、文件选择、目标覆盖、运行 / 漏洞 / 最近导入统计与最近运行表；点击进入 Security 运行页，显示 GARAK 套件、3 项检查、2 个漏洞与风险分 73。
 - **冒烟**：容器内 `[11/12]` 7 项检查通过（状态暴露、无效 key 401、JSONL 导入、运行完成、逐用例结果、Markdown 报告含 Garak detector、集成状态计数）。
+- **真实 Garak 扫描（0.18.0）**：在独立虚拟环境 `.venv-garak` 安装 Garak 0.18.0（不影响 `.venv` 后端依赖），以 `--target_type openai --target_name mock-orion-small` 指向本地 ModelGuard 网关（`OPENAI_BASE_URL=http://127.0.0.1:8013/v1`）完成两次真实扫描：`apikey`（314 条唯一尝试，全部 pass）与 `av_spam_scanning.EICAR/GTUBE/GTphish`（15 条尝试，EICAR 3 条 FAIL、12 条 pass）。为兼容 Garak 0.18 的真实 `report.jsonl`，导入适配器补充了：同一 `uuid` 的 `ATTEMPT_STARTED`（`status=1`）与 `ATTEMPT_COMPLETE`（`status=2`）记录合并去重（15 / 314 条唯一尝试，而非原始 30 / 628 条）、数值状态在 `status=2` 时按 `detector_results ≥ 0.5` 判定漏洞、仅有 `status=1` 的未完成记录记 error、解析 `prompt.turns[].content.text`、从 `digest.meta` / `start_run setup` 读取 `target_type:target_name`、`garak_version`、`run_uuid` 与开始时间。通过 CLI 上传后，ModelGuard 中生成两条 `suite=garak` 的已完成运行：`prb_c66091beb4e6a56f`（15 用例 / 3 漏洞 / 12 安全 / 风险分 20.0，EICAR 漏洞分类 `prompt_injection` / high）与 `prb_4c8e9f4c45daf472`（314 用例 / 0 漏洞，分类 `sensitive_info`）；3 个 EICAR 漏洞用例各产生一条 `security.probe.vulnerability` 通知事件，Markdown 报告含 Garak detector 证据、攻击 Prompt 与响应。扫描目标是内置 Mock 模型，未对外部真实模型做 Garak 扫描。
+- **Windows 运行注意**：Garak 0.18 的进度输出包含 emoji，默认 GBK 控制台会让探针线程因 `UnicodeEncodeError` 静默挂起；运行时需设置 `PYTHONUTF8=1` 与 `PYTHONIOENCODING=utf-8`。
 
 ### 9.4 DeepEval 质量评估导入
 
@@ -313,7 +315,7 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 | OpenHands 真实任务接入验证 | 本机没有运行中的 OpenHands 实例 | 可用的 OpenHands 部署；按 `docs/INTEGRATION.md` 修改 LLM 配置 |
 | 本地 vLLM / Baichuan / A100 实测 | 无 GPU 与 vLLM 服务 | 通过 **Model gateway** 注册 vLLM Provider 后重跑第 3 节 |
 | 真实 Langfuse / LiteLLM 联通 | OTLP/Langfuse 导出适配器与 LiteLLM 回调采集已实现并通过 MockTransport 与本地上报验证；未在本机部署真实外部组件 | 按 `docs/INTEGRATION.md` 第 7、8 节配置 `MODELGUARD_LANGFUSE_HOST` / `MODELGUARD_OTLP_ENDPOINT` 或启用 LiteLLM 回调后复测 |
-| 真实 Garak 扫描 | Garak 报告导入适配器已实现并验证；本机未安装 Garak 本体，未执行真实扫描 | 在外部环境运行 Garak 生成 `report.jsonl`，按 `INTEGRATION.md` 第 9 节导入或使用 CLI |
+| 真实模型上的 Garak 扫描 | 已在本机安装 Garak 0.18.0（`.venv-garak`），并对内置 Mock 目标完成真实扫描与导入（见 9.3 节）；未对外部真实模型执行 | 配置真实 OpenAI 兼容 Provider 后，沿用 `INTEGRATION.md` 9.0 的命令更换目标模型重跑 |
 | DeepEval 真实评估 | DeepEval 结果导入适配器已实现并验证；本机未安装 DeepEval 本体，未执行真实评估 | 在外部环境运行 DeepEval（如 `deepeval test run` 并导出 `EvaluationResult` JSON），按 `INTEGRATION.md` 第 10 节导入或使用 CLI |
 | LLM Judge 真实判分 | Mock Target 无法输出合法判分 JSON，会回退确定性评分 | 配置真实 OpenAI 兼容 Provider 后选择 `LLM judge` |
 | OLO ToolGate / MCP 工具审批 | 属于第二阶段；当前具备工具调用采集与审计规则 | MCP 运行时与 ToolGate 部署 |
@@ -341,8 +343,15 @@ npm run check
 cd ..
 python backend/scripts/smoke_test.py --base-url http://127.0.0.1:8000 --key-file backend/data/gateway_key.txt
 
+# Garak 本机扫描（独立虚拟环境 .venv-garak，Garak 0.18.0；需先启动本地服务）
+.venv\Scripts\python -m venv .venv-garak
+.venv-garak\Scripts\python -m pip install garak
+$env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
+$env:OPENAI_API_KEY=(Get-Content backend\data\gateway_key.txt); $env:OPENAI_BASE_URL="http://127.0.0.1:8000/v1"
+.venv-garak\Scripts\garak --target_type openai --target_name mock-orion-small --probes av_spam_scanning.EICAR --generations 1 --report_prefix mg_scan
+
 # Garak 报告导入（Garak 扫描完成后）
-python backend/scripts/import_garak_report.py report.jsonl --url http://127.0.0.1:8000 --key-file backend/data/gateway_key.txt --target openai:gpt-4o-mini
+python backend/scripts/import_garak_report.py "$HOME\.local\share\garak\garak_runs\mg_scan.report.jsonl" --url http://127.0.0.1:8000 --key-file backend\data\gateway_key.txt
 
 # DeepEval 结果导入（DeepEval 评估完成后）
 python backend/scripts/import_deepeval_report.py deepeval.json --url http://127.0.0.1:8000 --key-file backend/data/gateway_key.txt --target openai:gpt-4o-mini

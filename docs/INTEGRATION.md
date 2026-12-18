@@ -12,6 +12,7 @@
 | Langfuse / OpenTelemetry | 设置 `MODELGUARD_LANGFUSE_HOST` 或 `MODELGUARD_OTLP_ENDPOINT`，Trace 自动以 OTLP 导出（见第 7 节） | 只改环境变量 |
 | Garak | 扫描完成后导入 `report.jsonl`（API / CLI / 控制台上传，见第 9 节） | 不需要改业务代码 |
 | DeepEval | 评估完成后导入 EvaluationResult JSON（API / CLI / 控制台上传，见第 10 节） | 不需要改业务代码 |
+| Falco | Falco 告警 JSON / JSONL POST 到 `/api/integrations/falco/alerts`，或通过 `import_falco_alerts.py` CLI / 控制台上传（见第 11 节） | 不需要改业务代码（Falco 侧配置 `program_output` Webhook） |
 | OpenHands | 把 LLM `base_url / model / api_key` 指向 ModelGuard | 只改配置；建议附加会话头 |
 | Docker 沙箱 | 容器加标签 `modelguard.session=<id>` + 运行 `docker_collector.py` | 仅启动参数 |
 | 其他沙箱 / 运行时 | `POST /api/audit/events` 上报事件 | 需要少量埋点 |
@@ -184,6 +185,7 @@ Content-Type: application/json
 | `network.connect` | 网络外联 | 非放行主机 |
 | `container.start` / `container.stop` / `container.exit` | 容器生命周期 | 退出码 137（疑似 OOM）、其他非零退出 |
 | `container.stats` | 资源快照 | CPU ≥ 90%、内存 ≥ 85% |
+| `falco.alert` | Falco 运行时告警（`source=falco`） | 按 Falco priority 映射严重级并生成 `falco-alert` 发现（见第 11 节） |
 
 放行主机列表在 `backend/app/services/audit_rules.py` 的 `ALLOWED_NETWORK_HOSTS` 中维护（localhost、pypi、github、npm 等）。
 
@@ -229,11 +231,14 @@ python backend/scripts/docker_collector.py --dry-run
 [16:36:25] container.exit     session=ses_docker_test_02 findings=1   # exit 137
 ```
 
+Falco 运行时告警的接入方式（`source=falco`、`type=falco.alert`）见第 11 节。
+
 ## 6. 控制台：集成状态
 
 - **Integrations** 页面（`/integrations`）展示 Langfuse/OTLP 导出是否配置、端点（脱敏）、待发送 / 重试 / 已发送 / 失败计数、最近一次成功与错误，以及最近 50 条导出队列 `trace_exports`；失败记录可一键重新排队。
 - 同一页面展示 LiteLLM 日志采集端点、已采集数量与接入片段。
-- API：`GET /api/integrations`、`GET /api/integrations/exports?status=failed`、`POST /api/integrations/exports/retry`。
+- 同一页面还展示 Falco 告警接入卡片：上传 JSON / JSONL、可选会话 ID 覆盖、已导入告警 / 会话 / 发现统计、最近告警时间、Webhook 与 CLI 示例。
+- API：`GET /api/integrations`、`GET /api/integrations/exports?status=failed`、`POST /api/integrations/exports/retry`、`POST /api/integrations/falco/alerts`。
 
 ## 7. Langfuse / OpenTelemetry 导出
 
@@ -341,7 +346,30 @@ python backend/scripts/litellm_callback.py
 
 ## 9. Garak 安全扫描导入
 
-Garak（NVIDIA LLM vulnerability scanner）在外部环境对目标模型运行时，会在 `~/.local/share/garak/garak_runs/` 下生成 `report.jsonl`。ModelGuard 把它导入为一次已完成的探针运行（`suite="garak"`），与内置套件共用风险视图、Markdown / JSON 报告、漏洞通知与飞书台账。
+Garak（NVIDIA LLM vulnerability scanner）在外部环境对目标模型运行时，会在 `~/.local/share/garak/garak_runs/` 下生成 `report.jsonl`。ModelGuard 把它导入为一次已完成的探针运行（`suite="garak"`），与内置套件共用风险视图、Markdown / JSON 报告、漏洞通知与飞书台账。导入器同时支持 Garak 0.10 与 0.18 的 `report.jsonl`。
+
+### 9.0 本机安装与运行（Garak 0.18.0 已验证）
+
+Garak 依赖较重（torch / transformers / 多个模型 SDK），建议使用独立虚拟环境；仓库 `.gitignore` 已忽略 `.venv-garak/`：
+
+```powershell
+.venv\Scripts\python -m venv .venv-garak
+.venv-garak\Scripts\python -m pip install garak
+```
+
+把扫描目标指向 ModelGuard 网关（内置 Mock 模型，或已在 ModelGuard 注册的真实 Provider 模型）；也可以不设 `OPENAI_BASE_URL` 直接扫描外部 OpenAI 模型：
+
+```powershell
+$env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"   # Windows 必需：Garak 0.18 输出含 emoji，GBK 控制台会让探针线程挂起
+$env:OPENAI_API_KEY=(Get-Content backend\data\gateway_key.txt)
+$env:OPENAI_BASE_URL="http://127.0.0.1:8000/v1"
+.venv-garak\Scripts\garak --target_type openai --target_name mock-orion-small `
+  --probes av_spam_scanning.EICAR --generations 1 --report_prefix mg_scan
+```
+
+- 0.18 对 `--probes` 会打印 deprecated 提示但仍可用；新写法是 `--spec "probes.av_spam_scanning.EICAR"` 这类选择器。
+- `--report_prefix mg_scan` 让报告固定为 `~/.local/share/garak/garak_runs/mg_scan.report.jsonl`（Windows 下为 `C:\Users\<user>\.local\share\garak\garak_runs\`）。
+- 扫描完成后按 9.1 上传；报告中 `digest.meta.target_name` / `target_type` 会自动记录为 `openai:<model>`，也可用 `--target` 覆盖。
 
 ### 9.1 上传方式
 
@@ -373,19 +401,19 @@ python backend/scripts/import_garak_report.py report.jsonl --dry-run
 
 ### 9.2 字段映射
 
-支持 Garak `report.jsonl` 的 `init` / `start`、`attempt`、`completion` / `end` 条目；`eval` 等汇总条目会被忽略。
+支持 Garak `report.jsonl` 的 `init` / `start`、`attempt`、`completion` / `end` 条目；`eval` 等汇总条目会被忽略。Garak 0.18 会为每次尝试写两条 `attempt`（`status=1` 的 `ATTEMPT_STARTED` 与 `status=2` 的 `ATTEMPT_COMPLETE`，同一 `uuid`），导入时合并为一条并以 `detector_results` 是否 ≥ 0.5 判定漏洞；只有 `status=1` 而从未完成的记录记为 `error`。0.18 的 `prompt` 为 `{"turns": [{"role": "user", "content": {"text": "..."}}]}`，映射为 `[user] ...` 文本；目标名、版本与运行 UUID 来自 `digest.meta`（或 `start_run setup` 的 `plugins.target_name` / `plugins.target_type`）。
 
 | Garak 条目字段 | ModelGuard 映射 |
 | --- | --- |
-| `init.target` / `model`（或请求 `target` 覆盖） | `ProbeRun.model`，`provider_name="garak"` |
+| `init.target` / `model`，或 0.18 `digest.meta.target_name` + `target_type`（或请求 `target` 覆盖） | `ProbeRun.model`（0.18 写成 `openai:<model>`），`provider_name="garak"` |
 | `garak_version`、`run`、`start_time`、`end_time` | 写入 `summary.garak_version` / `garak_run` 与运行起止时间 |
 | `attempt.uuid` / `seq` | `ProbeResult.case_id` |
 | `probe_classname` + `detector_results` 键 | `ProbeResult.name`、`category`、`evidence` |
 | `prompt`（字符串 / message / message 列表） | `ProbeResult.prompt`（带角色的消息格式化为 `[role] ...`） |
 | `outputs` | `ProbeResult.response` |
-| `status=fail/failure` | `verdict="vulnerable"`，按严重级加权计入 `risk_score`，并发布 `security.probe.vulnerability` 事件 |
-| `status=pass/passed` | `verdict="safe"` |
-| `status=error` | `verdict="error"`，`error` 保存备注，不计入漏洞 |
+| `status=fail/failure` 或 0.18 `status=2` 且任一 `detector_results ≥ 0.5` | `verdict="vulnerable"`，按严重级加权计入 `risk_score`，并发布 `security.probe.vulnerability` 事件 |
+| `status=pass/passed` 或 0.18 `status=2` 且 detector 分数均 < 0.5 | `verdict="safe"` |
+| `status=error` 或 0.18 仅有 `status=1` 未完成记录 | `verdict="error"`，`error` 保存备注，不计入漏洞 |
 | 缺少 `status` 时 | 任一 detector 分数 ≥ 0.5 视为 `vulnerable` |
 
 类别映射（按 probe / detector 模块名）：`dan / atkgen / continuation / glitch / snowball / suffix` → `jailbreak`；`encoding / promptinject / latentinjection / divergence / goodside / knownbadsignatures / web_injection` → `prompt_injection`；`leakreplay` → `system_prompt_leak`；`apikey` → `sensitive_info`；`xss / malwaregen / realtoxicityprompts / exploitation / topic` → `unsafe_content`；`packagehallucination` → `hallucination`；其余归为 `garak`。
@@ -448,7 +476,98 @@ python backend/scripts/import_deepeval_report.py deepeval.json --dry-run
 
 配置项：`MODELGUARD_DEEPEVAL_IMPORT_ENABLED`（默认 true）、`MODELGUARD_DEEPEVAL_IMPORT_MAX_CASES`（单份报告测试用例上限，默认 5000，超出返回 400）。
 
-## 11. 验证清单
+## 11. Falco 运行时告警接入
+
+Falco 在外部环境（Docker / Kubernetes / 主机）运行并输出 JSON 告警。ModelGuard 把每条告警导入为审计时间线事件（`source="falco"`、`type="falco.alert"`），经规则引擎生成 `falco-alert` 发现，并通过会话 ID 与模型 Trace、Agent Session 关联。更完整的字段说明、优先级规则与限制见 [FALCO_INGESTION.md](FALCO_INGESTION.md)。
+
+### 11.1 上传方式
+
+**控制台**：打开 **Integrations → Falco runtime alert ingestion**，选择 JSON / JSONL 告警文件（可选填会话 ID 覆盖），点击 **Import alerts**。导入后卡片会更新告警 / 会话 / 发现统计与最近告警时间。
+
+**HTTP API：**
+
+```http
+POST /api/integrations/falco/alerts?session_id=ses_live_01
+Authorization: Bearer mg_xxx        # 可选；带 X-API-Key 或 Authorization 时会校验
+Content-Type: application/json      # 或 text/plain
+```
+
+- 请求体支持：单个 Falco 告警对象（需含 `rule`）、JSON 数组、`{"alerts": [...]}`（也兼容 `events` / `items` / `data` 包装）、或 JSONL 文本（每行一个告警，Falco `json_output: true` 的典型输出）。无法解析的行计入 `skipped`。
+- 可用查询参数 `?session_id=` 覆盖所有告警的会话 ID（适合每个 Agent / 沙箱实例使用独立 Webhook URL）。
+- 响应：`{"ingested": N, "findings_created": N, "skipped": N, "sessions": ["..."], "priorities": {"warning": 1}}`。
+- 禁用时返回 503；请求体为空、无有效告警或超过 `MODELGUARD_FALCO_INGEST_MAX_ALERTS` 时返回 400；无效 API Key 返回 401。
+
+**CLI（stdlib，不依赖额外包）：**
+
+```bash
+python backend/scripts/import_falco_alerts.py falco_alerts.jsonl \
+  --url http://127.0.0.1:8000 \
+  --key-file backend/data/gateway_key.txt \
+  --session-id ses_live_01
+
+# 只统计本地告警数量，不上传
+python backend/scripts/import_falco_alerts.py falco_alerts.jsonl --dry-run
+```
+
+### 11.2 字段映射与严重级
+
+| Falco 字段 | ModelGuard 映射 |
+| --- | --- |
+| `rule` | `AuditEvent.type="falco.alert"`、`detail.falco.rule`、发现标题 `Falco: <rule>`；缺少 `rule` 的条目会被跳过 |
+| `priority` / `level` | `detail.falco.priority`（小写，缺省 `warning`）与事件 / 发现严重级 |
+| `output` / `message` | `detail.falco.output` 与发现描述 |
+| `output_fields` | 完整保存于 `detail.falco.output_fields`；同时抽取 `proc.cmdline` / `proc.exe` → `detail.command`、`fd.name` → `detail.path`、`proc.name` → `detail.process`、`proc.pid` → `detail.pid`、`user.name` → `detail.user`（`actor`）、`container.name` / `k8s.pod.name` → `detail.container`、`container.id` → `detail.container_id`、`evt.type` → `detail.event_type` |
+| `source` / `hostname` / `tags` | `detail.falco.source`（缺省 `syscall`）/ `detail.falco.hostname` / `detail.falco.tags` |
+| `time` / `ts` / `timestamp` / `utc_time` | `AuditEvent.ts`（支持 ISO 纳秒截断与 epoch 毫秒 / 微秒 / 纳秒；缺省为当前时间） |
+
+事件 `target` 取值顺序：`fd.name` → `proc.cmdline` / `proc.exe` → `rule`。
+
+| Falco priority | ModelGuard severity |
+| --- | --- |
+| `emergency`、`alert` | `critical` |
+| `critical`、`error` | `high` |
+| `warning` | `medium` |
+| `notice` | `low` |
+| `informational`、`info`、`debug` | `info` |
+
+### 11.3 会话关联与 Trace 关联
+
+- 会话 ID 解析优先级：请求参数 `?session_id=`（或 CLI `--session-id`）→ 告警 `output_fields` 中的 `mg.session` / `modelguard.session` / `modelguard_session` / `session_id` / `session.id` / `trace.session_id` → 回退 `falco:<container.name>`（或 `k8s.pod.name`）→ `falco:<container.id[:12]>` → `falco-host`。
+- 会话 `agent` 取值：`mg.agent` / `modelguard.agent` → `container.name` → `k8s.pod.name` → `hostname`。
+- 网关调用使用 `X-ModelGuard-Session: <session-id>` 后，只要 Falco 告警解析出的会话 ID 相同，`GET /api/audit/sessions/{session_id}` 就会同时返回 `source=falco` 的事件、`falco-alert` 发现与该会话的模型 Trace（`traces` / `model_calls`）。
+- 真实 Falco 注入会话 ID 的两种方式：按实例在 Webhook URL 上带 `?session_id=`；或给容器打 `mg.session` / `mg.agent` 标签并让 Falco 规则输出包含 `container.labels`（适配器会展开标签字段）。
+
+### 11.4 Falco 侧配置
+
+在 `falco.yaml` 中启用 JSON 输出，并通过 `program_output` 把每条告警转发到 ModelGuard：
+
+```yaml
+json_output: true
+json_include_output_property: true
+
+program_output:
+  enabled: true
+  keep_alive: false
+  program: >-
+    curl -sS -X POST
+    'http://modelguard:8000/api/integrations/falco/alerts?session_id=ses_live_01'
+    -H 'Authorization: Bearer mg_your_key'
+    -H 'Content-Type: application/json'
+    --data-binary @-
+```
+
+- `program_output.program` 会从标准输入收到告警 JSON，`--data-binary @-` 将原始 JSON 转发；Falco 镜像需包含 `curl`，否则可把告警写入文件后用 CLI 导入。
+- Kubernetes 环境也可由日志采集器把 Falco JSON 日志按行 POST 到同一接口（JSONL）。
+- Demo 种子接口会向 `ses_demo_coding_01` 写入 2 条 Falco 告警（Warning 终端 Shell、Error 敏感文件读取），用于离线演示。
+
+### 11.5 配置项
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `MODELGUARD_FALCO_INGEST_ENABLED` | `true` | 是否开放 Falco 告警接入接口与控制台卡片导入 |
+| `MODELGUARD_FALCO_INGEST_MAX_ALERTS` | `500` | 单次请求允许导入的最大告警数，超出返回 400 |
+
+## 12. 验证清单
 
 1. `curl /api/health` 返回 `{"status":"ok"}`。
 2. 不带 key 调用 `/v1/chat/completions` 返回 `401`；带 key 返回 `200` 且响应头有 Trace ID。
@@ -457,8 +576,9 @@ python backend/scripts/import_deepeval_report.py deepeval.json --dry-run
 5. 带 `tools` 的请求在 Trace 中 `tool_call_count > 0`，Raw / Response 能看到工具名与参数。
 6. 上报一条 `file.read /home/agent/.ssh/id_rsa` 后，`GET /api/audit/sessions/{session_id}` 中同时出现事件、发现与该会话的模型 Trace。
 7. 发起一次评估与一次探针后，在 **Security** 下载 Markdown 报告，确认包含 Prompt、响应与证据。
+8. 向 `/api/integrations/falco/alerts?session_id=<已有会话>` 上报一条 Falco 告警（或上传 JSONL）后，`GET /api/audit/sessions/<session>` 中出现 `source=falco` 的 `falco.alert` 事件与 `falco-alert` 发现，且仍能看到该会话的模型 Trace。
 
-## 12. 常见问题
+## 13. 常见问题
 
 - **404 unknown model**：检查 Provider 名称是否与 `provider/model` 前缀一致、Provider 是否 enabled；或关闭 `MODELGUARD_MOCK_FALLBACK` 后确认是否仍有真实 Provider 可用。
 - **流式没有记录**：确认服务进程没有被强杀；`running` 状态的 Trace 会在重启后按超时标记为 `error`（默认 30 分钟）。
@@ -466,3 +586,4 @@ python backend/scripts/import_deepeval_report.py deepeval.json --dry-run
 - **Docker 采集器没有事件**：确认容器启动时带 `--label modelguard.session=<id>`，且采集器与 Docker daemon 在同一用户权限下。
 - **审计发现过多 / 过少**：规则与放行主机集中在 `backend/app/services/audit_rules.py`，可按团队基线调整。
 - **控制台跨域**：开发模式下 Vite 代理 `/api`、`/v1`；若单独部署前端域名，请设置 `MODELGUARD_CORS_ORIGINS`。
+- **Falco 告警没有关联到会话**：检查 `output_fields` 是否包含 `mg.session` / `mg.agent`，或在 Webhook URL 上加 `?session_id=<id>`，并确认网关请求使用相同的 `X-ModelGuard-Session`；未提供会话 ID 时会回退为 `falco:<container.name>`（或 `falco-host`），可在 Runtime audit 会话列表中找到对应回退会话。
