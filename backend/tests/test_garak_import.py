@@ -139,6 +139,16 @@ def test_parse_garak_report_severity_and_input_variants():
     assert parsed.skipped == 1
     assert len(parsed.attempts) == 1
 
+    # Real Garak attempts carry the target in a list; use it when init has no target.
+    with_targets = dict(ATTEMPT_FAIL)
+    with_targets["targets"] = [{"model": "openai:gpt-4o-mini"}]
+    target_only = parse_garak_report([with_targets])
+    assert target_only.model == "openai:gpt-4o-mini"
+    dict_target = parse_garak_report(
+        [{"entry_type": "init", "target": {"model": "vllm/qwen2.5-coder"}, "garak_version": "0.10"}, ATTEMPT_PASS]
+    )
+    assert dict_target.model == "vllm/qwen2.5-coder"
+
 
 def test_parse_garak_report_rejects_empty_or_no_attempts():
     for payload in ("", "   ", report_jsonl(INIT, COMPLETION), "not-json-at-all"):

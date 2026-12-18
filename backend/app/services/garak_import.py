@@ -143,6 +143,24 @@ def _prompt_text(value: Any) -> str:
     return _text_of(value)
 
 
+def _target_name(value: Any) -> str | None:
+    """Best-effort target/model extraction from Garak's init and attempt fields."""
+    if isinstance(value, str):
+        return value.strip() or None
+    if isinstance(value, dict):
+        for key in ("model", "model_name", "name", "id"):
+            name = _target_name(value.get(key))
+            if name:
+                return name
+        return None
+    if isinstance(value, list):
+        for item in value:
+            name = _target_name(item)
+            if name:
+                return name
+    return None
+
+
 def _detector_scores(entry: dict[str, Any]) -> dict[str, list[float]]:
     raw = entry.get("detector_results")
     if not isinstance(raw, dict):
@@ -256,7 +274,12 @@ def parse_garak_report(
         if entry_type in {"init", "start"}:
             garak_version = str(entry.get("garak_version") or "") or garak_version
             run_name = str(entry.get("run") or entry.get("run_name") or "") or run_name
-            model = str(entry.get("target") or entry.get("model") or entry.get("model_name") or "") or model
+            model = (
+                _target_name(entry.get("target"))
+                or _target_name(entry.get("model"))
+                or _target_name(entry.get("model_name"))
+                or model
+            )
             started_at = _parse_ts(entry.get("start_time") or entry.get("timestamp")) or started_at
             continue
         if entry_type in {"completion", "end", "finish"}:
@@ -271,6 +294,12 @@ def parse_garak_report(
             continue
 
         probe = str(entry.get("probe_classname") or entry.get("probe") or entry.get("probe_name") or "garak")
+        if not model:
+            model = (
+                _target_name(entry.get("targets"))
+                or _target_name(entry.get("target"))
+                or _target_name(entry.get("model"))
+            )
         detectors = list(_detector_scores(entry))
         scores = _detector_scores(entry)
         triggered = any(score >= 0.5 for values in scores.values() for score in values)
