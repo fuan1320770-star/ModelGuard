@@ -1,0 +1,156 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from ..models import AuditEvent, AuditFinding, AuditSession, Trace, iso, utcnow
+from ..schemas import AuditEventIn, AuditEventsIn
+from ..serializers import (
+    audit_event_public,
+    audit_finding_public,
+    audit_session_public,
+    trace_summary,
+)
+from ..services.audit_service import ingest_event
+from .deps import get_db
+
+router = APIRouter(prefix="/api/audit", tags=["audit"])
+
+
+def _parse_ts(value: str | None) -> datetime:
+    if not value:
+        return utcnow()
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(status_code=422, detail=f"Invalid timestamp: {value}")
+    if parsed.tzinfo:
+        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed
+
+
+def _ingest(db: Session, item: AuditEventIn) -> tuple[AuditEvent, list[AuditFinding]]:
+    return ingest_event(
+        db,
+        session_id=item.session_id,
+        event_type=item.type,
+        ts=_parse_ts(item.ts),
+        source=item.source,
+        actor=item.actor,
+        target=item.target,
+        detail=item.detail,
+        severity=item.severity,
+        agent=item.agent,
+        status=item.status,
+    )
+
+
+@router.post("/events")
+def ingest_events(payload: AuditEventsIn, db: Session = Depends(get_db)):
+    events: list[AuditEvent] = []
+    findings: list[AuditFinding] = []
+    for item in payload.events:
+        event, created = _ingest(db, item)
+        events.append(event)
+        findings.extend(created)
+    db.commit()
+    return {
+        "ingested": len(events),
+        "findings_created": len(findings),
+        "event_ids": [event.id for event in events],
+        "sessions": sorted({event.session_id for event in events}),
+    }
+
+
+@router.get("/events")
+def list_events(
+    session_id: str | None = None,
+    limit: int = Query(default=200, ge=1, le=500),
+    db: Session = Depends(get_db),
+):
+    query = select(AuditEvent).order_by(AuditEvent.ts.desc()).limit(limit)
+    if session_id:
+        query = query.where(AuditEvent.session_id == session_id)
+    events = list(db.scalars(query))
+    return {"items": [audit_event_public(event) for event in events]}
+
+
+@router.get("/sessions")
+def list_sessions(db: Session = Depends(get_db)):
+    sessions = list(db.scalars(select(AuditSession).order_by(AuditSession.last_event_at.desc())))
+    return {"items": [audit_session_public(session) for session in sessions]}
+
+
+@router.get("/sessions/{session_id}")
+def get_session(session_id: str, db: Session = Depends(get_db)):
+    session = db.get(AuditSession, session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Audit session not found")
+    events = list(
+        db.scalars(
+            select(AuditEvent)
+            .where(AuditEvent.session_id == session_id)
+            .order_by(AuditEvent.ts)
+        )
+    )
+    findings = list(
+        db.scalars(
+            select(AuditFinding)
+            .where(AuditFinding.session_id == session_id)
+            .order_by(AuditFinding.created_at)
+        )
+    )
+    traces = list(
+        db.scalars(
+            select(Trace)
+            .where(Trace.session_id == session_id)
+            .order_by(Trace.created_at.desc())
+            .limit(100)
+        )
+    )
+    total_tokens = sum(trace.total_tokens for trace in traces)
+    return {
+        "session": audit_session_public(session),
+        "events": [audit_event_public(event) for event in events],
+        "findings": [audit_finding_public(finding) for finding in findings],
+        "traces": [trace_summary(trace) for trace in traces],
+        "model_calls": len(traces),
+        "total_tokens": total_tokens,
+        "first_event_at": iso(events[0].ts) if events else None,
+    }
+
+
+@router.get("/findings")
+def list_findings(
+    limit: int = Query(default=200, ge=1, le=500),
+    severity: str | None = None,
+    db: Session = Depends(get_db),
+):
+    query = select(AuditFinding).order_by(AuditFinding.created_at.desc()).limit(limit)
+    if severity:
+        query = query.where(AuditFinding.severity == severity)
+    findings = list(db.scalars(query))
+    return {"items": [audit_finding_public(finding) for finding in findings]}
+
+
+@router.get("/stats")
+def audit_stats(db: Session = Depends(get_db)):
+    sessions = db.scalar(select(func.count()).select_from(AuditSession)) or 0
+    events = db.scalar(select(func.count()).select_from(AuditEvent)) or 0
+    findings = db.scalar(select(func.count()).select_from(AuditFinding)) or 0
+    by_severity = {
+        severity: db.scalar(
+            select(func.count()).select_from(AuditFinding).where(AuditFinding.severity == severity)
+        )
+        or 0
+        for severity in ("critical", "high", "medium", "low")
+    }
+    return {
+        "sessions": sessions,
+        "events": events,
+        "findings": findings,
+        "findings_by_severity": by_severity,
+    }

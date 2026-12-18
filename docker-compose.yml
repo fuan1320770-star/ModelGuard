@@ -1,0 +1,17 @@
+services:
+  modelguard:
+    build:
+      context: .
+    image: modelguard:local
+    container_name: modelguard
+    ports:
+      - "8000:8000"
+    environment:
+      MODELGUARD_DATA_DIR: /data
+      MODELGUARD_ALLOW_ANONYMOUS: "false"
+    volumes:
+      - modelguard-data:/data
+    restart: unless-stopped
+
+volumes:
+  modelguard-data:

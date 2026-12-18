@@ -1,0 +1,19 @@
+# Python virtualenv
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local runtime data (SQLite database, encryption key, bootstrap key)
+backend/data/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+# Local environment & editor state
+.env
+.claude/
+*.log
+.DS_Store
+Thumbs.db

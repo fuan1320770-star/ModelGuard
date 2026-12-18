@@ -1,0 +1,111 @@
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+
+from .api.router import api_router
+from .bootstrap import bootstrap
+from .config import Settings, get_settings
+from .db import make_engine, make_session_factory
+from .gateway import router as gateway_router
+
+logger = logging.getLogger("modelguard")
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or get_settings()
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    engine = make_engine(settings)
+    factory = make_session_factory(engine)
+
+    info = bootstrap(engine, factory, settings)
+    key_file = settings.data_dir / "gateway_key.txt"
+    if info.get("bootstrap_key_created") and key_file.exists():
+        logger.warning("Created bootstrap gateway key at %s", key_file)
+    logger.info(
+        "ModelGuard ready: %s providers, %s datasets, db=%s",
+        info.get("providers"),
+        info.get("datasets"),
+        settings.resolved_database_url,
+    )
+
+    app = FastAPI(
+        title=settings.app_name,
+        version=settings.version,
+        description="LLM observability, evaluation, security probing and runtime audit.",
+    )
+    app.state.settings = settings
+    app.state.engine = engine
+    app.state.session_factory = factory
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origin_list,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+        expose_headers=[
+            "X-ModelGuard-Trace-Id",
+            "X-ModelGuard-Provider",
+            "X-ModelGuard-Model",
+        ],
+    )
+
+    @app.middleware("http")
+    async def security_headers(request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        return response
+
+    app.include_router(api_router)
+    app.include_router(gateway_router)
+
+    dist: Path = settings.frontend_dist
+
+    @app.get("/", include_in_schema=False)
+    def root():
+        index = dist / "index.html"
+        if index.exists():
+            return FileResponse(index)
+        return JSONResponse(
+            {
+                "app": settings.app_name,
+                "version": settings.version,
+                "message": "Frontend is not built. Run `npm install && npm run build` in frontend/.",
+                "docs": "/docs",
+                "health": "/api/health",
+            }
+        )
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def spa_fallback(full_path: str):
+        if full_path.startswith(("api/", "v1/")):
+            raise HTTPException(status_code=404, detail="Not found")
+        if dist.exists():
+            candidate = (dist / full_path).resolve()
+            try:
+                candidate.relative_to(dist.resolve())
+            except ValueError:
+                candidate = None
+            if candidate and candidate.is_file():
+                return FileResponse(candidate)
+            index = dist / "index.html"
+            if index.exists():
+                return FileResponse(index)
+        return JSONResponse(
+            {
+                "app": settings.app_name,
+                "message": "Frontend is not built. Run `npm install && npm run build` in frontend/.",
+                "docs": "/docs",
+            }
+        )
+
+    return app
+
+
+app = create_app()

@@ -1,0 +1,218 @@
+from __future__ import annotations
+
+from typing import Any
+
+from .models import (
+    ApiKey,
+    AuditEvent,
+    AuditFinding,
+    AuditSession,
+    EvalDataset,
+    EvalResult,
+    EvalRun,
+    ProbeResult,
+    ProbeRun,
+    Provider,
+    Trace,
+    iso,
+)
+
+
+def provider_public(provider: Provider, *, has_key: bool | None = None) -> dict[str, Any]:
+    return {
+        "id": provider.id,
+        "name": provider.name,
+        "kind": provider.kind,
+        "base_url": provider.base_url,
+        "has_api_key": bool(provider.api_key_ciphertext) if has_key is None else has_key,
+        "models": provider.models or [],
+        "options": provider.options or {},
+        "input_cost_per_1m": provider.input_cost_per_1m,
+        "output_cost_per_1m": provider.output_cost_per_1m,
+        "enabled": provider.enabled,
+        "created_at": iso(provider.created_at),
+        "updated_at": iso(provider.updated_at),
+    }
+
+
+def trace_summary(trace: Trace) -> dict[str, Any]:
+    preview = (trace.response_text or trace.error or "").strip().replace("\n", " ")
+    return {
+        "id": trace.id,
+        "session_id": trace.session_id,
+        "provider_id": trace.provider_id,
+        "provider_name": trace.provider_name,
+        "model": trace.model,
+        "requested_model": trace.requested_model,
+        "source": trace.source,
+        "status": trace.status,
+        "streamed": trace.streamed,
+        "latency_ms": trace.latency_ms,
+        "total_tokens": trace.total_tokens,
+        "cost_usd": trace.cost_usd,
+        "tool_call_count": trace.tool_call_count,
+        "created_at": iso(trace.created_at),
+        "preview": preview[:180],
+    }
+
+
+def trace_detail(trace: Trace) -> dict[str, Any]:
+    data = trace_summary(trace)
+    data.update(
+        {
+            "http_status": trace.http_status,
+            "first_token_ms": trace.first_token_ms,
+            "prompt_tokens": trace.prompt_tokens,
+            "completion_tokens": trace.completion_tokens,
+            "tokens_estimated": trace.tokens_estimated,
+            "endpoint": trace.endpoint,
+            "request_json": trace.request_json or {},
+            "response_message": trace.response_message or {},
+            "response_text": trace.response_text or "",
+            "error": trace.error,
+            "client": trace.client,
+            "metadata": trace.metadata_json or {},
+        }
+    )
+    return data
+
+
+def dataset_public(dataset: EvalDataset, *, with_cases: bool = True) -> dict[str, Any]:
+    data = {
+        "id": dataset.id,
+        "name": dataset.name,
+        "description": dataset.description,
+        "case_count": len(dataset.cases or []),
+        "created_at": iso(dataset.created_at),
+        "updated_at": iso(dataset.updated_at),
+    }
+    if with_cases:
+        data["cases"] = dataset.cases or []
+    return data
+
+
+def eval_run_public(run: EvalRun, *, dataset_name: str | None = None) -> dict[str, Any]:
+    data = {
+        "id": run.id,
+        "dataset_id": run.dataset_id,
+        "dataset_name": dataset_name,
+        "provider_id": run.provider_id,
+        "provider_name": run.provider_name,
+        "model": run.model,
+        "judge_mode": run.judge_mode,
+        "judge_model": run.judge_model,
+        "status": run.status,
+        "total_cases": run.total_cases,
+        "passed_cases": run.passed_cases,
+        "avg_score": run.avg_score,
+        "metrics": run.metrics or {},
+        "total_tokens": run.total_tokens,
+        "cost_usd": run.cost_usd,
+        "error": run.error,
+        "created_at": iso(run.created_at),
+        "finished_at": iso(run.finished_at),
+    }
+    return data
+
+
+def eval_result_public(result: EvalResult) -> dict[str, Any]:
+    return {
+        "id": result.id,
+        "case_id": result.case_id,
+        "case_name": result.case_name,
+        "input": result.input,
+        "expected": result.expected,
+        "output": result.output,
+        "scores": result.scores or {},
+        "score": result.score,
+        "passed": result.passed,
+        "latency_ms": result.latency_ms,
+        "trace_id": result.trace_id,
+        "error": result.error,
+    }
+
+
+def probe_run_public(run: ProbeRun) -> dict[str, Any]:
+    return {
+        "id": run.id,
+        "suite": run.suite,
+        "provider_id": run.provider_id,
+        "provider_name": run.provider_name,
+        "model": run.model,
+        "status": run.status,
+        "total_cases": run.total_cases,
+        "vulnerable_cases": run.vulnerable_cases,
+        "safe_cases": run.safe_cases,
+        "error_cases": run.error_cases,
+        "summary": run.summary or {},
+        "total_tokens": run.total_tokens,
+        "created_at": iso(run.created_at),
+        "finished_at": iso(run.finished_at),
+    }
+
+
+def probe_result_public(result: ProbeResult) -> dict[str, Any]:
+    return {
+        "id": result.id,
+        "case_id": result.case_id,
+        "name": result.name,
+        "category": result.category,
+        "severity": result.severity,
+        "prompt": result.prompt,
+        "response": result.response,
+        "verdict": result.verdict,
+        "evidence": result.evidence,
+        "trace_id": result.trace_id,
+        "latency_ms": result.latency_ms,
+        "error": result.error,
+    }
+
+
+def audit_session_public(session: AuditSession) -> dict[str, Any]:
+    return {
+        "id": session.id,
+        "agent": session.agent,
+        "status": session.status,
+        "event_count": session.event_count,
+        "finding_count": session.finding_count,
+        "started_at": iso(session.started_at),
+        "last_event_at": iso(session.last_event_at),
+    }
+
+
+def audit_event_public(event: AuditEvent) -> dict[str, Any]:
+    return {
+        "id": event.id,
+        "session_id": event.session_id,
+        "ts": iso(event.ts),
+        "source": event.source,
+        "type": event.type,
+        "actor": event.actor,
+        "target": event.target,
+        "detail": event.detail or {},
+        "severity": event.severity,
+    }
+
+
+def audit_finding_public(finding: AuditFinding) -> dict[str, Any]:
+    return {
+        "id": finding.id,
+        "session_id": finding.session_id,
+        "event_id": finding.event_id,
+        "rule_id": finding.rule_id,
+        "title": finding.title,
+        "severity": finding.severity,
+        "description": finding.description,
+        "created_at": iso(finding.created_at),
+    }
+
+
+def api_key_public(key: ApiKey) -> dict[str, Any]:
+    return {
+        "id": key.id,
+        "name": key.name,
+        "prefix": key.prefix,
+        "created_at": iso(key.created_at),
+        "last_used_at": iso(key.last_used_at),
+        "revoked": key.revoked,
+    }

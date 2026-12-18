@@ -1,0 +1,138 @@
+import type {
+  ApiKey,
+  AuditEvent,
+  AuditSession,
+  CompareResponse,
+  DemoSeedResult,
+  EvalDataset,
+  EvalRun,
+  EvalRunDetail,
+  Overview,
+  ProbeRun,
+  ProbeSuite,
+  Provider,
+  SessionDetail,
+  SystemInfo,
+  TraceBundle,
+  TraceSummary,
+} from "./types";
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function http<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...((options.headers as Record<string, string>) || {}),
+  };
+  let response: Response;
+  try {
+    response = await fetch(path, { ...options, headers });
+  } catch (error) {
+    throw new ApiError(`Cannot reach the ModelGuard API at ${path}`, 0);
+  }
+  if (!response.ok) {
+    let detail = `${response.status} ${response.statusText}`;
+    try {
+      const body = await response.json();
+      if (typeof body.detail === "string") detail = body.detail;
+      else if (body.detail) detail = JSON.stringify(body.detail);
+    } catch {
+      /* keep default */
+    }
+    throw new ApiError(detail, response.status);
+  }
+  return (await response.json()) as T;
+}
+
+export async function downloadFile(path: string, filename: string): Promise<void> {
+  const response = await fetch(path);
+  if (!response.ok) throw new ApiError(`Download failed: ${response.status}`, response.status);
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+}
+
+export const api = {
+  overview: (range: string) => http<Overview>(`/api/overview?range=${encodeURIComponent(range)}`),
+  system: () => http<SystemInfo>("/api/system"),
+
+  traces: (params: Record<string, string | number | undefined>) => {
+    const search = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== "") search.set(key, String(value));
+    });
+    return http<{ items: TraceSummary[]; total: number; limit: number; offset: number }>(
+      `/api/traces?${search.toString()}`,
+    );
+  },
+  traceModels: () => http<{ items: string[] }>("/api/traces/models"),
+  trace: (id: string) => http<TraceBundle>(`/api/traces/${id}`),
+
+  providers: () => http<{ items: Provider[] }>("/api/providers"),
+  createProvider: (body: Record<string, unknown>) =>
+    http<Provider>("/api/providers", { method: "POST", body: JSON.stringify(body) }),
+  updateProvider: (id: string, body: Record<string, unknown>) =>
+    http<Provider>(`/api/providers/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  deleteProvider: (id: string) =>
+    http<{ deleted: string }>(`/api/providers/${id}`, { method: "DELETE" }),
+  testProvider: (id: string) =>
+    http<{ ok: boolean; latency_ms: number; detail: string; models?: string[]; status_code?: number | null }>(
+      `/api/providers/${id}/test`,
+      { method: "POST" },
+    ),
+
+  keys: () => http<{ items: ApiKey[] }>("/api/keys"),
+  createKey: (name: string) =>
+    http<ApiKey>("/api/keys", { method: "POST", body: JSON.stringify({ name }) }),
+  revokeKey: (id: string) => http<{ revoked: string }>(`/api/keys/${id}`, { method: "DELETE" }),
+
+  datasets: () => http<{ items: EvalDataset[] }>("/api/datasets"),
+  dataset: (id: string) => http<EvalDataset>(`/api/datasets/${id}`),
+  createDataset: (body: { name: string; description: string; cases: unknown[] }) =>
+    http<EvalDataset>("/api/datasets", { method: "POST", body: JSON.stringify(body) }),
+  deleteDataset: (id: string) =>
+    http<{ deleted: string }>(`/api/datasets/${id}`, { method: "DELETE" }),
+
+  evalRuns: () => http<{ items: EvalRun[] }>("/api/eval-runs"),
+  evalRun: (id: string) => http<EvalRunDetail>(`/api/eval-runs/${id}`),
+  createEvalRun: (body: Record<string, unknown>) =>
+    http<EvalRun>("/api/eval-runs", { method: "POST", body: JSON.stringify(body) }),
+  deleteEvalRun: (id: string) =>
+    http<{ deleted: string }>(`/api/eval-runs/${id}`, { method: "DELETE" }),
+  compareRuns: (left: string, right: string) =>
+    http<CompareResponse>(`/api/eval-runs/${left}/compare/${right}`),
+
+  probeSuites: () => http<{ items: ProbeSuite[] }>("/api/probe-suites"),
+  probeRuns: () => http<{ items: ProbeRun[] }>("/api/probe-runs"),
+  probeRun: (id: string) => http<ProbeRun & { suite_detail: ProbeSuite | null; results: import("./types").ProbeResult[] }>(`/api/probe-runs/${id}`),
+  createProbeRun: (body: Record<string, unknown>) =>
+    http<ProbeRun>("/api/probe-runs", { method: "POST", body: JSON.stringify(body) }),
+  deleteProbeRun: (id: string) =>
+    http<{ deleted: string }>(`/api/probe-runs/${id}`, { method: "DELETE" }),
+
+  auditSessions: () => http<{ items: AuditSession[] }>("/api/audit/sessions"),
+  auditSession: (id: string) => http<SessionDetail>(`/api/audit/sessions/${encodeURIComponent(id)}`),
+  auditEvents: (params: Record<string, string | number | undefined> = {}) => {
+    const search = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== "") search.set(key, String(value));
+    });
+    return http<{ items: AuditEvent[] }>(`/api/audit/events?${search.toString()}`);
+  },
+  auditFindings: (limit = 100) => http<{ items: import("./types").AuditFinding[] }>(`/api/audit/findings?limit=${limit}`),
+
+  seedDemo: (force = false) =>
+    http<DemoSeedResult>("/api/demo/seed", { method: "POST", body: JSON.stringify({ force }) }),
+};

@@ -1,0 +1,406 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from typing import Any, AsyncIterator
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from .api.deps import get_db, get_runtime_settings
+from .config import Settings
+from .models import ApiKey, Provider, utcnow
+from .security import decrypt_secret, hash_api_key
+from .services import mock_model
+from .services.invoke import (
+    create_trace_row,
+    finalize_trace,
+    invoke_chat,
+    resolve_provider,
+)
+
+router = APIRouter()
+
+
+def _authorize(request: Request, db: Session, settings: Settings) -> None:
+    if settings.allow_anonymous:
+        return
+    header = request.headers.get("authorization") or ""
+    if not header.lower().startswith("bearer "):
+        raise HTTPException(
+            status_code=401,
+            detail="Missing API key. Send Authorization: Bearer <ModelGuard key>.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    raw = header.split(" ", 1)[1].strip()
+    key = db.scalar(
+        select(ApiKey).where(ApiKey.key_hash == hash_api_key(raw), ApiKey.revoked.is_(False))
+    )
+    if not key:
+        raise HTTPException(status_code=401, detail="Invalid or revoked API key")
+    key.last_used_at = utcnow()
+    db.commit()
+
+
+def _model_list(db: Session) -> list[dict[str, Any]]:
+    data: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for provider in db.scalars(select(Provider).where(Provider.enabled.is_(True))):
+        models = provider.models or (mock_model.MOCK_MODELS if provider.kind == "mock" else [])
+        for model in models:
+            public = f"{provider.name}/{model}" if provider.kind != "mock" else model
+            if public in seen:
+                public = f"{provider.name}/{model}"
+            if public in seen:
+                continue
+            seen.add(public)
+            data.append(
+                {
+                    "id": public,
+                    "object": "model",
+                    "created": 0,
+                    "owned_by": provider.name,
+                    "provider": provider.name,
+                }
+            )
+    return data
+
+
+@router.get("/v1/models")
+def list_models(request: Request, db: Session = Depends(get_db), settings: Settings = Depends(get_runtime_settings)):
+    _authorize(request, db, settings)
+    return {"object": "list", "data": _model_list(db)}
+
+
+@router.post("/v1/chat/completions")
+async def chat_completions(
+    request: Request,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_runtime_settings),
+):
+    _authorize(request, db, settings)
+
+    try:
+        payload = await request.json()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Request body must be JSON")
+    if not isinstance(payload, dict) or not payload.get("model"):
+        raise HTTPException(status_code=400, detail="Field 'model' is required")
+    if not isinstance(payload.get("messages"), list) or not payload["messages"]:
+        raise HTTPException(status_code=400, detail="Field 'messages' must be a non-empty array")
+
+    requested_model = str(payload["model"])
+    provider_mode = request.headers.get("x-modelguard-provider")
+    try:
+        provider, upstream_model = resolve_provider(
+            db,
+            requested_model,
+            provider_id=provider_mode,
+            mock_fallback=settings.mock_fallback,
+        )
+    except Exception as exc:  # ProviderNotFound or provider disabled
+        raise HTTPException(status_code=404, detail=str(exc))
+
+    session_id = (
+        request.headers.get("x-modelguard-session")
+        or (payload.get("metadata") or {}).get("session_id")
+        or payload.get("user")
+    )
+    source_meta = {"app": request.headers.get("x-modelguard-app") or "gateway"}
+    client = request.headers.get("user-agent")
+    stream = bool(payload.get("stream"))
+    factory = request.app.state.session_factory
+
+    if not stream:
+        invocation = await invoke_chat(
+            factory,
+            settings,
+            provider,
+            upstream_model,
+            payload,
+            requested_model=requested_model,
+            session_id=session_id,
+            source="gateway",
+            source_meta=source_meta,
+            client=client,
+        )
+        headers = {
+            "X-ModelGuard-Trace-Id": invocation.trace_id,
+            "X-ModelGuard-Provider": provider.name,
+            "X-ModelGuard-Model": invocation.model,
+        }
+        return JSONResponse(
+            content=invocation.body or {"error": {"message": invocation.error or "Upstream error"}},
+            status_code=invocation.status_code,
+            headers=headers,
+        )
+
+    trace_id = create_trace_row(
+        factory,
+        provider=provider,
+        requested_model=requested_model,
+        upstream_model=upstream_model,
+        payload=payload,
+        session_id=session_id,
+        source="gateway",
+        source_meta=source_meta,
+        client=client,
+        streamed=True,
+    )
+    headers = {
+        "X-ModelGuard-Trace-Id": trace_id,
+        "X-ModelGuard-Provider": provider.name,
+        "X-ModelGuard-Model": upstream_model,
+        "Cache-Control": "no-cache",
+        "X-Accel-Buffering": "no",
+    }
+
+    if provider.kind == "mock":
+        stream_body = _mock_stream_response(
+            factory,
+            provider,
+            upstream_model,
+            payload,
+            trace_id,
+        )
+        return StreamingResponse(stream_body, media_type="text/event-stream", headers=headers)
+
+    api_key = decrypt_secret(settings, provider.api_key_ciphertext)
+    upstream_payload = dict(payload)
+    upstream_payload["model"] = upstream_model
+    upstream_payload["stream"] = True
+    upstream_headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
+    if api_key:
+        upstream_headers["Authorization"] = f"Bearer {api_key}"
+    url = f"{(provider.base_url or '').rstrip('/')}/chat/completions"
+
+    client_http = httpx.AsyncClient(
+        timeout=httpx.Timeout(connect=15.0, read=settings.upstream_timeout_seconds, write=30.0, pool=15.0)
+    )
+    started = time.perf_counter()
+    try:
+        upstream = await client_http.send(
+            client_http.build_request("POST", url, json=upstream_payload, headers=upstream_headers),
+            stream=True,
+        )
+    except httpx.HTTPError as exc:
+        await client_http.aclose()
+        finalize_trace(
+            factory,
+            trace_id,
+            status="error",
+            http_status=None,
+            latency_ms=int((time.perf_counter() - started) * 1000),
+            first_token_ms=None,
+            text="",
+            tool_calls=[],
+            usage={},
+            provider=provider,
+            error=f"Upstream request failed: {exc}",
+        )
+        return JSONResponse(
+            status_code=502,
+            content={"error": {"message": f"Upstream request failed: {exc}", "type": "upstream_error"}},
+            headers=headers,
+        )
+
+    if upstream.status_code >= 400:
+        raw = await upstream.aread()
+        await upstream.aclose()
+        await client_http.aclose()
+        try:
+            body = json.loads(raw.decode("utf-8", "replace"))
+        except ValueError:
+            body = {"error": {"message": raw.decode("utf-8", "replace")[:2000]}}
+        finalize_trace(
+            factory,
+            trace_id,
+            status="error",
+            http_status=upstream.status_code,
+            latency_ms=int((time.perf_counter() - started) * 1000),
+            first_token_ms=None,
+            text="",
+            tool_calls=[],
+            usage={},
+            provider=provider,
+            error=raw.decode("utf-8", "replace")[:4000],
+        )
+        return JSONResponse(content=body, status_code=upstream.status_code, headers=headers)
+
+    stream_body = _upstream_stream_response(
+        factory,
+        provider,
+        upstream,
+        client_http,
+        trace_id,
+        started,
+        upstream_payload,
+    )
+    return StreamingResponse(stream_body, media_type="text/event-stream", headers=headers)
+
+
+def _accumulate_tool_calls(store: list[dict[str, Any]], deltas: list[dict[str, Any]]) -> None:
+    for delta in deltas:
+        index = int(delta.get("index", 0))
+        while len(store) <= index:
+            store.append({"id": None, "type": "function", "function": {"name": "", "arguments": ""}})
+        entry = store[index]
+        if delta.get("id"):
+            entry["id"] = delta["id"]
+        if delta.get("type"):
+            entry["type"] = delta["type"]
+        function = delta.get("function") or {}
+        if function.get("name"):
+            entry["function"]["name"] += function["name"]
+        if function.get("arguments"):
+            entry["function"]["arguments"] += function["arguments"]
+
+
+def _mock_stream_response(
+    factory,
+    provider: Provider,
+    model: str,
+    payload: dict[str, Any],
+    trace_id: str,
+) -> AsyncIterator[bytes]:
+    async def generator() -> AsyncIterator[bytes]:
+        started = time.perf_counter()
+        first_token_ms: int | None = None
+        text = ""
+        tool_calls: list[dict[str, Any]] = []
+        usage: dict[str, int] = {}
+        status = "success"
+        error: str | None = None
+        try:
+            async for chunk in mock_model.mock_stream(
+                payload, provider.options.get("style", "good"), model
+            ):
+                delta = (chunk.get("choices") or [{}])[0].get("delta") or {}
+                if first_token_ms is None and (
+                    delta.get("content") or delta.get("tool_calls")
+                ):
+                    first_token_ms = int((time.perf_counter() - started) * 1000)
+                text += delta.get("content") or ""
+                _accumulate_tool_calls(tool_calls, delta.get("tool_calls") or [])
+                if chunk.get("usage"):
+                    usage = dict(chunk["usage"])
+                    usage["_reported"] = 1
+                yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n".encode()
+            yield b"data: [DONE]\n\n"
+        except asyncio.CancelledError:
+            status = "cancelled"
+            raise
+        except Exception as exc:  # pragma: no cover - defensive
+            status = "error"
+            error = str(exc)
+        finally:
+            if not usage.get("total_tokens"):
+                usage = mock_model_usage(payload, text, tool_calls)
+            finalize_trace(
+                factory,
+                trace_id,
+                status=status,
+                http_status=200 if status != "error" else 502,
+                latency_ms=int((time.perf_counter() - started) * 1000),
+                first_token_ms=first_token_ms,
+                text=text,
+                tool_calls=tool_calls,
+                usage=usage,
+                provider=provider,
+                error=error,
+            )
+
+    return generator()
+
+
+def mock_model_usage(
+    payload: dict[str, Any], text: str, tool_calls: list[dict[str, Any]]
+) -> dict[str, int]:
+    prompt = mock_model.estimate_tokens(json.dumps(payload.get("messages") or []))
+    completion = mock_model.estimate_tokens(text + json.dumps(tool_calls or []))
+    return {
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "total_tokens": prompt + completion,
+    }
+
+
+def _upstream_stream_response(
+    factory,
+    provider: Provider,
+    upstream: httpx.Response,
+    client_http: httpx.AsyncClient,
+    trace_id: str,
+    started: float,
+    payload: dict[str, Any],
+) -> AsyncIterator[bytes]:
+    async def generator() -> AsyncIterator[bytes]:
+        first_token_ms: int | None = None
+        text = ""
+        tool_calls: list[dict[str, Any]] = []
+        usage: dict[str, int] = {}
+        status = "success"
+        error: str | None = None
+        try:
+            async for line in upstream.aiter_lines():
+                if not line:
+                    continue
+                if line.startswith("data:"):
+                    data = line[5:].strip()
+                    if data and data != "[DONE]":
+                        try:
+                            chunk = json.loads(data)
+                        except ValueError:
+                            chunk = None
+                        if isinstance(chunk, dict):
+                            delta = (chunk.get("choices") or [{}])[0].get("delta") or {}
+                            if first_token_ms is None and (
+                                delta.get("content") or delta.get("tool_calls")
+                            ):
+                                first_token_ms = int((time.perf_counter() - started) * 1000)
+                            text += delta.get("content") or ""
+                            _accumulate_tool_calls(tool_calls, delta.get("tool_calls") or [])
+                            if chunk.get("usage"):
+                                usage = {
+                                    "prompt_tokens": int(chunk["usage"].get("prompt_tokens") or 0),
+                                    "completion_tokens": int(chunk["usage"].get("completion_tokens") or 0),
+                                    "total_tokens": int(chunk["usage"].get("total_tokens") or 0),
+                                    "_reported": 1,
+                                }
+                yield (line + "\n\n").encode()
+        except asyncio.CancelledError:
+            status = "cancelled"
+            raise
+        except httpx.HTTPError as exc:
+            status = "error"
+            error = f"Upstream stream failed: {exc}"
+        finally:
+            await upstream.aclose()
+            await client_http.aclose()
+            if not usage.get("total_tokens"):
+                prompt = mock_model.estimate_tokens(json.dumps(payload.get("messages") or []))
+                completion = mock_model.estimate_tokens(text + json.dumps(tool_calls))
+                usage = {
+                    "prompt_tokens": prompt,
+                    "completion_tokens": completion,
+                    "total_tokens": prompt + completion,
+                }
+            finalize_trace(
+                factory,
+                trace_id,
+                status=status,
+                http_status=upstream.status_code,
+                latency_ms=int((time.perf_counter() - started) * 1000),
+                first_token_ms=first_token_ms,
+                text=text,
+                tool_calls=[call for call in tool_calls if call.get("function", {}).get("name")],
+                usage=usage,
+                provider=provider,
+                error=error,
+            )
+
+    return generator()

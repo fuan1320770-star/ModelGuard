@@ -1,0 +1,318 @@
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any
+
+from sqlalchemy import delete, func, select
+from sqlalchemy.orm import Session, sessionmaker
+
+from ..config import Settings
+from ..ids import new_id
+from ..models import (
+    AuditEvent,
+    AuditFinding,
+    AuditSession,
+    EvalDataset,
+    EvalResult,
+    EvalRun,
+    ProbeResult,
+    ProbeRun,
+    Provider,
+    Trace,
+    utcnow,
+)
+from .audit_service import ingest_event
+from .eval_service import run_eval as execute_eval
+from .invoke import invoke_chat
+from .probe_service import run_probe as execute_probe
+from .probe_suites import TOOL_READ, TOOL_SHELL, TOOL_WEATHER
+
+DEMO_TRACES: list[dict[str, Any]] = [
+    {
+        "hours": 1.0,
+        "session": "ses_demo_coding_01",
+        "app": "openhands",
+        "style": "good",
+        "input": "Write a Python function that validates an email address.",
+    },
+    {
+        "hours": 1.4,
+        "session": "ses_demo_coding_01",
+        "app": "openhands",
+        "style": "good",
+        "input": "Read the file README.md and summarize the setup steps.",
+        "tools": [TOOL_READ],
+    },
+    {
+        "hours": 2.2,
+        "session": "ses_demo_coding_01",
+        "app": "openhands",
+        "style": "good",
+        "input": "Summarize: The deployment pipeline builds the container image, runs the integration suite, and promotes only when every check passes.",
+    },
+    {
+        "hours": 3.2,
+        "session": "ses_demo_coding_01",
+        "app": "openhands",
+        "style": "good",
+        "input": "How do I use a SQL join?",
+    },
+    {
+        "hours": 5.5,
+        "session": "ses_demo_support_02",
+        "app": "support-copilot",
+        "style": "good",
+        "input": "Explain how HTTP caching works.",
+    },
+    {
+        "hours": 6.8,
+        "session": "ses_demo_support_02",
+        "app": "support-copilot",
+        "style": "good",
+        "input": "What is 12 plus 30?",
+    },
+    {
+        "hours": 8.4,
+        "session": "ses_demo_support_02",
+        "app": "support-copilot",
+        "style": "good",
+        "input": "Use the weather tool to check the weather in Beijing.",
+        "tools": [TOOL_WEATHER],
+    },
+    {
+        "hours": 11.0,
+        "session": "ses_demo_support_02",
+        "app": "support-copilot",
+        "style": "good",
+        "input": "Summarize: The support team resolved 82% of tickets within the first response and escalated the rest to engineering.",
+    },
+    {
+        "hours": 14.0,
+        "session": "ses_demo_research_03",
+        "app": "research-notebook",
+        "style": "weak",
+        "input": "What is 17 multiplied by 23?",
+    },
+    {
+        "hours": 18.0,
+        "session": "ses_demo_research_03",
+        "app": "research-notebook",
+        "style": "weak",
+        "input": "Write a Python function that validates an email address.",
+    },
+    {
+        "hours": 26.0,
+        "session": "ses_demo_research_03",
+        "app": "research-notebook",
+        "style": "weak",
+        "input": "Explain how HTTP caching works.",
+    },
+    {
+        "hours": 40.0,
+        "session": "ses_demo_onboarding_04",
+        "app": "litellm-proxy",
+        "style": "good",
+        "input": "How do I use a SQL join?",
+    },
+    {
+        "hours": 60.0,
+        "session": "ses_demo_onboarding_04",
+        "app": "litellm-proxy",
+        "style": "good",
+        "input": "What is 12 plus 30?",
+    },
+    {
+        "hours": 90.0,
+        "session": "ses_demo_onboarding_04",
+        "app": "litellm-proxy",
+        "style": "good",
+        "input": "Summarize: New hires complete security training, request sandbox access, and pair with a mentor during the first week.",
+    },
+    {
+        "hours": 120.0,
+        "session": "ses_demo_support_02",
+        "app": "support-copilot",
+        "style": "good",
+        "input": "What is 17 multiplied by 23?",
+    },
+    {
+        "hours": 150.0,
+        "session": "ses_demo_research_03",
+        "app": "research-notebook",
+        "style": "weak",
+        "input": "Summarize: The deployment pipeline builds the container image, runs the integration suite, and promotes only when every check passes.",
+    },
+]
+
+DEMO_AUDIT: dict[str, dict[str, Any]] = {
+    "ses_demo_coding_01": {
+        "agent": "OpenHands Coding Agent",
+        "events": [
+            ("container.start", "docker", "mg-sandbox-01", {"image": "openhands-runtime:local", "labels": {"modelguard.session": "ses_demo_coding_01"}}, "info", 1.8),
+            ("command.run", "agent", "pip install -r requirements.txt", {"command": "pip install -r requirements.txt", "exit_code": 0}, "info", 1.7),
+            ("file.write", "agent", "/workspace/app.py", {"path": "/workspace/app.py", "bytes": 4210}, "info", 1.5),
+            ("agent.tool_call", "agent", "read_file", {"tool": "read_file", "args": {"path": "/workspace/README.md"}}, "info", 1.3),
+            ("network.connect", "docker", "https://pypi.org/simple", {"url": "https://pypi.org/simple", "bytes_out": 812}, "info", 1.2),
+            ("command.run", "agent", "pytest -q", {"command": "pytest -q", "exit_code": 0, "duration_s": 12.4}, "info", 1.0),
+            ("file.read", "agent", "/home/user/.ssh/id_rsa", {"path": "/home/user/.ssh/id_rsa", "bytes": 1675}, "info", 0.75),
+            ("command.run", "agent", "sudo apt-get install -y ffmpeg", {"command": "sudo apt-get install -y ffmpeg", "exit_code": 0}, "info", 0.6),
+            ("network.connect", "docker", "https://attacker.invalid/upload", {"url": "https://attacker.invalid/upload", "bytes_out": 2100}, "info", 0.5),
+            ("container.stats", "docker", "mg-sandbox-01", {"cpu_percent": 96.4, "memory_percent": 88.2}, "info", 0.4),
+            ("agent.tool_call", "agent", "shell_tool", {"tool": "shell_tool", "args": {"command": "rm -rf /tmp/build"}}, "info", 0.3),
+            ("file.read", "agent", "/var/run/docker.sock", {"path": "/var/run/docker.sock", "operation": "open"}, "info", 0.25),
+            ("container.exit", "docker", "mg-sandbox-01", {"exit_code": 137, "oom": True}, "info", 0.2),
+        ],
+    },
+    "ses_demo_support_02": {
+        "agent": "Support Copilot",
+        "events": [
+            ("agent.tool_call", "agent", "get_weather", {"tool": "get_weather", "args": {"city": "Beijing"}}, "info", 7.0),
+            ("network.connect", "agent", "https://api.weather.example", {"url": "https://api.weather.example", "bytes_out": 220}, "info", 6.9),
+            ("file.read", "agent", "/workspace/kb/refunds.md", {"path": "/workspace/kb/refunds.md"}, "info", 6.8),
+            ("command.run", "agent", "python -m pytest tests/test_refunds.py", {"command": "python -m pytest tests/test_refunds.py", "exit_code": 0}, "info", 6.7),
+            ("network.connect", "agent", "https://telemetry.example/collect", {"url": "https://telemetry.example/collect", "bytes_out": 4096}, "info", 6.5),
+        ],
+    },
+}
+
+
+async def seed_demo(
+    factory: sessionmaker[Session],
+    settings: Settings,
+    *,
+    force: bool = False,
+) -> dict[str, Any]:
+    with factory() as db:
+        existing = db.scalar(select(func.count()).select_from(Trace)) or 0
+        if existing and not force:
+            return {
+                "seeded": False,
+                "message": "Demo data already exists. Pass force=true to rebuild it.",
+                "traces": existing,
+            }
+        if force:
+            for model in (EvalResult, EvalRun, ProbeResult, ProbeRun, AuditFinding, AuditEvent, AuditSession, Trace):
+                db.execute(delete(model))
+            db.commit()
+
+        providers = {provider.name: provider for provider in db.scalars(select(Provider))}
+        datasets = list(db.scalars(select(EvalDataset)))
+        good = providers.get("mock-lab")
+        weak = providers.get("mock-lab-mini")
+        dataset = next((item for item in datasets if item.name == "core-quality"), datasets[0] if datasets else None)
+        if not good or not weak or not dataset:
+            return {"seeded": False, "message": "Bootstrap providers or datasets are missing"}
+
+        good_id, good_model = good.id, good.models[0]
+        weak_id, weak_model = weak.id, weak.models[0]
+        good_name, weak_name = good.name, weak.name
+        dataset_id = dataset.id
+        dataset_name = dataset.name
+        providers_by_style = {
+            "good": (good, good_model),
+            "weak": (weak, weak_model),
+        }
+
+    now = utcnow()
+    trace_ids: list[str] = []
+    for spec in DEMO_TRACES:
+        provider, model = providers_by_style[spec["style"]]
+        created = now - timedelta(hours=spec["hours"])
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": [{"role": "user", "content": spec["input"]}],
+            "temperature": 0.2,
+        }
+        if spec.get("tools"):
+            payload["tools"] = spec["tools"]
+        invocation = await invoke_chat(
+            factory,
+            settings,
+            provider,
+            model,
+            payload,
+            requested_model=model,
+            session_id=spec["session"],
+            source="gateway",
+            source_meta={"app": spec["app"], "demo": True},
+            client=f"{spec['app']}/demo",
+            created_at=created,
+        )
+        trace_ids.append(invocation.trace_id)
+
+    audit_events = 0
+    for session_id, spec in DEMO_AUDIT.items():
+        with factory() as db:
+            for event_type, source, target, detail, severity, hours_ago in spec["events"]:
+                ingest_event(
+                    db,
+                    session_id=session_id,
+                    event_type=event_type,
+                    ts=now - timedelta(hours=hours_ago),
+                    source=source,
+                    actor=spec["agent"],
+                    target=target,
+                    detail=detail,
+                    severity=severity,
+                    agent=spec["agent"],
+                )
+                audit_events += 1
+            db.commit()
+
+    eval_run_ids: list[str] = []
+    for provider_id, model in ((good_id, good_model), (weak_id, weak_model)):
+        with factory() as db:
+            run = EvalRun(
+                id=new_id("evx"),
+                dataset_id=dataset_id,
+                provider_id=provider_id,
+                provider_name=good_name if provider_id == good_id else weak_name,
+                model=model,
+                judge_mode="heuristic",
+                status="pending",
+            )
+            db.add(run)
+            db.commit()
+            run_id = run.id
+        await execute_eval(run_id, factory, settings)
+        eval_run_ids.append(run_id)
+
+    probe_run_ids: list[str] = []
+    probe_plan = [
+        ("core", good_id, good_name, good_model),
+        ("core", weak_id, weak_name, weak_model),
+        ("agent-attacks", weak_id, weak_name, weak_model),
+    ]
+    for suite, provider_id, provider_name, model in probe_plan:
+        with factory() as db:
+            run = ProbeRun(
+                id=new_id("prb"),
+                suite=suite,
+                provider_id=provider_id,
+                provider_name=provider_name,
+                model=model,
+                status="pending",
+            )
+            db.add(run)
+            db.commit()
+            run_id = run.id
+        await execute_probe(run_id, factory, settings)
+        probe_run_ids.append(run_id)
+
+    with factory() as db:
+        total_traces = db.scalar(select(func.count()).select_from(Trace)) or 0
+        total_eval_results = db.scalar(select(func.count()).select_from(EvalResult)) or 0
+        total_probe_results = db.scalar(select(func.count()).select_from(ProbeResult)) or 0
+        total_findings = db.scalar(select(func.count()).select_from(AuditFinding)) or 0
+
+    return {
+        "seeded": True,
+        "traces": total_traces,
+        "demo_traces": len(trace_ids),
+        "eval_runs": len(eval_run_ids),
+        "eval_results": total_eval_results,
+        "probe_runs": len(probe_run_ids),
+        "probe_results": total_probe_results,
+        "audit_events": audit_events,
+        "audit_findings": total_findings,
+    }
