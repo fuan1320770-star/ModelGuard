@@ -522,6 +522,22 @@ export interface IntegrationStatus {
     avg_score: number | null;
     last_import_at: string | null;
   };
+  falco: {
+    enabled: boolean;
+    ingest_path: string;
+    alerts: number;
+    sessions: number;
+    findings: number;
+    last_alert_at: string | null;
+  };
+}
+
+export interface FalcoImportResult {
+  ingested: number;
+  findings_created: number;
+  skipped: number;
+  sessions: string[];
+  priorities: Record<string, number>;
 }
 
 export interface DeepEvalImportResult {

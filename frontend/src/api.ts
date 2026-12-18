@@ -8,6 +8,7 @@ import type {
   EvalDataset,
   EvalRun,
   EvalRunDetail,
+  FalcoImportResult,
   GarakImportResult,
   IntegrationStatus,
   NotificationDelivery,
@@ -204,6 +205,14 @@ export const api = {
   importDeepEvalReport: (text: string, target?: string) => {
     const query = target && target.trim() ? `?target=${encodeURIComponent(target.trim())}` : "";
     return http<DeepEvalImportResult>(`/api/integrations/deepeval/import${query}`, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: text,
+    });
+  },
+  importFalcoAlerts: (text: string, sessionId?: string) => {
+    const query = sessionId && sessionId.trim() ? `?session_id=${encodeURIComponent(sessionId.trim())}` : "";
+    return http<FalcoImportResult>(`/api/integrations/falco/alerts${query}`, {
       method: "POST",
       headers: { "Content-Type": "text/plain" },
       body: text,

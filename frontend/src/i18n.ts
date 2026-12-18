@@ -553,6 +553,25 @@ const ZH: Record<string, string> = {
   "Set MODELGUARD_DEEPEVAL_IMPORT_ENABLED=true and restart the service to import DeepEval reports.":
     "设置 MODELGUARD_DEEPEVAL_IMPORT_ENABLED=true 并重启服务后即可导入 DeepEval 报告。",
 
+  // Falco runtime alerts
+  "Falco runtime alert ingestion": "Falco 运行时告警接入",
+  "Ingest Falco alerts via webhook or upload an alert export; each alert lands on the audit timeline with mapped severity and correlates to model traces and agent sessions.":
+    "通过 Webhook 上报或上传 Falco 告警导出文件；每条告警都会按映射后的严重级别进入审计时间线，并与模型调用、Agent 会话关联。",
+  "Falco alerts (JSON or JSONL)": "Falco 告警（JSON 或 JSONL）",
+  "Session ID override (optional)": "会话 ID 覆盖（可选）",
+  "Import alerts": "导入告警",
+  "Falco alerts": "Falco 告警数",
+  "Falco sessions": "Falco 会话数",
+  "Falco findings": "Falco 发现数",
+  "Last alert": "最近告警",
+  "Choose a Falco alert file first": "请先选择 Falco 告警文件",
+  "Imported {ingested} Falco alerts into {sessions} session(s) ({findings} findings)":
+    "已导入 {ingested} 条 Falco 告警，关联 {sessions} 个会话（{findings} 条发现）",
+  "Falco import failed": "Falco 导入失败",
+  "Falco ingestion is off": "Falco 接入未开启",
+  "Set MODELGUARD_FALCO_INGEST_ENABLED=true and restart the service to ingest Falco alerts.":
+    "设置 MODELGUARD_FALCO_INGEST_ENABLED=true 并重启服务后即可接入 Falco 告警。",
+
   // Tool governance
   "Tool governance": "工具治理",
   "Tool governance · ModelGuard": "工具治理 · ModelGuard",

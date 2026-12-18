@@ -12,6 +12,7 @@ from ..gateway import authorize_request
 from ..models import EvalDataset, EvalRun, ProbeRun, TraceExport
 from ..serializers import dataset_public, eval_run_public, probe_run_public
 from ..services.deepeval_import import deepeval_status, import_deepeval_report
+from ..services.falco_ingest import falco_status, import_falco_alerts
 from ..services.garak_import import garak_status, import_garak_report
 from ..services.litellm_ingest import ingest_litellm_batch
 from ..services.telemetry_export import (
@@ -56,6 +57,7 @@ def integrations_overview(
     status = integration_status(db, settings)
     status["garak"] = garak_status(db, settings)
     status["deepeval"] = deepeval_status(db, settings)
+    status["falco"] = falco_status(db, settings)
     return status
 
 
@@ -199,3 +201,31 @@ async def import_deepeval(
         "run": eval_run_public(run, dataset_name=dataset.name if dataset else None) if run else None,
         "dataset": dataset_public(dataset, with_cases=False) if dataset else None,
     }
+
+
+@router.post("/falco/alerts")
+async def ingest_falco(
+    request: Request,
+    session_id: str | None = None,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_runtime_settings),
+):
+    _authorize_if_present(request, db, settings)
+    if not settings.falco_ingest_enabled:
+        raise HTTPException(
+            status_code=503, detail="Falco ingestion is disabled (MODELGUARD_FALCO_INGEST_ENABLED=false)"
+        )
+    raw_bytes = await request.body()
+    text = raw_bytes.decode("utf-8", "replace").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Falco alert body is empty")
+    try:
+        result = import_falco_alerts(
+            request.app.state.session_factory,
+            settings,
+            text,
+            session_id=session_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return result

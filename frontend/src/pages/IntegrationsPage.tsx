@@ -26,6 +26,9 @@ export function IntegrationsPage() {
   const [deepEvalFile, setDeepEvalFile] = useState<File | null>(null);
   const [deepEvalTarget, setDeepEvalTarget] = useState("");
   const [deepEvalImporting, setDeepEvalImporting] = useState(false);
+  const [falcoFile, setFalcoFile] = useState<File | null>(null);
+  const [falcoSession, setFalcoSession] = useState("");
+  const [falcoImporting, setFalcoImporting] = useState(false);
   const [loading, setLoading] = useState(true);
   const [retrying, setRetrying] = useState(false);
 
@@ -132,6 +135,37 @@ export function IntegrationsPage() {
     }
   };
 
+  const selectFalcoFile = (event: ChangeEvent<HTMLInputElement>) => {
+    setFalcoFile(event.target.files?.[0] ?? null);
+  };
+
+  const importFalco = async () => {
+    if (!falcoFile) {
+      toast.push(t("Choose a Falco alert file first"), "error");
+      return;
+    }
+    setFalcoImporting(true);
+    try {
+      const text = await falcoFile.text();
+      const result = await api.importFalcoAlerts(text, falcoSession);
+      toast.push(
+        t("Imported {ingested} Falco alerts into {sessions} session(s) ({findings} findings)", {
+          ingested: result.ingested,
+          sessions: result.sessions.length,
+          findings: result.findings_created,
+        }),
+        "success",
+      );
+      setFalcoFile(null);
+      setFalcoSession("");
+      await load(true);
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : t("Falco import failed"), "error");
+    } finally {
+      setFalcoImporting(false);
+    }
+  };
+
   const origin = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:8000";
   const ingestUrl = `${origin}${status?.litellm.ingest_path ?? "/api/integrations/litellm/logs"}`;
 
@@ -178,6 +212,18 @@ litellm_settings:
   --url ${origin} \\
   --key-file backend/data/gateway_key.txt \\
   --target openai:gpt-4o-mini`;
+
+  const falcoSnippet = `# Falco falco.yaml — forward each alert as JSON to ModelGuard
+program_output:
+  enabled: true
+  keep_alive: false
+  program: "curl -sS -X POST '${origin}/api/integrations/falco/alerts?session_id=ses_agent_01' -H 'Authorization: Bearer mg_your_key' -H 'Content-Type: application/json' --data-binary @-"
+
+# or import an existing alert export
+python backend/scripts/import_falco_alerts.py falco_alerts.jsonl \\
+  --url ${origin} \\
+  --key-file backend/data/gateway_key.txt \\
+  --session-id ses_agent_01`;
 
   return (
     <div className="page">
@@ -534,6 +580,69 @@ litellm_settings:
             ) : (
               <Notice tone="info" title={t("DeepEval import is off")}>
                 {t("Set MODELGUARD_DEEPEVAL_IMPORT_ENABLED=true and restart the service to import DeepEval reports.")}
+              </Notice>
+            )}
+          </div>
+
+          <div className="card integration-panel">
+            <div className="card-head">
+              <div>
+                <h2>{t("Falco runtime alert ingestion")}</h2>
+                <p className="card-sub">
+                  {t(
+                    "Ingest Falco alerts via webhook or upload an alert export; each alert lands on the audit timeline with mapped severity and correlates to model traces and agent sessions.",
+                  )}
+                </p>
+              </div>
+              <Badge tone={status.falco.enabled ? "success" : "muted"} dot>
+                {status.falco.enabled ? t("Enabled") : t("Disabled")}
+              </Badge>
+            </div>
+
+            {status.falco.enabled ? (
+              <>
+                <div className="garak-import-row">
+                  <label className="field">
+                    <span>{t("Falco alerts (JSON or JSONL)")}</span>
+                    <input type="file" accept=".json,.jsonl,.txt" onChange={selectFalcoFile} />
+                  </label>
+                  <label className="field">
+                    <span>{t("Session ID override (optional)")}</span>
+                    <input
+                      value={falcoSession}
+                      onChange={(event) => setFalcoSession(event.target.value)}
+                      placeholder="ses_agent_01"
+                    />
+                  </label>
+                  <button className="btn btn-primary" onClick={importFalco} disabled={!falcoFile || falcoImporting}>
+                    {falcoImporting ? <Spinner /> : <Upload size={14} />} {t("Import alerts")}
+                  </button>
+                </div>
+                <div className="mini-stats">
+                  <div className="mini-stat">
+                    <span className="mini-stat-value">{status.falco.alerts}</span>
+                    <span className="mini-stat-label">{t("Falco alerts")}</span>
+                  </div>
+                  <div className="mini-stat">
+                    <span className="mini-stat-value">{status.falco.sessions}</span>
+                    <span className="mini-stat-label">{t("Falco sessions")}</span>
+                  </div>
+                  <div className="mini-stat">
+                    <span className="mini-stat-value">{status.falco.findings}</span>
+                    <span className="mini-stat-label">{t("Falco findings")}</span>
+                  </div>
+                  <div className="mini-stat">
+                    <span className="mini-stat-value">
+                      {status.falco.last_alert_at ? relativeTime(status.falco.last_alert_at) : t("Never")}
+                    </span>
+                    <span className="mini-stat-label">{t("Last alert")}</span>
+                  </div>
+                </div>
+                <CodeBlock code={falcoSnippet} language="bash" maxHeight={210} />
+              </>
+            ) : (
+              <Notice tone="info" title={t("Falco ingestion is off")}>
+                {t("Set MODELGUARD_FALCO_INGEST_ENABLED=true and restart the service to ingest Falco alerts.")}
               </Notice>
             )}
           </div>

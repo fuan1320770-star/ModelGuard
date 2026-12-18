@@ -39,7 +39,7 @@
 | 安全探针 | Garak / PyRIT / Promptfoo / DeepTeam | `probe_suites.py` 两套确定性套件（12 个用例）+ `probe_service.py` 检测与报告 + **Garak 导入适配器**（`services/garak_import.py`，`report.jsonl` → `probe_results`） | 在外部环境执行 Garak 扫描，把结果通过 `POST /api/integrations/garak/import` 或 CLI 导入 |
 | 质量评估 | DeepEval / RAGAS / Inspect AI | `eval_service.py`：数据集、关键词评分、LLM Judge、多模型对比 + **DeepEval 导入适配器**（`services/deepeval_import.py`，`test_results` → `eval_results.scores`） | 在外部环境执行 DeepEval 评估，把 `EvaluationResult` 通过 `POST /api/integrations/deepeval/import` 或 CLI 导入 |
 | 工具权限治理 | OLO ToolGate | 网关完整记录 `tool_calls`；探针含工具滥用用例；审计规则检查 `agent.tool_call` 参数 + **工具策略引擎 / 人工审批 / 决策审计**（`services/tool_policy.py`，`/api/tool-gate` 与 `/api/tool-approvals`） | 在 `POST /api/audit/events` 前或网关上接入 ToolGate 策略；`tool_decision` 事件类型可驱动审批状态 |
-| 沙箱运行时审计 | Falco / cAdvisor / Docker | `docker_collector.py` + `audit_rules.py` + Audit 页面 | 把 Falco 告警以 `source=falco` 写入审计 API；资源部分可接 cAdvisor 指标 |
+| 沙箱运行时审计 | Falco / cAdvisor / Docker | `docker_collector.py` + `audit_rules.py` + **Falco 告警接入适配器**（`services/falco_ingest.py`，`POST /api/integrations/falco/alerts` 与 `import_falco_alerts.py`）+ Audit 页面 | 把 Falco 告警以 `source=falco` 写入审计时间线并按 `mg.session` / `?session_id=` 关联 Trace 与会话；真实 Falco 通过 `program_output` Webhook 转发；资源部分可接 cAdvisor 指标 |
 | 工具调用链观测 | OpenTelemetry | 网关 Trace 原生包含工具调用；会话关联经 `session_id` | 增加 OTel Span 导出，将 Trace / Eval / Probe 串成父子 Span |
 
 ## 4. 为什么先做自包含的集成实现
@@ -67,7 +67,7 @@
 | 3 | Garak 安全探针 | 已实现 Garak 报告导入适配器：`POST /api/integrations/garak/import` 与 `backend/scripts/import_garak_report.py` 把 `report.jsonl` 的 attempt 转为已完成探针运行（逐用例 verdict、类别 / 严重级、风险分、Markdown 报告与漏洞通知），控制台 Integrations 页支持上传；Garak 本体仍由外部环境运行 |
 | 4 | DeepEval 质量评估 | 已实现 DeepEval 结果导入适配器：`POST /api/integrations/deepeval/import` 与 `backend/scripts/import_deepeval_report.py` 把 `EvaluationResult` 的 `test_results` 转为已完成评估运行（逐用例指标分、通过率、数据集复用与运行对比），控制台 Integrations 页支持上传；DeepEval 本体仍由外部环境运行 |
 | 5 | OLO ToolGate 工具权限治理 | 已实现工具策略引擎、人工审批流与决策审计：`POST /api/tool-gate/check`（allow / deny / require_approval）、策略 CRUD、审批 approve / deny、决策日志与网关工具调用联动（Trace `metadata.tool_gate` + `tool.call.blocked` / `tool.approval.requested` 事件），控制台新增 Tool governance 页；见 `docs/TOOL_GOVERNANCE.md`。外部 MCP 运行时 / OLO ToolGate 本体部署仍待真实环境验证 |
-| 6 | Falco + 沙箱日志运行时审计 | 已实现 Docker 事件 + 资源统计采集与规则引擎，并以真实容器验证；Falco 作为事件源留待扩展 |
+| 6 | Falco + 沙箱日志运行时审计 | 在既有 Docker 事件 + 资源统计采集与规则引擎之上，实现 Falco 告警接入适配器：`POST /api/integrations/falco/alerts` 与 `backend/scripts/import_falco_alerts.py` 把 Falco JSON / JSONL 告警转为审计时间线事件（`source=falco`、`type=falco.alert`）与 `falco-alert` 规则发现（优先级映射严重级），通过 `mg.session` / `mg.agent`、`?session_id=` 或容器回退会话与模型 Trace、Agent 会话关联；控制台 Integrations 页支持上传与统计；见 `docs/FALCO_INGESTION.md`。Falco 本体仍由外部环境运行 |
 
 ## 6. 仍需在真实环境完成的验证
 
@@ -79,6 +79,6 @@
 4. Garak 对目标模型执行安全扫描并导入结果。
 5. DeepEval 评估真实模型回答与幻觉指标。
 6. OLO ToolGate 监督指定 MCP 工具调用与人工审批。
-7. Falco 运行时告警接入审计时间线，并与模型 Trace、Agent Session 完成关联。
+7. 真实部署的 Falco 通过 `program_output` Webhook 转发运行时告警，并完成与模型 Trace、Agent Session 的端到端关联（接入适配器与模拟告警已验证）。
 
 建议按上述顺序在具备 GPU 与 OpenHands 环境的机器上逐项验证；每项只需替换或新增适配器，不需要改动业务接入方式与数据关联模型。

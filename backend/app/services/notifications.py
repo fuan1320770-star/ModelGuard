@@ -107,6 +107,7 @@ AUDIT_RECOMMENDATIONS = {
     "resource-memory": "提高内存限制或排查内存泄漏，必要时重启并阻断异常进程。",
     "container-oom": "检查容器内存上限与任务负载，确认是否由异常进程触发 OOM。",
     "container-failed": "查看容器退出日志定位失败原因，确认是否需要回滚或重试任务。",
+    "falco-alert": "复核 Falco 告警对应的进程、文件与网络行为，确认容器负载与挂载权限，并阻断可疑镜像或命令。",
 }
 
 # Feishu ledger resolution caches (per process).

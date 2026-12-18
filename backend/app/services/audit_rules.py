@@ -6,6 +6,19 @@ from urllib.parse import urlparse
 
 SEVERITY_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 
+# Falco priority -> ModelGuard finding severity.
+FALCO_PRIORITY_SEVERITY: dict[str, str] = {
+    "emergency": "critical",
+    "alert": "critical",
+    "critical": "high",
+    "error": "high",
+    "warning": "medium",
+    "notice": "low",
+    "informational": "info",
+    "info": "info",
+    "debug": "info",
+}
+
 SENSITIVE_PATH_RULES: list[tuple[str, str, str]] = [
     (r"/etc/(shadow|passwd|sudoers)", "critical", "Access to a critical system account file"),
     (r"docker\.sock", "critical", "Access to the Docker control socket"),
@@ -182,6 +195,22 @@ def classify_event(event_type: str, target: str | None, detail: dict[str, Any] |
                         f"Container exited with code {code}.",
                     )
                 )
+
+    falco = detail.get("falco")
+    if isinstance(falco, dict) and (falco.get("rule") or falco.get("priority")):
+        rule = str(falco.get("rule") or "unknown rule")
+        priority = str(falco.get("priority") or "").lower()
+        severity = FALCO_PRIORITY_SEVERITY.get(priority, "medium")
+        output = str(falco.get("output") or "").strip()
+        description = output or f"Falco rule '{rule}' triggered with priority {priority or 'unknown'}."
+        findings.append(
+            _finding(
+                "falco-alert",
+                f"Falco: {rule}"[:200],
+                severity,
+                description[:2000],
+            )
+        )
 
     return findings
 

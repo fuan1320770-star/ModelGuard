@@ -99,6 +99,10 @@ class Settings(BaseSettings):
     tool_gate_approval_ttl_minutes: int = 60
     tool_gate_gateway_notify: bool = True
 
+    # Falco runtime alert ingestion (POST /api/integrations/falco/alerts).
+    falco_ingest_enabled: bool = True
+    falco_ingest_max_alerts: int = 500
+
     @property
     def resolved_database_url(self) -> str:
         if self.database_url:
