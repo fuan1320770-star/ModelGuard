@@ -135,6 +135,17 @@ jobs:
 
       - name: Smoke test packaged service
         run: |
+          for attempt in $(seq 1 60); do
+            if docker exec modelguard-ci test -f /data/gateway_key.txt; then
+              break
+            fi
+            if [ "$attempt" -eq 60 ]; then
+              echo "gateway_key.txt was not created within 60s" >&2
+              docker logs modelguard-ci
+              exit 1
+            fi
+            sleep 1
+          done
           docker cp modelguard-ci:/data/gateway_key.txt "$RUNNER_TEMP/gateway_key.txt"
           python3 backend/scripts/smoke_test.py \
             --base-url http://127.0.0.1:8000 \
