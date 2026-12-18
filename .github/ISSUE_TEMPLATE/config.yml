@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security report
+    url: https://github.com/fuan1320770-star/ModelGuard/security/advisories/new
+    about: Please report vulnerabilities privately instead of opening a public issue.
+  - name: Documentation
+    url: https://github.com/fuan1320770-star/ModelGuard/tree/main/docs
+    about: Architecture, integration, validation and open-source mapping notes.

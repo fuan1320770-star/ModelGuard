@@ -67,7 +67,15 @@ jobs:
 
       - name: Run pytest
         working-directory: backend
-        run: python -m pytest -ra
+        run: python -m pytest -ra --cov=app --cov-report=term-missing --cov-report=xml:coverage.xml
+
+      - name: Upload backend coverage
+        if: matrix.python-version == '3.12'
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-coverage
+          path: backend/coverage.xml
+          retention-days: 7
 
   frontend:
     name: Frontend checks
@@ -93,9 +101,16 @@ jobs:
         working-directory: frontend
         run: npm run typecheck
 
-      - name: Vitest
+      - name: Vitest with coverage
         working-directory: frontend
-        run: npm run test
+        run: npm run test:coverage
+
+      - name: Upload frontend coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-coverage
+          path: frontend/coverage
+          retention-days: 7
 
       - name: Production build
         working-directory: frontend

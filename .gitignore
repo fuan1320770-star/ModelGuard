@@ -4,6 +4,13 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 
+# Coverage
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+frontend/coverage/
+
 # Local runtime data (SQLite database, encryption key, bootstrap key)
 backend/data/
 

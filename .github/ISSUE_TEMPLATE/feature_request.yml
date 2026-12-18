@@ -1,0 +1,30 @@
+name: Feature request
+description: Suggest a capability for ModelGuard
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: 这个需求解决什么具体问题？请描述当前的使用方式与痛点。
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: 期望的交互、API 或数据模型；如有替代方案也请说明。
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope and impact
+      description: 会影响哪些页面 / 模块？是否需要新的外部依赖或凭据？
+  - type: checkboxes
+    id: contribution
+    attributes:
+      label: Contribution
+      options:
+        - label: I am willing to submit a PR for this

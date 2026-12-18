@@ -33,3 +33,13 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Base-image tags are major-version based. Keep the runtime/toolchain majors
+    # pinned to the versions this project is tested against and upgrade them
+    # deliberately instead of accepting automated major jumps.
+    ignore:
+      - dependency-name: "python"
+        versions:
+          - ">=3.13"
+      - dependency-name: "node"
+        versions:
+          - ">=23"

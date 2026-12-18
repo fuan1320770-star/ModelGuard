@@ -1,0 +1,48 @@
+name: Bug report
+description: Report a reproducible defect in ModelGuard
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。请先确认问题能在最新 `main` 上复现，并尽量提供最小复现步骤。
+        安全问题请不要走公开 Issue，改用 Security 页的私密报告。
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: 实际行为与期望行为的差异。
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Start the app with ...
+        2. Open ...
+        3. See error ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Commit / version
+      placeholder: e.g. 966b7a7 or ghcr.io/...:sha-...
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: |
+        OS:
+        Python:
+        Node:
+        Docker:
+        Browser:
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: 请移除密钥、Token、真实飞书凭据等敏感信息。
+      render: shell
