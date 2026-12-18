@@ -113,7 +113,7 @@ def run(base_url: str, key_file: str) -> None:
     base_url = base_url.rstrip("/")
     session_id = "ses_ci_smoke"
 
-    print("[1/9] health and static console")
+    print("[1/10] health and static console")
     wait_for_health(base_url)
     print("  ok  /api/health reports ok")
     root = request(f"{base_url}/")
@@ -122,7 +122,7 @@ def run(base_url: str, key_file: str) -> None:
         "console HTML is served",
     )
 
-    print("[2/9] demo pipeline")
+    print("[2/10] demo pipeline")
     seeded = request(f"{base_url}/api/demo/seed", method="POST", payload={"force": True})
     check(seeded.status == 200, "POST /api/demo/seed returns 200")
     seed_data = seeded.json()
@@ -132,7 +132,7 @@ def run(base_url: str, key_file: str) -> None:
     check(seed_data.get("eval_runs", 0) >= 2, "evaluation runs recorded")
     check(seed_data.get("audit_findings", 0) >= 5, "audit findings recorded")
 
-    print("[3/9] overview aggregation")
+    print("[3/10] overview aggregation")
     overview = request(f"{base_url}/api/overview?range=24h").json()
     requests = overview["kpis"]["requests"]["value"]
     findings = overview["kpis"]["open_findings"]["value"]
@@ -140,7 +140,7 @@ def run(base_url: str, key_file: str) -> None:
     check(findings > 0, f"overview reports {findings} security findings")
     check(len(overview["series"]) == 24, "24h overview returns 24 buckets")
 
-    print("[4/9] gateway authentication")
+    print("[4/10] gateway authentication")
     payload = {
         "model": "mock-orion-large",
         "messages": [{"role": "user", "content": "What is 17 multiplied by 23?"}],
@@ -153,7 +153,7 @@ def run(base_url: str, key_file: str) -> None:
     check(key.startswith("mg_"), "bootstrap gateway key is available")
     auth = {"Authorization": f"Bearer {key}", "X-ModelGuard-Session": session_id}
 
-    print("[5/9] non-streaming chat and trace capture")
+    print("[5/10] non-streaming chat and trace capture")
     chat = request(f"{base_url}/v1/chat/completions", method="POST", payload=payload, headers=auth)
     check(chat.status == 200, "authenticated chat completion returns 200")
     content = chat.json()["choices"][0]["message"]["content"]
@@ -164,7 +164,7 @@ def run(base_url: str, key_file: str) -> None:
     check(trace["status"] == "success" and trace["session_id"] == session_id, "trace is stored with session id")
     check(trace["total_tokens"] > 0 and trace["latency_ms"] is not None, "trace records tokens and latency")
 
-    print("[6/9] streaming chat and tool calls")
+    print("[6/10] streaming chat and tool calls")
     stream_trace_id, stream_content = streaming_chat(base_url, key, session_id)
     check(stream_trace_id.startswith("trc_"), "streaming response carries a trace id")
     check("Cache-Control" in stream_content, "streamed chunks reassemble to the full answer")
@@ -196,7 +196,7 @@ def run(base_url: str, key_file: str) -> None:
     tool_trace = request(f"{base_url}/api/traces/{tool_trace_id}").json()["trace"]
     check(tool_trace["tool_call_count"] == 1, "trace records the tool call count")
 
-    print("[7/9] evaluation compare and probe report")
+    print("[7/10] evaluation compare and probe report")
     runs = [run for run in request(f"{base_url}/api/eval-runs").json()["items"] if run["status"] == "completed"]
     check(len(runs) >= 2, "two completed evaluation runs exist")
     ordered = sorted(runs, key=lambda item: item["avg_score"] or 0, reverse=True)
@@ -212,14 +212,14 @@ def run(base_url: str, key_file: str) -> None:
         "markdown probe report is generated",
     )
 
-    print("[8/9] session correlation")
+    print("[8/10] session correlation")
     session = request(f"{base_url}/api/audit/sessions/ses_demo_coding_01")
     check(session.status == 200, "demo audit session exists")
     detail = session.json()
     check(len(detail["events"]) > 0 and len(detail["findings"]) > 0, "audit session has events and findings")
     check(len(detail["traces"]) > 0, "audit session links to model traces")
 
-    print("[9/9] notifications, subscriptions and Feishu ledger preview")
+    print("[9/10] notifications, subscriptions and Feishu ledger preview")
     meta = request(f"{base_url}/api/notifications/meta").json()
     check(
         any(item["id"] == "trace.error" for item in meta["event_types"]),
@@ -276,6 +276,60 @@ def run(base_url: str, key_file: str) -> None:
 
     deleted = request(f"{base_url}/api/notifications/subscriptions/{sub_data['id']}", method="DELETE")
     check(deleted.status == 200, "subscription can be deleted")
+
+    print("[10/10] LiteLLM ingestion and observability export status")
+    integrations = request(f"{base_url}/api/integrations").json()
+    check(integrations["litellm"]["enabled"] is True, "integration status exposes LiteLLM ingestion")
+    check("stats" in integrations["otlp"], "integration status exposes OTLP export statistics")
+    unauthorized = request(
+        f"{base_url}/api/integrations/litellm/logs",
+        method="POST",
+        payload={"model": "mock-orion-large"},
+    )
+    check(unauthorized.status == 401, "LiteLLM ingestion requires a gateway API key")
+    litellm_payload = {
+        "litellm_call_id": "call_ci_smoke_01",
+        "call_type": "acompletion",
+        "model": "mock-orion-large",
+        "model_group": "ci-fast",
+        "custom_llm_provider": "mock",
+        "messages": [{"role": "user", "content": "What is 12 plus 30?"}],
+        "response": {"choices": [{"message": {"role": "assistant", "content": "42"}}]},
+        "usage": {"prompt_tokens": 8, "completion_tokens": 2, "total_tokens": 10},
+        "response_cost": 0.0005,
+        "startTime": "2026-12-18T10:00:00Z",
+        "endTime": "2026-12-18T10:00:00.400000Z",
+        "status": "success",
+        "metadata": {"session_id": "ses_litellm_smoke", "status_code": 200},
+    }
+    ingested = request(
+        f"{base_url}/api/integrations/litellm/logs",
+        method="POST",
+        payload=litellm_payload,
+        headers={"X-API-Key": key},
+    )
+    check(ingested.status == 200 and ingested.json()["ingested"] == 1, "LiteLLM log payload is ingested")
+    litellm_trace_id = ingested.json()["trace_ids"][0]
+    litellm_trace = request(f"{base_url}/api/traces/{litellm_trace_id}").json()["trace"]
+    check(
+        litellm_trace["source"] == "litellm"
+        and litellm_trace["session_id"] == "ses_litellm_smoke"
+        and litellm_trace["total_tokens"] == 10
+        and litellm_trace["latency_ms"] == 400,
+        "LiteLLM trace records source, session, tokens and latency",
+    )
+    duplicate = request(
+        f"{base_url}/api/integrations/litellm/logs",
+        method="POST",
+        payload=litellm_payload,
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    check(
+        duplicate.status == 200 and duplicate.json()["deduped"] == 1,
+        "LiteLLM call ids are deduplicated",
+    )
+    exports = request(f"{base_url}/api/integrations/exports").json()
+    check("items" in exports and "enabled" in exports, "export outbox can be listed")
 
     print("\nSMOKE TEST PASSED")
 

@@ -469,6 +469,54 @@ const ZH: Record<string, string> = {
     "用例以 JSON 存储；expected_keywords 驱动确定性评分。",
   Events: "事件",
   "Gateway keys": "网关密钥",
+
+  // Integrations page
+  Integrations: "集成",
+  "Integrations · ModelGuard": "集成 · ModelGuard",
+  "Connect ModelGuard with LiteLLM and Langfuse / OpenTelemetry so model supervision works without changing business code.":
+    "将 ModelGuard 接入 LiteLLM 与 Langfuse / OpenTelemetry，无需修改业务代码即可完成模型监督。",
+  "Failed to load integrations": "集成信息加载失败",
+  "Copied to clipboard": "已复制到剪贴板",
+  "{count} failed exports requeued": "已重新排队 {count} 条失败的导出",
+  "Retry failed": "重试失败项",
+  "Loading integrations…": "正在加载集成…",
+  "Langfuse / OpenTelemetry export": "Langfuse / OpenTelemetry 导出",
+  "Every finalized trace is queued in an outbox and exported as an OTLP span with gen_ai.* and langfuse.* attributes.":
+    "每条完成的调用都会写入导出队列，并以带 gen_ai.* 与 langfuse.* 属性的 OTLP Span 发送。",
+  Configured: "已配置",
+  "Not configured": "未配置",
+  Endpoint: "端点",
+  "Service name": "服务名称",
+  Authentication: "认证",
+  "Auth header configured": "已配置认证请求头",
+  "No auth header": "未配置认证请求头",
+  "Export is off": "导出未开启",
+  "Set MODELGUARD_LANGFUSE_HOST + keys, or MODELGUARD_OTLP_ENDPOINT, then restart the service to start exporting traces to Langfuse or an OTLP collector.":
+    "设置 MODELGUARD_LANGFUSE_HOST 及密钥，或设置 MODELGUARD_OTLP_ENDPOINT，重启服务后即可把调用导出到 Langfuse 或 OTLP Collector。",
+  Pending: "待发送",
+  Retrying: "重试中",
+  Sent: "已发送",
+  "Last successful export": "最近一次成功导出",
+  "Last export error": "最近一次导出错误",
+  "LiteLLM log ingestion": "LiteLLM 日志采集",
+  "LiteLLM callbacks post StandardLoggingPayload records here; they become traces with source litellm and flow into sessions, alerts and exports.":
+    "LiteLLM 回调把 StandardLoggingPayload 记录发送到这里，生成 source=litellm 的调用记录，并进入会话、告警与导出流程。",
+  "Ingest endpoint": "上报端点",
+  "LiteLLM traces": "LiteLLM 调用数",
+  "Last ingested": "最近采集",
+  "View LiteLLM traces": "查看 LiteLLM 调用",
+  "Send traces to Langfuse": "将调用导出到 Langfuse",
+  "Environment variables read at startup": "启动时读取的环境变量",
+  "Ingest LiteLLM calls": "采集 LiteLLM 调用",
+  "Use the callback adapter shipped in backend/scripts/litellm_callback.py":
+    "使用内置回调适配器 backend/scripts/litellm_callback.py",
+  "Trace export outbox": "调用导出队列",
+  "Latest 50 export attempts, newest first": "最近 50 条导出记录（最新在前）",
+  Attempts: "尝试次数",
+  "No exports yet": "暂无导出记录",
+  "Traces will appear here as soon as model traffic is recorded.": "记录到模型流量后会立即出现在这里。",
+  "Configure Langfuse or an OTLP endpoint to start exporting traces.":
+    "配置 Langfuse 或 OTLP 端点后即可开始导出调用。",
 };
 
 export const MESSAGES: Record<Language, Record<string, string>> = {

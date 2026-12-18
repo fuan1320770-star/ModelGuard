@@ -14,10 +14,10 @@ $ cd backend
 $ ..\.venv\Scripts\python -m ruff check .
 All checks passed!
 $ ..\.venv\Scripts\python -m ruff format --check .
-42 files already formatted
+47 files already formatted
 $ ..\.venv\Scripts\python -m pytest -ra
-......................                                                   [100%]
-22 passed in 34.10s
+............................                                             [100%]
+28 passed in 18.87s
 ```
 
 覆盖内容：
@@ -33,6 +33,7 @@ $ ..\.venv\Scripts\python -m pytest -ra
   - Demo 数据生成与 Overview 聚合。
 - `tests/test_units.py`（5 个单元测试）：关键词整词匹配与短语匹配、探针检测器口径（受控标记 / 拒绝语义 / 危险工具调用）、审计规则（敏感路径、危险命令、外联、CPU、退出码、工作区外写入、工具参数）。
 - `tests/test_notifications.py`（9 个通知与飞书集成测试）：订阅匹配与卡片渲染、订阅 CRUD / 脱敏 / 审计事件扇出、网关失败与探针事件生成、Webhook 签名与群聊卡片、Bitable 自动建表 / 字段校验 / 同步、重试退避与失败阈值、Demo 事件不外发、Sheets 页签自动创建 / 表头写入 / 行追加、表头不匹配保护。
+- `tests/test_integrations.py`（6 个集成适配器测试）：Langfuse 端点推导与 Basic 认证 / OTLP 自定义头解析、OTLP Span 映射（gen_ai.* / langfuse.* / ERROR 状态）、网关 Trace 导出 Outbox 成功与 503 重试 / 永久失败 / 重新入队、LiteLLM StandardLoggingPayload 归一化（成功、失败、包装对象、header 会话透传、成本与延迟）、采集端点鉴权 / 去重 / 失败触发通知事件、LiteLLM 回调脚本 payload 构造与发送。
 
 ### 1.2 前端
 
@@ -44,10 +45,10 @@ $ cd frontend && npm run check
  Test Files  2 passed (2)
       Tests  11 passed (11)
 > vite build
-✓ 1671 modules transformed.
-dist/assets/index-*.css   80.78 kB │ gzip: 26.14 kB
-dist/assets/index-*.js   398.84 kB │ gzip: 115.82 kB
-✓ built in 3.78s
+✓ 1676 modules transformed.
+dist/assets/index-*.css   93.79 kB │ gzip: 28.63 kB
+dist/assets/index-*.js   472.83 kB │ gzip: 137.90 kB
+✓ built in 3.46s
 ```
 
 - `src/format.test.ts`（6 个）：数字 / Token / 延迟 / 成本 / 百分比 / 相对时间格式化与风险等级颜色映射；
@@ -60,20 +61,21 @@ dist/assets/index-*.js   398.84 kB │ gzip: 115.82 kB
 
 ```text
 $ python backend/scripts/smoke_test.py --base-url http://127.0.0.1:8000 --key-file backend/data/gateway_key.txt
-[1/9] health and static console ... ok（2 项）
-[2/9] demo pipeline ... ok（6 项）
-[3/9] overview aggregation ... ok（3 项）
-[4/9] gateway authentication ... ok（2 项）
-[5/9] non-streaming chat and trace capture ... ok（5 项）
-[6/9] streaming chat and tool calls ... ok（7 项）
-[7/9] evaluation compare and probe report ... ok（5 项）
-[8/9] session correlation ... ok（3 项）
-[9/9] notifications, subscriptions and Feishu ledger preview ... ok（11 项）
+[1/10] health and static console ... ok（2 项）
+[2/10] demo pipeline ... ok（6 项）
+[3/10] overview aggregation ... ok（3 项）
+[4/10] gateway authentication ... ok（2 项）
+[5/10] non-streaming chat and trace capture ... ok（5 项）
+[6/10] streaming chat and tool calls ... ok（7 项）
+[7/10] evaluation compare and probe report ... ok（5 项）
+[8/10] session correlation ... ok（3 项）
+[9/10] notifications, subscriptions and Feishu ledger preview ... ok（11 项）
+[10/10] LiteLLM ingestion and observability export status ... ok（7 项）
 
 SMOKE TEST PASSED
 ```
 
-共 44 项检查；已在本地开发服务与全新临时数据目录上通过（Demo 生成 21 条通知事件，覆盖模型报错 / 探针漏洞 / 运行时发现三类，订阅创建删改与台账预览均通过）。
+共 51 项检查；已在本地开发服务与全新临时数据目录上通过，并在重新构建的 Docker 镜像（`modelguard:v2-local`）全新容器内全部通过（Demo 生成 21 条通知事件，覆盖模型报错 / 探针漏洞 / 运行时发现三类；订阅创建删改与台账预览通过；LiteLLM 日志采集、去重与导出队列状态通过）。
 
 ### 1.4 CI/CD 配置
 
@@ -268,15 +270,31 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 
 验证完成后已删除测试容器。`docker compose` 的配置使用相同镜像与 `/data` 数据卷。
 
-加入自动化门禁后重新构建镜像（`modelguard:ci-local`，301MB）并挂载全新独立数据目录启动，经 `docker cp modelguard-ci-local:/data/gateway_key.txt` 取出密钥后执行冒烟脚本，当时的 31 项检查全部通过；验证后同样删除容器。新增飞书通知能力后冒烟扩展为 44 项，本轮已在本地全新数据目录上全部通过，容器内冒烟由 CI 的 container 阶段覆盖（本地未再次重建镜像）。
+加入自动化门禁后重新构建镜像（`modelguard:ci-local`，301MB）并挂载全新独立数据目录启动，经 `docker cp modelguard-ci-local:/data/gateway_key.txt` 取出密钥后执行冒烟脚本，当时的 31 项检查全部通过；验证后同样删除容器。此后冒烟先扩展到 44 项（飞书通知），本轮再次扩展到 51 项（LiteLLM 采集与导出队列）并重新构建镜像 `modelguard:v2-local`、在全新容器内 51 项全部通过，随后删除测试容器；CI 的 container 阶段会继续覆盖该冒烟。
 
-## 9. 未完成事项与依赖条件
+## 9. Langfuse / OpenTelemetry 导出与 LiteLLM 采集验证
+
+### 9.1 自动化覆盖（MockTransport / 本地）
+
+- **OTLP 导出**：网关与 LiteLLM 采集产生的每条 Trace 都会在同一事务写入 `trace_exports` Outbox；`process_due` 通过 `httpx.MockTransport` 验证请求 URL、`Authorization: Basic`（Langfuse key pair 推导）与 OTLP JSON payload（`gen_ai.*`、`langfuse.*`、`modelguard.*` 属性与错误状态）；503 时进入 `retrying` 并设置退避时间，未到期不重发，到期后重试成功；连续失败达到 `max_attempts` 标记 `failed`；`POST /api/integrations/exports/retry` 可重新入队并最终发送。
+- **LiteLLM 采集**：`POST /api/integrations/litellm/logs` 要求网关 API key（Bearer 或 `X-API-Key`）；单条、数组、`{"events": [...]}` 与 `{"standard_logging_object": {...}}` 均可解析；成功调用记录模型、供应商、会话、Token、成本、延迟（由 `startTime` / `endTime` 计算）与响应文本；`litellm_call_id` 重复上报返回 `deduped` 而不重复落库；失败调用生成 `status=error` 的 Trace 并触发 `trace.error` 通知事件；带 OTLP 配置时同步进入导出 Outbox 并被 Worker 发送。
+- **回调脚本**：`backend/scripts/litellm_callback.py` 的 payload 构造（含 `X-ModelGuard-Session` header 透传、失败异常）与 `send_payload` HTTP 请求头通过测试验证；LiteLLM 未安装时该模块仍可作为普通回调工具导入使用。
+
+### 9.2 控制台与容器验证
+
+- 重启本地服务后，在 **Integrations** 页面（浅色 + 中文）确认：导航出现「集成」；Langfuse/OTLP 未配置时显示正确提示与 0 计数；LiteLLM 采集状态显示「已启用」、上报端点、采集数量与最近时间；接入片段可读；浏览器控制台无错误。
+- 通过 curl 向本地服务上报一条 LiteLLM 标准 payload 后，`GET /api/integrations` 返回 `litellm.traces = 1` 且 Trace 可在 Traces 中按 `source=litellm` 查询。
+- 新镜像 `modelguard:v2-local` 全新容器运行 51 项冒烟全部通过（含集成状态、401 鉴权、上报、去重与导出队列列表）。
+
+真实 Langfuse / LiteLLM 实例未在本机部署，因此上述验证使用 MockTransport 与本地上报完成；真实部署步骤见 `docs/INTEGRATION.md` 第 7、8 节。
+
+## 10. 未完成事项与依赖条件
 
 | 事项 | 未完成原因 | 需要的条件 |
 | --- | --- | --- |
 | OpenHands 真实任务接入验证 | 本机没有运行中的 OpenHands 实例 | 可用的 OpenHands 部署；按 `docs/INTEGRATION.md` 修改 LLM 配置 |
 | 本地 vLLM / Baichuan / A100 实测 | 无 GPU 与 vLLM 服务 | 通过 **Model gateway** 注册 vLLM Provider 后重跑第 3 节 |
-| Langfuse / LiteLLM 部署与联通 | 本仓库采用自包含网关与 Trace；未在本机部署外部组件 | 按 `docs/OPENSOURCE_MAPPING.md` 和 `INTEGRATION.md` 接入 |
+| 真实 Langfuse / LiteLLM 联通 | OTLP/Langfuse 导出适配器与 LiteLLM 回调采集已实现并通过 MockTransport 与本地上报验证；未在本机部署真实外部组件 | 按 `docs/INTEGRATION.md` 第 7、8 节配置 `MODELGUARD_LANGFUSE_HOST` / `MODELGUARD_OTLP_ENDPOINT` 或启用 LiteLLM 回调后复测 |
 | Garak / DeepEval 扫描 | 未部署对应框架；本仓库内置了等价的确定性探针与评估 | 安装框架并增加适配器，将结果写入 `probe_results` / `eval_results` |
 | LLM Judge 真实判分 | Mock Target 无法输出合法判分 JSON，会回退确定性评分 | 配置真实 OpenAI 兼容 Provider 后选择 `LLM judge` |
 | OLO ToolGate / MCP 工具审批 | 属于第二阶段；当前具备工具调用采集与审计规则 | MCP 运行时与 ToolGate 部署 |
@@ -287,7 +305,7 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 | 真实飞书群 Webhook / 应用消息推送 | 已通过 MockTransport 校验签名与卡片结构；未向真实群发送消息 | 在控制台创建 Webhook / 群聊订阅并点击 Test |
 | 多用户 / RBAC、自动数据保留清理 | MVP 未包含 | 生产化阶段实现（见 README 限制与路线图） |
 
-## 10. 复现命令
+## 11. 复现命令
 
 ```powershell
 # 后端静态门禁与测试

@@ -324,3 +324,36 @@ class FeishuBitableSync(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     synced_at: Mapped[datetime | None] = mapped_column(DateTime)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class TraceExport(Base):
+    """Outbox row: export one finalized trace to an external observability backend (OTLP/Langfuse)."""
+
+    __tablename__ = "trace_exports"
+    __table_args__ = (Index("ix_trace_exports_status_next", "status", "next_attempt_at"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    trace_id: Mapped[str] = mapped_column(String(32), unique=True, index=True)
+    target: Mapped[str] = mapped_column(String(30), default="otlp")
+    status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=5)
+    response_status: Mapped[int | None] = mapped_column(Integer)
+    last_error: Mapped[str | None] = mapped_column(Text)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class IntegrationRecord(Base):
+    """Dedupe ledger for traces ingested from external systems (e.g. LiteLLM callbacks)."""
+
+    __tablename__ = "integration_records"
+    __table_args__ = (UniqueConstraint("source", "external_id", name="uq_integration_record_source_ext"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    source: Mapped[str] = mapped_column(String(30), default="litellm")
+    external_id: Mapped[str] = mapped_column(String(160))
+    trace_id: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

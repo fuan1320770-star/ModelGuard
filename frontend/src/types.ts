@@ -487,3 +487,37 @@ export interface NotificationEventDetail {
     fields: Record<string, unknown>;
   };
 }
+
+export interface IntegrationStatus {
+  otlp: {
+    enabled: boolean;
+    endpoint: string;
+    service_name: string;
+    auth_configured: boolean;
+    worker_enabled: boolean;
+    stats: { pending: number; retrying: number; sent: number; failed: number };
+    last_sent_at: string | null;
+    last_error: string | null;
+    last_error_at: string | null;
+  };
+  litellm: {
+    enabled: boolean;
+    ingest_path: string;
+    traces: number;
+    last_ingested_at: string | null;
+  };
+}
+
+export interface TraceExportRecord {
+  id: string;
+  trace_id: string;
+  target: string;
+  status: string;
+  attempts: number;
+  max_attempts: number;
+  response_status: number | null;
+  last_error: string | null;
+  next_attempt_at: string | null;
+  created_at: string;
+  sent_at: string | null;
+}

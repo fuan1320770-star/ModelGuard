@@ -236,6 +236,7 @@ python backend/scripts/docker_collector.py --url http://127.0.0.1:8000 --stats-i
 | **Security probes** | 套件选择、目标选择、发起探针、风险环与类别拆解、漏洞详情（Prompt / 响应 / 证据 / Trace）、Markdown / JSON 报告 |
 | **Runtime audit** | 会话列表、发现列表、事件时间线、发现详情、关联模型调用、事件接入示例 |
 | **Feishu alerts** | 订阅管理（Webhook / 群聊卡片、事件类型与严重级过滤、测试发送）、事件流与详情、投递记录与重试、飞书台账队列与写入预览（Dry-run） |
+| **Integrations** | Langfuse / OpenTelemetry 导出状态与导出队列（待发送 / 重试 / 失败重试）、LiteLLM 日志采集端点与回调接入片段 |
 | **API keys** | 网关密钥创建（只展示一次）、吊销、cURL / OpenAI SDK / LiteLLM 接入片段 |
 
 ---
@@ -256,8 +257,8 @@ python backend/scripts/docker_collector.py --url http://127.0.0.1:8000 --stats-i
 
 | 能力 | 社区方案 | ModelGuard 中的对应实现 | 演进方式 |
 | --- | --- | --- | --- |
-| 模型调用追踪 | Langfuse / Phoenix / OTel | `traces` + 控制台 Traces / Overview | 将 Trace 以 OTLP / Langfuse SDK 双写，或让网关经 LiteLLM 转发 |
-| 模型 API 网关 | LiteLLM | `/v1` 网关 + Provider 路由 + 密钥 | 将 LiteLLM 作为上游 Provider，或由 LiteLLM 指向本网关 |
+| 模型调用追踪 | Langfuse / Phoenix / OTel | `traces` + 控制台 Traces / Overview + **OTLP / Langfuse 导出适配器**（`trace_exports` Outbox，`gen_ai.*` / `langfuse.*` 属性，设置 `MODELGUARD_LANGFUSE_HOST` 或 `MODELGUARD_OTLP_ENDPOINT` 即启用） | 已实现导出适配器；真实 Langfuse 部署时直接指向其 OTLP 入口 |
+| 模型 API 网关 | LiteLLM | `/v1` 网关 + Provider 路由 + 密钥 + **LiteLLM 日志回调采集**（`POST /api/integrations/litellm/logs`，source=`litellm`，调用 ID 去重） | 双向：LiteLLM 指向本网关，或把 LiteLLM 作为上游 Provider / 回调上报 |
 | 安全探针 | Garak / PyRIT / Promptfoo | `probe_suites` + 确定性检测器 + 报告 | 增加 Garak 适配器，把 Garak 结果映射为 `probe_results` |
 | 质量评估 | DeepEval / RAGAS / Inspect AI | 评估数据集 + 关键词评分 + LLM Judge | 增加 DeepEval 适配器，复用同一数据集与运行记录 |
 | 工具权限治理 | OLO ToolGate | 工具调用采集 + 工具滥用探针 + 审计规则 | 在 `agent.tool_call` 事件上增加策略引擎 / 人工审批流 |
@@ -286,9 +287,9 @@ python backend/scripts/smoke_test.py --base-url http://127.0.0.1:8000 --key-file
 
 当前验证结果见 [docs/VALIDATION.md](docs/VALIDATION.md)，包含：
 
-- 后端 22 个 pytest 用例全部通过（8 个端到端 API 测试 + 5 个规则 / 评分类单元测试 + 9 个通知 / 飞书订阅与台账同步测试），Ruff lint 与格式检查通过；
+- 后端 28 个 pytest 用例全部通过（8 个端到端 API 测试 + 5 个规则 / 评分类单元测试 + 9 个通知 / 飞书订阅与台账同步测试 + 6 个 Langfuse/OTLP 导出与 LiteLLM 采集测试），Ruff lint 与格式检查通过；
 - 前端 11 个 Vitest 用例全部通过（格式化工具与 API 客户端），ESLint 0 警告与 Vite 生产构建通过；
-- 端到端冒烟脚本 44 项检查通过（健康检查、前端托管、Demo 生成、Overview 聚合、网关 401 / 非流式 / SSE 流式 / 工具调用、Trace 落库、评估对比、探针报告、会话关联、通知事件与订阅 CRUD、台账预览），已在本地全新数据目录验证；前 31 项曾在新构建的 Docker 容器内验证；
+- 端到端冒烟脚本 51 项检查通过（健康检查、前端托管、Demo 生成、Overview 聚合、网关 401 / 非流式 / SSE 流式 / 工具调用、Trace 落库、评估对比、探针报告、会话关联、通知事件与订阅 CRUD、台账预览、LiteLLM 日志采集与去重、导出队列状态），已在本地全新数据目录与全新构建的 Docker 容器内验证；
 - 飞书集成：Webhook 签名、应用消息卡片、多维表格自动建表与字段校验、电子表格建页签 / 写表头 / 追加行、失败重试均通过 MockTransport 端到端测试；真实飞书多维表格的读取已验证，写入因应用对目标文档只有只读权限（403 / 91403）暂未完成，详见 VALIDATION 文档；
 - 用 curl 实际验证网关非流式、SSE 流式、401 鉴权与工具调用采集；
 - 真实 Docker 容器 + `docker_collector.py` 跑通容器生命周期、exec 命令与 CPU 统计事件，并产出 critical / high / medium 发现；
@@ -306,9 +307,9 @@ python backend/scripts/smoke_test.py --base-url http://127.0.0.1:8000 --key-file
 | 阶段 | 内容 | 门禁 |
 | --- | --- | --- |
 | **Static gates** | Ruff lint、Ruff format check、actionlint 校验全部工作流 | 任何告警即失败 |
-| **Backend tests** | Python 3.11 / 3.12 矩阵运行 pytest | 22 个用例全过 |
+| **Backend tests** | Python 3.11 / 3.12 矩阵运行 pytest | 28 个用例全过 |
 | **Frontend checks** | `npm ci` → ESLint（`--max-warnings=0`）→ `tsc --noEmit` → Vitest → Vite 构建 | 0 警告、11 个用例全过 |
-| **Container** | Buildx 构建镜像 → 启动容器 → 运行 `smoke_test.py` 端到端验证 → 失败时输出容器日志 | 44 项冒烟检查全过 |
+| **Container** | Buildx 构建镜像 → 启动容器 → 运行 `smoke_test.py` 端到端验证 → 失败时输出容器日志 | 51 项冒烟检查全过 |
 | **Publish** | 仅在 `main` / tag 推送时触发：推送镜像到 `ghcr.io/<owner>/modelguard`（`latest`、分支、语义化版本、`sha-*`），并用 cosign 进行无密钥签名 | 依赖前四个阶段全部通过 |
 
 配套维护：
@@ -349,18 +350,22 @@ ModelGuard/
 │  │     ├─ audit_service.py   # 审计事件入库
 │  │     ├─ notifications.py   # 事件总线、订阅匹配、Outbox 分发与台账渲染
 │  │     ├─ feishu.py          # 飞书 Open API 客户端（Webhook / 消息 / Bitable / Sheets）
+│  │     ├─ telemetry_export.py # Langfuse / OTLP 导出 Outbox 与后台 Worker
+│  │     ├─ litellm_ingest.py  # LiteLLM StandardLoggingPayload → Trace
 │  │     └─ demo.py            # Demo 数据生成
 │  ├─ scripts/
 │  │  ├─ docker_collector.py   # Docker 事件 / 统计采集器（stdlib）
+│  │  ├─ litellm_callback.py   # LiteLLM 回调适配器（成功 / 失败上报）
 │  │  └─ smoke_test.py         # 打包后端到端冒烟脚本（stdlib）
 │  ├─ tests/test_api.py        # 端到端 API 测试
 │  ├─ tests/test_units.py      # 规则 / 评分单元测试
 │  ├─ tests/test_notifications.py # 订阅、推送重试、飞书 Bitable / Sheets 台账测试
+│  ├─ tests/test_integrations.py  # OTLP / Langfuse 导出、LiteLLM 采集与回调脚本测试
 │  └─ requirements*.txt
 ├─ frontend/                   # React 19 + TypeScript + Vite 控制台
 │  ├─ eslint.config.js         # ESLint 10 flat config
 │  ├─ vite.config.ts           # Vite + Vitest 配置
-│  └─ src/{pages,components,styles.css,*.test.ts}  # 含 Feishu alerts 页面
+│  └─ src/{pages,components,styles.css,*.test.ts}  # 含 Feishu alerts、Integrations 页面、深浅主题与中英文切换
 ├─ docs/
 │  ├─ ARCHITECTURE.md
 │  ├─ INTEGRATION.md
@@ -379,7 +384,7 @@ ModelGuard/
 - 控制台 API 未内置多用户登录与 RBAC，定位为本机/内网工具；生产化需要接入统一身份与反向代理。
 - 单机 SQLite + 进程内后台任务，适合单机与小团队；规模化方向：PostgreSQL、独立任务队列、网关与检测面独立部署。
 - 数据保留天数（`retention_days`）目前仅为配置项，自动清理任务尚未实现；Prompt/Response 明文落库，生产需加密与脱敏。
-- 路线图：Langfuse / OpenTelemetry 导出适配器、LiteLLM 双向集成、Garak 与 DeepEval 适配器、MCP 工具策略与人工审批、Falco 事件源、多工作区与 RBAC。
+- 路线图：Garak 与 DeepEval 适配器、MCP 工具策略与人工审批、Falco 事件源、多工作区与 RBAC。Langfuse / OpenTelemetry 导出适配器与 LiteLLM 双向集成（回调采集 + 上游 Provider）已在本轮实现。
 
 ---
 

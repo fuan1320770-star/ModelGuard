@@ -28,17 +28,21 @@ from .services.invoke import (
 router = APIRouter()
 
 
-def _authorize(request: Request, db: Session, settings: Settings) -> None:
+def authorize_request(request: Request, db: Session, settings: Settings) -> None:
     if settings.allow_anonymous:
         return
     header = request.headers.get("authorization") or ""
-    if not header.lower().startswith("bearer "):
+    raw = ""
+    if header.lower().startswith("bearer "):
+        raw = header.split(" ", 1)[1].strip()
+    elif request.headers.get("x-api-key"):
+        raw = request.headers["x-api-key"].strip()
+    if not raw:
         raise HTTPException(
             status_code=401,
             detail="Missing API key. Send Authorization: Bearer <ModelGuard key>.",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    raw = header.split(" ", 1)[1].strip()
     key = db.scalar(select(ApiKey).where(ApiKey.key_hash == hash_api_key(raw), ApiKey.revoked.is_(False)))
     if not key:
         raise HTTPException(status_code=401, detail="Invalid or revoked API key")
@@ -72,7 +76,7 @@ def _model_list(db: Session) -> list[dict[str, Any]]:
 
 @router.get("/v1/models")
 def list_models(request: Request, db: Session = Depends(get_db), settings: Settings = Depends(get_runtime_settings)):
-    _authorize(request, db, settings)
+    authorize_request(request, db, settings)
     return {"object": "list", "data": _model_list(db)}
 
 
@@ -82,7 +86,7 @@ async def chat_completions(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_runtime_settings),
 ):
-    _authorize(request, db, settings)
+    authorize_request(request, db, settings)
 
     try:
         payload = await request.json()

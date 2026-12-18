@@ -7,7 +7,9 @@ import type {
   EvalDataset,
   EvalRun,
   EvalRunDetail,
+  IntegrationStatus,
   NotificationDelivery,
+  TraceExportRecord,
   NotificationEventDetail,
   NotificationEventItem,
   NotificationMeta,
@@ -178,6 +180,11 @@ export const api = {
   bitableSyncs: (limit = 50) => http<{ items: BitableSyncRecord[] }>(`/api/notifications/bitable-syncs?limit=${limit}`),
   retryBitableSync: (id: string) =>
     http<BitableSyncRecord>(`/api/notifications/bitable-syncs/${id}/retry`, { method: "POST" }),
+
+  integrations: () => http<IntegrationStatus>("/api/integrations"),
+  integrationExports: (limit = 50) =>
+    http<{ items: TraceExportRecord[]; enabled: boolean }>(`/api/integrations/exports?limit=${limit}`),
+  retryExports: () => http<{ requeued: number }>("/api/integrations/exports/retry", { method: "POST" }),
 
   seedDemo: (force = false) =>
     http<DemoSeedResult>("/api/demo/seed", { method: "POST", body: JSON.stringify({ force }) }),

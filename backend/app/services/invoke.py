@@ -16,6 +16,7 @@ from ..models import Provider, Trace, utcnow
 from ..security import decrypt_secret
 from . import mock_model
 from .notifications import emit_trace_error
+from .telemetry_export import enqueue_trace_export, kick_exporters
 
 
 class ProviderNotFound(LookupError):
@@ -191,6 +192,7 @@ def finalize_trace(
     completion_tokens = int(usage.get("completion_tokens") or 0)
     total_tokens = int(usage.get("total_tokens") or (prompt_tokens + completion_tokens))
     error_event: dict[str, Any] | None = None
+    export_enqueued = False
     with session_factory() as db:
         trace = db.get(Trace, trace_id)
         if not trace:
@@ -212,6 +214,8 @@ def finalize_trace(
             "tool_calls": tool_calls or None,
         }
         trace.error = error
+        if settings is not None:
+            export_enqueued = enqueue_trace_export(db, settings, trace) is not None
         db.commit()
         if settings is not None and status == "error":
             error_event = {
@@ -223,6 +227,9 @@ def finalize_trace(
                 "http_status": http_status,
                 "error": error,
             }
+
+    if export_enqueued:
+        kick_exporters()
 
     if settings is not None and error_event is not None:
         emit_trace_error(

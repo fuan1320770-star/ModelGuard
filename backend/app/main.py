@@ -14,6 +14,7 @@ from .config import Settings, get_settings
 from .db import make_engine, make_session_factory
 from .gateway import router as gateway_router
 from .services.notifications import NotificationDispatcher
+from .services.telemetry_export import OtlpExporter
 
 logger = logging.getLogger("modelguard")
 
@@ -36,13 +37,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     dispatcher = NotificationDispatcher(factory, settings)
+    exporter = OtlpExporter(factory, settings)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         dispatcher.start()
+        exporter.start()
         try:
             yield
         finally:
+            await exporter.stop()
             await dispatcher.stop()
 
     app = FastAPI(
@@ -55,6 +59,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.engine = engine
     app.state.session_factory = factory
     app.state.notification_dispatcher = dispatcher
+    app.state.otlp_exporter = exporter
 
     app.add_middleware(
         CORSMiddleware,

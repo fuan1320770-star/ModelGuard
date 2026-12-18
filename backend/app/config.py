@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import json
 from functools import lru_cache
 from pathlib import Path
 
@@ -62,6 +64,26 @@ class Settings(BaseSettings):
     notification_batch_size: int = 50
     notification_max_attempts: int = 3
     notification_retry_seconds: float = 30.0
+
+    # Langfuse / OpenTelemetry (OTLP/HTTP JSON) trace export.
+    otlp_enabled: bool = True
+    otlp_endpoint: str = ""  # Full traces URL, e.g. http://langfuse:3000/api/public/otel/v1/traces
+    otlp_headers: str = ""  # Extra headers: "Key=Value;Key2=Value2" or a JSON object
+    otlp_service_name: str = "modelguard"
+    otlp_timeout_seconds: float = 10.0
+    otlp_worker_enabled: bool = True
+    otlp_export_interval_seconds: float = 5.0
+    otlp_export_batch_size: int = 50
+    otlp_max_attempts: int = 5
+    otlp_retry_seconds: float = 10.0
+    # Langfuse shortcuts: langfuse_host derives the endpoint and the key pair adds Basic auth.
+    langfuse_host: str = ""
+    langfuse_public_key: str = ""
+    langfuse_secret_key: str = ""
+
+    # LiteLLM log ingestion (POST /api/integrations/litellm/logs).
+    litellm_ingest_enabled: bool = True
+    litellm_ingest_max_batch: int = 200
 
     @property
     def resolved_database_url(self) -> str:
@@ -136,6 +158,54 @@ class Settings(BaseSettings):
     @property
     def public_url(self) -> str:
         return self.public_base_url.rstrip("/")
+
+    @property
+    def resolved_otlp_endpoint(self) -> str:
+        endpoint = self.otlp_endpoint.strip()
+        if endpoint:
+            return endpoint
+        host = self.langfuse_host.strip()
+        if not host:
+            return ""
+        base = host.rstrip("/")
+        if base.endswith("/v1/traces"):
+            return base
+        if base.endswith("/api/public/otel"):
+            return f"{base}/v1/traces"
+        return f"{base}/api/public/otel/v1/traces"
+
+    @property
+    def otlp_export_enabled(self) -> bool:
+        return bool(self.otlp_enabled and self.resolved_otlp_endpoint)
+
+    @property
+    def otlp_extra_headers(self) -> dict[str, str]:
+        headers: dict[str, str] = {}
+        raw = self.otlp_headers.strip()
+        if raw.startswith("{"):
+            try:
+                data = json.loads(raw)
+            except ValueError:
+                data = {}
+            if isinstance(data, dict):
+                headers.update({str(key): str(value) for key, value in data.items()})
+        else:
+            for pair in raw.split(";"):
+                if "=" not in pair:
+                    continue
+                key, value = pair.split("=", 1)
+                if key.strip():
+                    headers[key.strip()] = value.strip()
+        if (
+            self.langfuse_public_key.strip()
+            and self.langfuse_secret_key.strip()
+            and "authorization" not in {key.lower() for key in headers}
+        ):
+            token = base64.b64encode(
+                f"{self.langfuse_public_key.strip()}:{self.langfuse_secret_key.strip()}".encode()
+            ).decode()
+            headers["Authorization"] = f"Basic {token}"
+        return headers
 
 
 @lru_cache

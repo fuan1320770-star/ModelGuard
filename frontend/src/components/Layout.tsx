@@ -9,6 +9,7 @@ import {
   KeyRound,
   LayoutDashboard,
   Moon,
+  Plug,
   ShieldAlert,
   Sun,
   TerminalSquare,
@@ -54,6 +55,7 @@ const NAV = [
   { to: "/security", label: "Security probes", icon: ShieldAlert },
   { to: "/audit", label: "Runtime audit", icon: TerminalSquare },
   { to: "/notifications", label: "Feishu alerts", icon: Bell },
+  { to: "/integrations", label: "Integrations", icon: Plug },
   { to: "/keys", label: "API keys", icon: KeyRound },
 ];
 

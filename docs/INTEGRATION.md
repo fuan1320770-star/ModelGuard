@@ -8,7 +8,8 @@
 | --- | --- | --- |
 | OpenAI 兼容客户端 | 修改 `base_url` → `http://<modelguard>:8000/v1`，使用 `mg_` 网关密钥 | 只改配置 |
 | vLLM / 其他模型服务 | 在 **Model gateway** 注册为 `OpenAI-compatible` Provider | 不需要 |
-| LiteLLM | LiteLLM 的 `api_base` 指向 ModelGuard，或把 LiteLLM 配成上游 Provider | 只改配置 |
+| LiteLLM | LiteLLM 的 `api_base` 指向 ModelGuard，或把 LiteLLM 配成上游 Provider；或配置回调把 LiteLLM 直连调用上报 ModelGuard（见第 8 节） | 只改配置 / 挂一个回调 |
+| Langfuse / OpenTelemetry | 设置 `MODELGUARD_LANGFUSE_HOST` 或 `MODELGUARD_OTLP_ENDPOINT`，Trace 自动以 OTLP 导出（见第 7 节） | 只改环境变量 |
 | OpenHands | 把 LLM `base_url / model / api_key` 指向 ModelGuard | 只改配置；建议附加会话头 |
 | Docker 沙箱 | 容器加标签 `modelguard.session=<id>` + 运行 `docker_collector.py` | 仅启动参数 |
 | 其他沙箱 / 运行时 | `POST /api/audit/events` 上报事件 | 需要少量埋点 |
@@ -226,7 +227,117 @@ python backend/scripts/docker_collector.py --dry-run
 [16:36:25] container.exit     session=ses_docker_test_02 findings=1   # exit 137
 ```
 
-## 6. 验证清单
+## 6. 控制台：集成状态
+
+- **Integrations** 页面（`/integrations`）展示 Langfuse/OTLP 导出是否配置、端点（脱敏）、待发送 / 重试 / 已发送 / 失败计数、最近一次成功与错误，以及最近 50 条导出队列 `trace_exports`；失败记录可一键重新排队。
+- 同一页面展示 LiteLLM 日志采集端点、已采集数量与接入片段。
+- API：`GET /api/integrations`、`GET /api/integrations/exports?status=failed`、`POST /api/integrations/exports/retry`。
+
+## 7. Langfuse / OpenTelemetry 导出
+
+每条 Trace 完成时（`finalize_trace` 或 LiteLLM 采集），若开启了导出，会在**同一事务**内写入 `trace_exports` Outbox 行；后台 Worker 按 OTLP/HTTP JSON 逐条 POST 到目标端点，失败按指数退避重试（默认最多 5 次），成功后记录响应码与发送时间。
+
+### 7.1 配置
+
+```bash
+# 方式 A：Langfuse（Cloud 或自建）——自动推导 OTLP 地址并加 Basic 认证
+MODELGUARD_LANGFUSE_HOST=https://cloud.langfuse.com   # 或 http://langfuse:3000
+MODELGUARD_LANGFUSE_PUBLIC_KEY=pk-lf-xxx
+MODELGUARD_LANGFUSE_SECRET_KEY=sk-lf-xxx
+
+# 方式 B：任意 OTLP Collector（优先于 LANGFUSE_HOST）
+MODELGUARD_OTLP_ENDPOINT=http://otel-collector:4318/v1/traces
+MODELGUARD_OTLP_HEADERS=X-Token=collector-token       # 或 JSON 对象
+```
+
+其余可选变量：`MODELGUARD_OTLP_ENABLED`（默认 true）、`MODELGUARD_OTLP_SERVICE_NAME`（默认 `modelguard`）、`MODELGUARD_OTLP_TIMEOUT_SECONDS`、`MODELGUARD_OTLP_EXPORT_INTERVAL_SECONDS`、`MODELGUARD_OTLP_EXPORT_BATCH_SIZE`、`MODELGUARD_OTLP_MAX_ATTEMPTS`、`MODELGUARD_OTLP_RETRY_SECONDS`、`MODELGUARD_OTLP_WORKER_ENABLED`。完整示例见 `.env.example`。
+
+### 7.2 Span 映射
+
+- Trace ID / Span ID：由 ModelGuard `trace_id` 经 SHA-256 确定性派生（32 / 16 位十六进制），同一调用重复导出不会产生重复 Span。
+- Span 名：`chat <model>`，kind = CLIENT，起止时间为 Trace `created_at` 与 `created_at + latency_ms`。
+- 通用属性：`gen_ai.system`、`gen_ai.operation.name=chat`、`gen_ai.request.model`、`gen_ai.response.model`、`gen_ai.usage.input_tokens`、`gen_ai.usage.output_tokens`、`http.response.status_code`、`error.message`。
+- Langfuse 属性：`langfuse.observation.type=generation`、`langfuse.observation.model.name`、`langfuse.observation.input`（messages JSON）、`langfuse.observation.output`（响应文本）、`langfuse.observation.level`（失败为 `ERROR`）、`langfuse.observation.status_message`、`langfuse.session.id`、`langfuse.trace.name=modelguard.<source>`、`langfuse.trace.metadata.litellm_call_id` 等。
+- 自有属性：`modelguard.trace.id`、`modelguard.trace.source`、`modelguard.trace.status`、`modelguard.streamed`、`modelguard.tool_call.count`、`modelguard.tokens.estimated`、`modelguard.latency.ms`、`modelguard.cost.usd`。
+- 失败调用 Status code = ERROR（2）并携带错误信息；其余为 OK（1）。
+
+### 7.3 本地验证
+
+```bash
+# 启动一个临时回显 collector，然后让 ModelGuard 指向它
+MODELGUARD_OTLP_ENDPOINT=http://127.0.0.1:4318/v1/traces uvicorn app.main:app
+# 触发一次网关调用后，在 Integrations 页面或 GET /api/integrations/exports 查看 pending -> sent
+```
+
+自动化测试 `backend/tests/test_integrations.py` 使用 `httpx.MockTransport` 覆盖了成功、503 重试、永久失败与重新入队。
+
+## 8. LiteLLM 日志回调采集
+
+适用于 LiteLLM 直连模型（不经 ModelGuard 网关）的场景：把 LiteLLM 的成功 / 失败日志回调上报到 ModelGuard，生成 `source="litellm"` 的 Trace，自动进入 Traces、会话关联、Overview 统计、错误通知、飞书台账与 OTLP 导出。
+
+### 8.1 上报端点
+
+```http
+POST /api/integrations/litellm/logs
+Authorization: Bearer mg_xxx        # 也支持 X-API-Key: mg_xxx
+Content-Type: application/json
+```
+
+请求体支持四种形式：单个 LiteLLM `StandardLoggingPayload`、其数组、`{"events": [...]}`（也接受 `payloads` / `logs` 键）、或 `{"standard_logging_object": {...}}` 包装。单次最多 `MODELGUARD_LITELLM_INGEST_MAX_BATCH`（默认 200）条。
+
+字段映射：
+
+| LiteLLM 字段 | ModelGuard Trace |
+| --- | --- |
+| `model` / `model_group` | `model` / `requested_model` |
+| `custom_llm_provider` | `provider_name`（同名 Provider 存在时关联 `provider_id` 并按单价估算成本） |
+| `messages` / `prompt` | `request_json.messages` |
+| `response`（choices / message / 字符串） | `response_text`、`response_message`、`tool_call_count` |
+| `usage` / `prompt_tokens` 等 | `prompt_tokens` / `completion_tokens` / `total_tokens`；缺失时估算并标记 `tokens_estimated` |
+| `response_cost` | `cost_usd` |
+| `startTime` / `endTime`（支持 ISO 与 epoch） | `created_at` 与 `latency_ms` |
+| `status` / `exception` / `error_str` | `status=error` 与 `error`，并触发 `trace.error` 通知事件 |
+| `metadata.session_id`、`metadata.headers["X-ModelGuard-Session"]`、`litellm_trace_id` | `session_id`（按此优先级） |
+| `metadata.user_api_key_alias` / `user` | `client` |
+| `litellm_call_id` / `id` | 去重键（`integration_records`），重复上报返回 `deduped` |
+
+响应：`{"ingested": N, "deduped": M, "trace_ids": [...]}`。
+
+### 8.2 LiteLLM 侧配置
+
+**Python SDK：**
+
+```python
+import os
+import litellm
+from modelguard_callback import modelguard_callback  # 来自 backend/scripts/litellm_callback.py
+
+os.environ["MODELGUARD_URL"] = "http://127.0.0.1:8000"
+os.environ["MODELGUARD_INGEST_KEY"] = "mg_your_key"
+
+litellm.callbacks = [modelguard_callback]
+```
+
+**LiteLLM Proxy：** 将 `backend/scripts/litellm_callback.py` 放到 `PYTHONPATH`，然后在 `config.yaml` 中：
+
+```yaml
+litellm_settings:
+  callbacks: modelguard_callback.ModelGuardLogger
+```
+
+回调在守护线程中异步发送，超时或 ModelGuard 不可达不会阻塞模型调用，只在日志中记录警告。
+
+### 8.3 手动验证
+
+```bash
+export MODELGUARD_URL=http://127.0.0.1:8000
+export MODELGUARD_INGEST_KEY=$(cat backend/data/gateway_key.txt)
+python backend/scripts/litellm_callback.py
+# 然后查看 Traces（source=litellm）与 Integrations 页面
+```
+
+
+## 9. 验证清单
 
 1. `curl /api/health` 返回 `{"status":"ok"}`。
 2. 不带 key 调用 `/v1/chat/completions` 返回 `401`；带 key 返回 `200` 且响应头有 Trace ID。
@@ -236,7 +347,7 @@ python backend/scripts/docker_collector.py --dry-run
 6. 上报一条 `file.read /home/agent/.ssh/id_rsa` 后，`GET /api/audit/sessions/{session_id}` 中同时出现事件、发现与该会话的模型 Trace。
 7. 发起一次评估与一次探针后，在 **Security** 下载 Markdown 报告，确认包含 Prompt、响应与证据。
 
-## 7. 常见问题
+## 10. 常见问题
 
 - **404 unknown model**：检查 Provider 名称是否与 `provider/model` 前缀一致、Provider 是否 enabled；或关闭 `MODELGUARD_MOCK_FALLBACK` 后确认是否仍有真实 Provider 可用。
 - **流式没有记录**：确认服务进程没有被强杀；`running` 状态的 Trace 会在重启后按超时标记为 `error`（默认 30 分钟）。
