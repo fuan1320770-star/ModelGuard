@@ -145,7 +145,8 @@ jobs:
       - name: Start container
         run: |
           docker run -d --name modelguard-ci -p 8000:8000 \
-            -e MODELGUARD_SECRET_KEY=ci-smoke-test-only-secret-key \
+            # Fixed test-only Fernet key (32 url-safe base64 bytes); never used outside CI smoke.
+            -e MODELGUARD_SECRET_KEY=-IbaKhkPIPdcmY8zNOrv99UxDl3NNUL8vxMBhUZYX1Y= \
             modelguard:ci
 
       - name: Smoke test packaged service
