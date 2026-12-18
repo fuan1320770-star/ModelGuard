@@ -45,7 +45,8 @@ def main() -> int:
     if args.dry_run:
         attempts = 0
         malformed = 0
-        for line in data.splitlines():
+        seen: set[str] = set()
+        for lineno, line in enumerate(data.splitlines()):
             line = line.strip()
             if not line:
                 continue
@@ -56,7 +57,10 @@ def main() -> int:
                 continue
             if isinstance(entry, dict) and str(entry.get("entry_type") or "").lower() == "attempt":
                 attempts += 1
-        print(f"Attempt entries: {attempts}  malformed lines: {malformed}")
+                # Garak 0.18 logs ATTEMPT_STARTED and ATTEMPT_COMPLETE records under one uuid.
+                ident = entry.get("uuid") or f"{entry.get('probe_classname')}:{entry.get('seq')}:{lineno}"
+                seen.add(str(ident))
+        print(f"Attempt entries: {attempts}  unique attempts: {len(seen)}  malformed lines: {malformed}")
         return 0
 
     api_key = args.key
