@@ -33,6 +33,7 @@ import { Badge, SeverityBadge, SourceBadge, StatusBadge, VerdictBadge } from "..
 import { CodeBlock } from "../components/CodeBlock";
 import { EmptyState, LoadingBlock } from "../components/EmptyState";
 import { useToast } from "../components/Toast";
+import { usePreferences } from "../preferences";
 import { useDocumentTitle } from "../hooks";
 
 function contentText(content: unknown): string {
@@ -60,7 +61,8 @@ function roleTone(role: string): string {
 
 export function TraceDetailPage() {
   const { traceId = "" } = useParams();
-  useDocumentTitle("Trace · ModelGuard");
+  const { t } = usePreferences();
+  useDocumentTitle(t("Trace · ModelGuard"));
   const [bundle, setBundle] = useState<TraceBundle | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -75,17 +77,17 @@ export function TraceDetailPage() {
         setBundle(result);
         setError(null);
       })
-      .catch((err) => setError(err instanceof Error ? err.message : "Failed to load trace"))
+      .catch((err) => setError(err instanceof Error ? err.message : t("Failed to load trace")))
       .finally(() => setLoading(false));
-  }, [traceId]);
+  }, [traceId, t]);
 
-  if (loading) return <LoadingBlock label="Loading trace…" />;
+  if (loading) return <LoadingBlock label={t("Loading trace…")} />;
   if (error || !bundle) {
     return (
       <div className="page">
-        <PageHeader title="Trace not found" back={{ to: "/traces", label: "Traces" }} />
+        <PageHeader title={t("Trace not found")} back={{ to: "/traces", label: t("Traces") }} />
         <div className="card">
-          <EmptyState icon={AlertTriangle} title="Could not load this trace">
+          <EmptyState icon={AlertTriangle} title={t("Could not load this trace")}>
             {error}
           </EmptyState>
         </div>
@@ -102,24 +104,27 @@ export function TraceDetailPage() {
 
   const copyId = async () => {
     await navigator.clipboard.writeText(trace.id).catch(() => undefined);
-    toast.push("Trace id copied", "success");
+    toast.push(t("Trace id copied"), "success");
   };
 
   return (
     <div className="page">
       <PageHeader
-        back={{ to: "/traces", label: "All traces" }}
+        back={{ to: "/traces", label: t("All traces") }}
         eyebrow={`${trace.endpoint} · ${relativeTime(trace.created_at)}`}
         title={trace.id}
-        description={`${trace.model} via ${trace.provider_name ?? "unknown provider"}${trace.streamed ? " · streamed" : ""}`}
+        description={t("{model} via {provider}", {
+          model: trace.model,
+          provider: trace.provider_name ?? t("unknown provider"),
+        }) + (trace.streamed ? ` · ${t("streamed")}` : "")}
         actions={
           <>
             <button className="btn btn-ghost" onClick={copyId}>
-              <Copy size={15} /> Copy ID
+              <Copy size={15} /> {t("Copy ID")}
             </button>
             {trace.session_id && (
               <Link className="btn btn-secondary" to={`/audit/${encodeURIComponent(trace.session_id)}`}>
-                <Link2 size={15} /> Session
+                <Link2 size={15} /> {t("Session")}
               </Link>
             )}
           </>

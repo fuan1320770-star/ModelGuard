@@ -1,6 +1,7 @@
 import type { LucideIcon } from "lucide-react";
 import { Loader2 } from "lucide-react";
 import type { ReactNode } from "react";
+import { usePreferences } from "../preferences";
 
 export function Spinner({ size = 16 }: { size?: number }) {
   return <Loader2 size={size} className="spin" />;
@@ -29,11 +30,12 @@ export function EmptyState({
   );
 }
 
-export function LoadingBlock({ label = "Loading…" }: { label?: string }) {
+export function LoadingBlock({ label }: { label?: string }) {
+  const { t } = usePreferences();
   return (
     <div className="loading-block">
       <Spinner size={18} />
-      <span>{label}</span>
+      <span>{label ?? t("Loading…")}</span>
     </div>
   );
 }

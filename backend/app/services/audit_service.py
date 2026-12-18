@@ -2,11 +2,13 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
+from ..config import Settings
 from ..ids import new_id
 from ..models import AuditEvent, AuditFinding, AuditSession
 from .audit_rules import classify_event, max_severity
+from .notifications import AUDIT_RECOMMENDATIONS, DEFAULT_RECOMMENDATION, publish_event
 
 
 def ingest_event(
@@ -22,6 +24,9 @@ def ingest_event(
     severity: str = "info",
     agent: str | None = None,
     status: str | None = None,
+    settings: Settings | None = None,
+    factory: sessionmaker[Session] | None = None,
+    notify: bool = True,
 ) -> tuple[AuditEvent, list[AuditFinding]]:
     detail = detail or {}
     session = db.get(AuditSession, session_id)
@@ -74,6 +79,37 @@ def ingest_event(
         )
         db.add(record)
         findings.append(record)
+
+    if settings is not None and factory is not None and findings:
+        agent_name = agent or session.agent
+        for record in findings:
+            recommendation = AUDIT_RECOMMENDATIONS.get(record.rule_id, DEFAULT_RECOMMENDATION)
+            publish_event(
+                factory,
+                settings,
+                event_type="security.audit.finding",
+                severity=record.severity,
+                title=f"运行时安全发现：{record.title}（{agent_name}）",
+                summary=f"{record.description}（会话 {session_id}，规则 {record.rule_id}）",
+                source="audit",
+                session_id=session_id,
+                dedupe_key=f"audit:{record.id}",
+                notify=notify,
+                payload={
+                    "finding_id": record.id,
+                    "session_id": session_id,
+                    "agent": agent_name,
+                    "rule_id": record.rule_id,
+                    "severity": record.severity,
+                    "description": record.description,
+                    "event_type": event_type,
+                    "actor": actor,
+                    "target": target,
+                    "detail": detail,
+                    "recommendation": recommendation,
+                },
+                db=db,
+            )
 
     session.event_count += 1
     session.finding_count += len(findings)

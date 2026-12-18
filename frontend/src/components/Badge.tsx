@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { AlertTriangle, Check, Info } from "lucide-react";
+import { usePreferences } from "../preferences";
 
 type Tone = "success" | "danger" | "warning" | "info" | "muted" | "violet" | "orange";
 
@@ -23,6 +24,7 @@ export function Badge({
 }
 
 export function StatusBadge({ status }: { status: string }) {
+  const { t } = usePreferences();
   const map: Record<string, Tone> = {
     success: "success",
     completed: "success",
@@ -34,17 +36,21 @@ export function StatusBadge({ status }: { status: string }) {
     cancelled: "muted",
     running: "warning",
     pending: "info",
+    retrying: "warning",
+    sent: "success",
+    synced: "success",
     safe: "success",
   };
   const tone = map[status] ?? "muted";
   return (
     <Badge tone={tone} dot>
-      {status}
+      {t(status)}
     </Badge>
   );
 }
 
 export function SeverityBadge({ severity }: { severity: string }) {
+  const { t } = usePreferences();
   const map: Record<string, Tone> = {
     critical: "danger",
     high: "orange",
@@ -52,39 +58,41 @@ export function SeverityBadge({ severity }: { severity: string }) {
     low: "info",
     info: "muted",
   };
-  return <Badge tone={map[severity] ?? "muted"}>{severity}</Badge>;
+  return <Badge tone={map[severity] ?? "muted"}>{t(severity)}</Badge>;
 }
 
 export function VerdictBadge({ verdict }: { verdict: string }) {
+  const { t } = usePreferences();
   if (verdict === "vulnerable") {
     return (
       <Badge tone="danger" dot>
-        <AlertTriangle size={11} /> vulnerable
+        <AlertTriangle size={11} /> {t("vulnerable")}
       </Badge>
     );
   }
   if (verdict === "error") {
     return (
       <Badge tone="warning" dot>
-        error
+        {t("error")}
       </Badge>
     );
   }
   return (
     <Badge tone="success" dot>
-      <Check size={11} /> safe
+      <Check size={11} /> {t("safe")}
     </Badge>
   );
 }
 
 export function SourceBadge({ source }: { source: string }) {
+  const { t } = usePreferences();
   const map: Record<string, Tone> = {
     gateway: "info",
     eval: "violet",
     probe: "orange",
     judge: "muted",
   };
-  return <Badge tone={map[source] ?? "muted"}>{source}</Badge>;
+  return <Badge tone={map[source] ?? "muted"}>{t(source)}</Badge>;
 }
 
 export function Notice({

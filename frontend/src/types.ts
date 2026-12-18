@@ -350,4 +350,140 @@ export interface DemoSeedResult {
   probe_runs?: number;
   audit_events?: number;
   audit_findings?: number;
+  notification_events?: number;
+}
+export interface NotificationEventTypeMeta {
+  id: string;
+  label: string;
+  label_zh: string;
+  description: string;
+  default_severity: string;
+}
+
+export interface NotificationChannelMeta {
+  id: "feishu_webhook" | "feishu_chat";
+  label: string;
+  description: string;
+  available: boolean;
+}
+
+export interface NotificationMeta {
+  event_types: NotificationEventTypeMeta[];
+  event_type_labels: Record<string, string>;
+  channels: NotificationChannelMeta[];
+  severities: string[];
+  feishu: {
+    credentials_ready: boolean;
+    api_base: string;
+    bitable_enabled: boolean;
+    bitable_configured: boolean;
+    app_token_hint: string;
+    table_id: string;
+    table_name: string;
+    auto_provision: boolean;
+    event_types: string[];
+    min_severity: string;
+    fields: string[];
+    sheet: {
+      enabled: boolean;
+      configured: boolean;
+      token_hint: string;
+      sheet_name: string;
+      headers: string[];
+      event_types: string[];
+      min_severity: string;
+    };
+    ledger_configured: boolean;
+    ledger_target: "sheet" | "bitable" | null;
+    ledger_event_types: string[];
+    ledger_min_severity: string;
+    public_base_url: string;
+  };
+  stats: {
+    events_total: number;
+    events_by_severity: Record<string, number>;
+    subscriptions_total: number;
+    subscriptions_enabled: number;
+    deliveries: Record<string, number>;
+    bitable_syncs: Record<string, number>;
+  };
+}
+
+export interface NotificationSubscription {
+  id: string;
+  name: string;
+  channel: "feishu_webhook" | "feishu_chat";
+  target_hint: string;
+  has_secret: boolean;
+  event_types: string[];
+  min_severity: string;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+  last_delivery_at: string | null;
+}
+
+export interface NotificationEventItem {
+  id: string;
+  type: string;
+  type_label: string;
+  severity: string;
+  title: string;
+  summary: string;
+  source: string;
+  session_id: string | null;
+  trace_id: string | null;
+  created_at: string;
+  delivery_counts: Record<string, number>;
+  bitable_status: string | null;
+}
+
+export interface NotificationDelivery {
+  id: string;
+  event_id: string;
+  subscription_id: string;
+  subscription_name: string;
+  channel: string;
+  target_hint: string;
+  status: string;
+  attempts: number;
+  max_attempts: number;
+  response_status: number | null;
+  last_error: string | null;
+  next_attempt_at: string | null;
+  sent_at: string | null;
+  created_at: string;
+}
+
+export interface BitableSyncRecord {
+  id: string;
+  event_id: string;
+  target_kind: string;
+  status: string;
+  attempts: number;
+  max_attempts: number;
+  table_id: string;
+  record_id: string | null;
+  last_error: string | null;
+  next_attempt_at: string | null;
+  created_at: string;
+  synced_at: string | null;
+  event_title?: string;
+  event_type?: string;
+  event_severity?: string;
+}
+
+export interface NotificationEventDetail {
+  event: NotificationEventItem & { payload: Record<string, unknown> };
+  deliveries: NotificationDelivery[];
+  bitable_sync: BitableSyncRecord | null;
+  bitable_preview: {
+    configured: boolean;
+    target: "sheet" | "bitable" | null;
+    eligible: boolean;
+    table_name: string;
+    table_id: string;
+    sheet_name: string;
+    fields: Record<string, unknown>;
+  };
 }

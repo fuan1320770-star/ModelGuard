@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from . import audit, datasets, demo, eval_runs, keys, overview, probe_runs, providers, system, traces
+from . import audit, datasets, demo, eval_runs, keys, notifications, overview, probe_runs, providers, system, traces
 
 api_router = APIRouter()
 api_router.include_router(system.router)
@@ -14,4 +14,5 @@ api_router.include_router(datasets.router)
 api_router.include_router(eval_runs.router)
 api_router.include_router(probe_runs.router)
 api_router.include_router(audit.router)
+api_router.include_router(notifications.router)
 api_router.include_router(demo.router)

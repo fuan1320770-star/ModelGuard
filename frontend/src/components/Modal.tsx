@@ -1,5 +1,6 @@
 import { useEffect, type ReactNode } from "react";
 import { X } from "lucide-react";
+import { usePreferences } from "../preferences";
 
 export function Modal({
   open,
@@ -18,6 +19,7 @@ export function Modal({
   footer?: ReactNode;
   width?: number;
 }) {
+  const { t } = usePreferences();
   useEffect(() => {
     if (!open) return;
     const handler = (event: KeyboardEvent) => {
@@ -41,7 +43,7 @@ export function Modal({
             <h3>{title}</h3>
             {subtitle && <p className="modal-sub">{subtitle}</p>}
           </div>
-          <button className="icon-btn" onClick={onClose} aria-label="Close dialog">
+          <button className="icon-btn" onClick={onClose} aria-label={t("Close dialog")}>
             <X size={17} />
           </button>
         </div>

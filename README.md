@@ -112,6 +112,17 @@ flowchart LR
 - 附带真实可用的 **Docker 采集器** `backend/scripts/docker_collector.py`：监听带 `modelguard.session=<id>` 标签的容器事件并通过 `docker stats` 采集资源占用，自动映射为审计事件。
 - 同一 `session_id` 的会话详情同时展示：事件时间线、发现列表、关联的模型调用 Trace。
 
+### 3.5 飞书告警订阅与自动化台账
+
+- **统一事件总线**：网关模型调用失败（`trace.error`）、红队探针漏洞（`security.probe.vulnerability`）、运行时安全发现（`security.audit.finding`）统一生成事件，携带严重级别、会话 / Trace 关联、证据与「建议动作」；按去重键幂等落库。
+- **事件-订阅模式**：在 **Feishu alerts** 页面按事件类型（支持 `security.*`、`*` 通配）和最低严重级别订阅；渠道支持飞书群自定义机器人 Webhook（可选签名密钥）与飞书应用消息（`chat_id` 交互卡片），每条订阅可一键发送测试通知。
+- **持久化 Outbox 与重试**：发布事件时同步写入投递 / 台账待办行，后台 Dispatcher 异步发送；失败按指数退避重试，超过最大次数标记为 `failed` 并记录错误，支持单条手动重试；事件详情可查看每条投递的状态、次数与响应。
+- **飞书台账（Agent 自动化闭环）**：默认将 `trace.error,security.*` 且 ≥ `high` 的事件写入 ModelGuard 自己的飞书表格，状态置为「待处理」，附带问题描述、建议动作、证据详情、关联对象与控制台链接，供后续 Agent 读取并处理：
+  - **多维表格**：配置 `MODELGUARD_FEISHU_BITABLE_APP_TOKEN`（可选表 ID）；未指定表时按名称查找/自动创建「ModelGuard 告警与事件台账」并校验 13 个字段，写入 `事件标题 / 事件类型 / 严重级别 / 状态 / 问题描述 / 建议动作 / 证据详情 / 模型与供应商 / 关联对象 / 事件ID / 指纹 / 控制台链接 / 发生时间`；
+  - **电子表格**：配置 `MODELGUARD_FEISHU_SHEET_TOKEN`（wiki 中 `sheet` 类型节点）；自动创建/复用「ModelGuard 告警台账」页签，首行写入表头，之后逐行追加；若已有表头不匹配会报错而不会写乱数据。
+  - 两类台账同时配置时电子表格优先；Demo 数据生成的事件仅入库、不触发外发，避免演示数据刷屏。
+- **权限要求**：复用本地 `feishu-bitable` skill 的飞书自建应用凭证模型（`MODELGUARD_FEISHU_APP_ID` / `MODELGUARD_FEISHU_APP_SECRET`）。写多维表格需要应用开通 `bitable:app` 写权限并被添加为可编辑的文档协作者；写电子表格需要 `sheets:spreadsheet` 权限。Webhook 机器人渠道不依赖应用凭证。完整配置项见 [.env.example](.env.example)。
+
 ---
 
 ## 4. 快速开始
@@ -224,6 +235,7 @@ python backend/scripts/docker_collector.py --url http://127.0.0.1:8000 --stats-i
 | **Evaluations** | 数据集管理、发起评估、运行列表与进度轮询、分数拆解、逐用例结果、A/B 模型对比 |
 | **Security probes** | 套件选择、目标选择、发起探针、风险环与类别拆解、漏洞详情（Prompt / 响应 / 证据 / Trace）、Markdown / JSON 报告 |
 | **Runtime audit** | 会话列表、发现列表、事件时间线、发现详情、关联模型调用、事件接入示例 |
+| **Feishu alerts** | 订阅管理（Webhook / 群聊卡片、事件类型与严重级过滤、测试发送）、事件流与详情、投递记录与重试、飞书台账队列与写入预览（Dry-run） |
 | **API keys** | 网关密钥创建（只展示一次）、吊销、cURL / OpenAI SDK / LiteLLM 接入片段 |
 
 ---
@@ -274,9 +286,10 @@ python backend/scripts/smoke_test.py --base-url http://127.0.0.1:8000 --key-file
 
 当前验证结果见 [docs/VALIDATION.md](docs/VALIDATION.md)，包含：
 
-- 后端 13 个 pytest 用例全部通过（8 个端到端 API 测试 + 5 个规则 / 评分类单元测试），Ruff lint 与格式检查通过（38 个文件）；
-- 前端 11 个 Vitest 用例全部通过（格式化工具与 API 客户端），ESLint 0 警告、`tsc --noEmit` 与 Vite 生产构建通过；
-- 端到端冒烟脚本 31 项检查通过（健康检查、前端托管、Demo 生成、Overview 聚合、网关 401 / 非流式 / SSE 流式 / 工具调用、Trace 落库、评估对比、探针报告、会话关联），在本地服务与全新 Docker 容器上均验证；
+- 后端 22 个 pytest 用例全部通过（8 个端到端 API 测试 + 5 个规则 / 评分类单元测试 + 9 个通知 / 飞书订阅与台账同步测试），Ruff lint 与格式检查通过；
+- 前端 11 个 Vitest 用例全部通过（格式化工具与 API 客户端），ESLint 0 警告与 Vite 生产构建通过；
+- 端到端冒烟脚本 44 项检查通过（健康检查、前端托管、Demo 生成、Overview 聚合、网关 401 / 非流式 / SSE 流式 / 工具调用、Trace 落库、评估对比、探针报告、会话关联、通知事件与订阅 CRUD、台账预览），已在本地全新数据目录验证；前 31 项曾在新构建的 Docker 容器内验证；
+- 飞书集成：Webhook 签名、应用消息卡片、多维表格自动建表与字段校验、电子表格建页签 / 写表头 / 追加行、失败重试均通过 MockTransport 端到端测试；真实飞书多维表格的读取已验证，写入因应用对目标文档只有只读权限（403 / 91403）暂未完成，详见 VALIDATION 文档；
 - 用 curl 实际验证网关非流式、SSE 流式、401 鉴权与工具调用采集；
 - 真实 Docker 容器 + `docker_collector.py` 跑通容器生命周期、exec 命令与 CPU 统计事件，并产出 critical / high / medium 发现；
 - 浏览器逐页检查 Overview、Traces、Trace 详情、Evaluations、对比页、Security、Probe 详情、Audit、Session 详情、Models、Keys，并验证 Provider 测试与 Key 创建交互；控制台无报错；
@@ -293,9 +306,9 @@ python backend/scripts/smoke_test.py --base-url http://127.0.0.1:8000 --key-file
 | 阶段 | 内容 | 门禁 |
 | --- | --- | --- |
 | **Static gates** | Ruff lint、Ruff format check、actionlint 校验全部工作流 | 任何告警即失败 |
-| **Backend tests** | Python 3.11 / 3.12 矩阵运行 pytest | 13 个用例全过 |
+| **Backend tests** | Python 3.11 / 3.12 矩阵运行 pytest | 22 个用例全过 |
 | **Frontend checks** | `npm ci` → ESLint（`--max-warnings=0`）→ `tsc --noEmit` → Vitest → Vite 构建 | 0 警告、11 个用例全过 |
-| **Container** | Buildx 构建镜像 → 启动容器 → 运行 `smoke_test.py` 端到端验证 → 失败时输出容器日志 | 31 项冒烟检查全过 |
+| **Container** | Buildx 构建镜像 → 启动容器 → 运行 `smoke_test.py` 端到端验证 → 失败时输出容器日志 | 44 项冒烟检查全过 |
 | **Publish** | 仅在 `main` / tag 推送时触发：推送镜像到 `ghcr.io/<owner>/modelguard`（`latest`、分支、语义化版本、`sha-*`），并用 cosign 进行无密钥签名 | 依赖前四个阶段全部通过 |
 
 配套维护：
@@ -325,7 +338,7 @@ ModelGuard/
 │  │  ├─ models.py             # SQLAlchemy 数据模型
 │  │  ├─ gateway.py            # /v1 OpenAI 兼容网关（非流式 + SSE 流式）
 │  │  ├─ bootstrap.py          # 建表、默认 Provider/数据集、bootstrap key
-│  │  ├─ api/                  # 控制平面 REST API
+│  │  ├─ api/                  # 控制平面 REST API（含 notifications 订阅 / 事件 / 台账）
 │  │  └─ services/
 │  │     ├─ invoke.py          # 统一模型调用 + Trace 落库
 │  │     ├─ mock_model.py      # 离线演示用的确定性 Mock Target
@@ -334,17 +347,20 @@ ModelGuard/
 │  │     ├─ probe_service.py   # 探针执行器、风险分、报告
 │  │     ├─ audit_rules.py     # 沙箱事件规则引擎
 │  │     ├─ audit_service.py   # 审计事件入库
+│  │     ├─ notifications.py   # 事件总线、订阅匹配、Outbox 分发与台账渲染
+│  │     ├─ feishu.py          # 飞书 Open API 客户端（Webhook / 消息 / Bitable / Sheets）
 │  │     └─ demo.py            # Demo 数据生成
 │  ├─ scripts/
 │  │  ├─ docker_collector.py   # Docker 事件 / 统计采集器（stdlib）
 │  │  └─ smoke_test.py         # 打包后端到端冒烟脚本（stdlib）
 │  ├─ tests/test_api.py        # 端到端 API 测试
 │  ├─ tests/test_units.py      # 规则 / 评分单元测试
+│  ├─ tests/test_notifications.py # 订阅、推送重试、飞书 Bitable / Sheets 台账测试
 │  └─ requirements*.txt
 ├─ frontend/                   # React 19 + TypeScript + Vite 控制台
 │  ├─ eslint.config.js         # ESLint 10 flat config
 │  ├─ vite.config.ts           # Vite + Vitest 配置
-│  └─ src/{pages,components,styles.css,*.test.ts}
+│  └─ src/{pages,components,styles.css,*.test.ts}  # 含 Feishu alerts 页面
 ├─ docs/
 │  ├─ ARCHITECTURE.md
 │  ├─ INTEGRATION.md

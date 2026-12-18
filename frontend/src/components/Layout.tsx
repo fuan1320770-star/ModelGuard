@@ -2,15 +2,19 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import {
   Activity,
+  Bell,
   BookOpen,
   Boxes,
   FlaskConical,
   KeyRound,
   LayoutDashboard,
+  Moon,
   ShieldAlert,
+  Sun,
   TerminalSquare,
 } from "lucide-react";
 import { api } from "../api";
+import { usePreferences } from "../preferences";
 import type { SystemInfo } from "../types";
 
 export function LogoMark({ size = 30 }: { size?: number }) {
@@ -49,6 +53,7 @@ const NAV = [
   { to: "/evaluations", label: "Evaluations", icon: FlaskConical },
   { to: "/security", label: "Security probes", icon: ShieldAlert },
   { to: "/audit", label: "Runtime audit", icon: TerminalSquare },
+  { to: "/notifications", label: "Feishu alerts", icon: Bell },
   { to: "/keys", label: "API keys", icon: KeyRound },
 ];
 
@@ -56,6 +61,8 @@ export function Shell() {
   const [system, setSystem] = useState<SystemInfo | null>(null);
   const [online, setOnline] = useState<boolean | null>(null);
   const location = useLocation();
+  const { t, theme, toggleTheme, lang, setLang } = usePreferences();
+  const themeLabel = t(theme === "dark" ? "Switch to light mode" : "Switch to dark mode");
 
   useEffect(() => {
     api
@@ -74,11 +81,11 @@ export function Shell() {
           <LogoMark />
           <span className="brand-text">
             <span className="brand-name">ModelGuard</span>
-            <span className="brand-tag">AI runtime governance</span>
+            <span className="brand-tag">{t("AI runtime governance")}</span>
           </span>
         </Link>
 
-        <div className="nav-label">Workspace</div>
+        <div className="nav-label">{t("Workspace")}</div>
         <nav className="nav">
           {NAV.map((item) => (
             <NavLink
@@ -88,7 +95,7 @@ export function Shell() {
               className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}
             >
               <item.icon size={17} />
-              <span>{item.label}</span>
+              <span>{t(item.label)}</span>
             </NavLink>
           ))}
         </nav>
@@ -96,12 +103,12 @@ export function Shell() {
         <div className="sidebar-foot">
           <div className="local-chip">
             <span className={`status-dot ${online === false ? "offline" : ""}`} />
-            {online === false ? "API offline" : "Local workspace"}
+            {online === false ? t("API offline") : t("Local workspace")}
           </div>
           <div className="sidebar-meta">
             <span>v{system?.version ?? "0.1.0"}</span>
             <a href="/docs" target="_blank" rel="noreferrer">
-              <BookOpen size={13} /> API docs
+              <BookOpen size={13} /> {t("API docs")}
             </a>
           </div>
         </div>
@@ -112,14 +119,51 @@ export function Shell() {
           <div className="crumbs">
             <span className="crumb-muted">ModelGuard</span>
             <span className="crumb-sep">/</span>
-            <span className="crumb-strong">{system?.workspace ?? "Local Workspace"}</span>
+            <span className="crumb-strong">
+              {system?.workspace
+                ? system.workspace === "Local Workspace"
+                  ? t("Local workspace")
+                  : system.workspace
+                : t("Local workspace")}
+            </span>
           </div>
           <div className="topbar-right">
             <span className="topbar-item mono">{system?.gateway_base_url ?? "http://127.0.0.1:8000/v1"}</span>
             <span className="topbar-status">
               <span className={`status-dot ${online === false ? "offline" : ""}`} />
-              {online === false ? "offline" : "gateway online"}
+              {online === false ? t("offline") : t("gateway online")}
             </span>
+            <div className="topbar-controls">
+              <div className="lang-toggle" role="group" aria-label={t("Language")}>
+                <button
+                  type="button"
+                  className={lang === "zh" ? "active" : ""}
+                  onClick={() => setLang("zh")}
+                  aria-pressed={lang === "zh"}
+                  title="中文"
+                >
+                  中文
+                </button>
+                <button
+                  type="button"
+                  className={lang === "en" ? "active" : ""}
+                  onClick={() => setLang("en")}
+                  aria-pressed={lang === "en"}
+                  title="English"
+                >
+                  EN
+                </button>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={toggleTheme}
+                aria-label={themeLabel}
+                title={themeLabel}
+              >
+                {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
+              </button>
+            </div>
           </div>
         </header>
         <main className="page-wrap">

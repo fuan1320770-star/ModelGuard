@@ -10,6 +10,21 @@
       content="ModelGuard — LLM observability, evaluation, security probing and runtime audit."
     />
     <title>ModelGuard · AI Runtime Governance</title>
+    <script>
+      (function () {
+        try {
+          var theme = localStorage.getItem("modelguard.theme");
+          if (theme === "light") {
+            document.documentElement.dataset.theme = "light";
+            document.documentElement.style.colorScheme = "light";
+          }
+          var lang = localStorage.getItem("modelguard.lang");
+          if (lang === "zh" || lang === "en") document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+        } catch (error) {
+          /* storage can be blocked; the app falls back to dark/en */
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

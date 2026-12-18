@@ -7,6 +7,12 @@ import type {
   EvalDataset,
   EvalRun,
   EvalRunDetail,
+  NotificationDelivery,
+  NotificationEventDetail,
+  NotificationEventItem,
+  NotificationMeta,
+  NotificationSubscription,
+  BitableSyncRecord,
   Overview,
   ProbeRun,
   ProbeSuite,
@@ -132,6 +138,46 @@ export const api = {
     return http<{ items: AuditEvent[] }>(`/api/audit/events?${search.toString()}`);
   },
   auditFindings: (limit = 100) => http<{ items: import("./types").AuditFinding[] }>(`/api/audit/findings?limit=${limit}`),
+
+  notificationMeta: () => http<NotificationMeta>("/api/notifications/meta"),
+  subscriptions: () => http<{ items: NotificationSubscription[] }>("/api/notifications/subscriptions"),
+  createSubscription: (body: Record<string, unknown>) =>
+    http<NotificationSubscription>("/api/notifications/subscriptions", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  updateSubscription: (id: string, body: Record<string, unknown>) =>
+    http<NotificationSubscription>(`/api/notifications/subscriptions/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  deleteSubscription: (id: string) =>
+    http<{ deleted: string }>(`/api/notifications/subscriptions/${id}`, { method: "DELETE" }),
+  testSubscription: (id: string) =>
+    http<NotificationDelivery>(`/api/notifications/subscriptions/${id}/test`, { method: "POST" }),
+  notificationEvents: (params: Record<string, string | number | undefined> = {}) => {
+    const search = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== "") search.set(key, String(value));
+    });
+    return http<{ items: NotificationEventItem[]; total: number; limit: number; offset: number }>(
+      `/api/notifications/events?${search.toString()}`,
+    );
+  },
+  notificationEvent: (id: string) =>
+    http<NotificationEventDetail>(`/api/notifications/events/${id}`),
+  notificationDeliveries: (params: Record<string, string | number | undefined> = {}) => {
+    const search = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== "") search.set(key, String(value));
+    });
+    return http<{ items: NotificationDelivery[] }>(`/api/notifications/deliveries?${search.toString()}`);
+  },
+  retryDelivery: (id: string) =>
+    http<NotificationDelivery>(`/api/notifications/deliveries/${id}/retry`, { method: "POST" }),
+  bitableSyncs: (limit = 50) => http<{ items: BitableSyncRecord[] }>(`/api/notifications/bitable-syncs?limit=${limit}`),
+  retryBitableSync: (id: string) =>
+    http<BitableSyncRecord>(`/api/notifications/bitable-syncs/${id}/retry`, { method: "POST" }),
 
   seedDemo: (force = false) =>
     http<DemoSeedResult>("/api/demo/seed", { method: "POST", body: JSON.stringify({ force }) }),

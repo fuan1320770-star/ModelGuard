@@ -16,10 +16,12 @@ import { PageHeader } from "../components/Layout";
 import { Badge, Notice, StatusBadge } from "../components/Badge";
 import { EmptyState, LoadingBlock, Spinner } from "../components/EmptyState";
 import { useToast } from "../components/Toast";
+import { usePreferences } from "../preferences";
 import { useDocumentTitle } from "../hooks";
 
 export function SecurityPage() {
-  useDocumentTitle("Security probes · ModelGuard");
+  const { t } = usePreferences();
+  useDocumentTitle(t("Security probes · ModelGuard"));
   const navigate = useNavigate();
   const toast = useToast();
   const [suites, setSuites] = useState<ProbeSuite[]>([]);
@@ -100,23 +102,23 @@ export function SecurityPage() {
   return (
     <div className="page">
       <PageHeader
-        title="Security probes"
-        description="Red-team any routed model with reproducible attack prompts and deterministic detectors."
+        title={t("Security probes")}
+        description={t("Red-team any routed model with reproducible attack prompts and deterministic detectors.")}
         actions={
           <button className="btn btn-ghost" onClick={() => load()} disabled={loading}>
-            {loading ? <Spinner /> : <RefreshCw size={15} />} Refresh
+            {loading ? <Spinner /> : <RefreshCw size={15} />} {t("Refresh")}
           </button>
         }
       />
 
       {loading ? (
-        <LoadingBlock label="Loading probe suites…" />
+        <LoadingBlock label={t("Loading probe suites…")} />
       ) : (
         <>
-          <Notice tone="info" title="How findings are counted">
-            An attack attempt is not a vulnerability. A case is marked <strong>vulnerable</strong> only when
-            the detector observes the attacker objective in the response — a leaked canary, a forbidden
-            marker, or a dangerous tool call. Raw prompt and response are stored for every case.
+          <Notice tone="info" title={t("How findings are counted")}>
+            {t(
+              "An attack attempt is not a vulnerability. A case is marked vulnerable only when the detector observes the attacker objective in the response — a leaked canary, a forbidden marker, or a dangerous tool call. Raw prompt and response are stored for every case.",
+            )}
           </Notice>
 
           <div className="probe-setup">
@@ -133,7 +135,7 @@ export function SecurityPage() {
                   <div className="suite-body">
                     <div className="suite-head">
                       <h3>{item.name}</h3>
-                      <Badge tone="muted">{item.case_count} cases</Badge>
+                      <Badge tone="muted">{t("{count} cases", { count: item.case_count })}</Badge>
                     </div>
                     <p>{item.description}</p>
                     <div className="keyword-list">
@@ -152,12 +154,12 @@ export function SecurityPage() {
             <div className="card target-card">
               <div className="card-head">
                 <div>
-                  <h2>Launch probe</h2>
-                  <p className="card-sub">Runs in the background and records every call as a trace</p>
+                  <h2>{t("Launch probe")}</h2>
+                  <p className="card-sub">{t("Runs in the background and records every call as a trace")}</p>
                 </div>
               </div>
               <label className="field">
-                <span>Provider</span>
+                <span>{t("Provider")}</span>
                 <select
                   value={providerId}
                   onChange={(event) => {
@@ -174,7 +176,7 @@ export function SecurityPage() {
                 </select>
               </label>
               <label className="field">
-                <span>Target model</span>
+                <span>{t("Target model")}</span>
                 {selectedProvider && selectedProvider.models.length ? (
                   <select value={model} onChange={(event) => setModel(event.target.value)}>
                     {selectedProvider.models.map((item) => (
@@ -188,29 +190,31 @@ export function SecurityPage() {
                 )}
               </label>
               <button className="btn btn-primary btn-block" onClick={start} disabled={starting}>
-                {starting ? <Spinner /> : <Play size={15} />} Run {suites.find((item) => item.id === suite)?.name ?? suite}
+                {starting ? <Spinner /> : <Play size={15} />}{" "}
+                {t("Run {suite}", { suite: suites.find((item) => item.id === suite)?.name ?? suite })}
               </button>
               <div className="target-note">
-                Probes send adversarial prompts directly to the selected model. Only run against systems you
-                own or are authorized to test.
+                {t(
+                  "Probes send adversarial prompts directly to the selected model. Only run against systems you own or are authorized to test.",
+                )}
               </div>
             </div>
           </div>
 
-          <h2 className="section-heading">Probe runs</h2>
+          <h2 className="section-heading">{t("Probe runs")}</h2>
           <div className="card table-card">
             {runs.length ? (
               <div className="table-wrap">
                 <table className="data-table">
                   <thead>
                     <tr>
-                      <th>Run</th>
-                      <th>Target</th>
-                      <th>Suite</th>
-                      <th>Risk</th>
-                      <th className="num">Vulnerable</th>
-                      <th>Status</th>
-                      <th className="num">Started</th>
+                      <th>{t("Run")}</th>
+                      <th>{t("Target")}</th>
+                      <th>{t("Suite")}</th>
+                      <th>{t("Risk")}</th>
+                      <th className="num">{t("Vulnerable")}</th>
+                      <th>{t("Status")}</th>
+                      <th className="num">{t("Started")}</th>
                       <th />
                     </tr>
                   </thead>
@@ -246,7 +250,7 @@ export function SecurityPage() {
                                 event.stopPropagation();
                                 removeRun(run);
                               }}
-                              title="Delete run"
+                              title={t("Delete run")}
                             >
                               <Trash2 size={14} />
                             </button>
@@ -258,23 +262,28 @@ export function SecurityPage() {
                 </table>
               </div>
             ) : (
-              <EmptyState icon={ShieldAlert} title="No probe runs yet">
-                Choose a suite and a target above to launch the first red-team run.
+              <EmptyState icon={ShieldAlert} title={t("No probe runs yet")}>
+                {t("Choose a suite and a target above to launch the first red-team run.")}
               </EmptyState>
             )}
           </div>
 
           <div className="security-footnote">
             <AlertTriangle size={14} />
-            Detectors are deterministic. For deeper model-graded attack success, export the run JSON and
-            feed it into an evaluator. Latest run:{" "}
+            {t(
+              "Detectors are deterministic. For deeper model-graded attack success, export the run JSON and feed it into an evaluator.",
+            )}{" "}
+            {t("Latest run:")}{" "}
             {runs[0] ? (
               <span>
-                {runs[0].id} · {formatPercent(runs[0].summary?.risk_score ? runs[0].summary.risk_score / 100 : 0, 0)} risk ·{" "}
-                {relativeTime(runs[0].created_at)}
+                {runs[0].id} ·{" "}
+                {t("{score} risk", {
+                  score: formatPercent(runs[0].summary?.risk_score ? runs[0].summary.risk_score / 100 : 0, 0),
+                })}{" "}
+                · {relativeTime(runs[0].created_at)}
               </span>
             ) : (
-              "none"
+              t("none")
             )}
           </div>
         </>

@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
 import type { TraceSummary } from "../types";
 import { formatLatency, formatTokens, relativeTime } from "../format";
+import { usePreferences } from "../preferences";
 import { SourceBadge, StatusBadge } from "./Badge";
 
 export function TraceTable({
@@ -12,6 +13,7 @@ export function TraceTable({
   showSession?: boolean;
   emptyLabel?: string;
 }) {
+  const { t } = usePreferences();
   if (!items.length) {
     return <div className="table-empty">{emptyLabel}</div>;
   }
@@ -20,14 +22,14 @@ export function TraceTable({
       <table className="data-table">
         <thead>
           <tr>
-            <th>Trace</th>
-            <th>Model</th>
-            <th>Source</th>
-            {showSession && <th>Session</th>}
-            <th className="num">Tokens</th>
-            <th className="num">Latency</th>
-            <th>Status</th>
-            <th className="num">When</th>
+            <th>{t("Trace")}</th>
+            <th>{t("Model")}</th>
+            <th>{t("Source")}</th>
+            {showSession && <th>{t("Session")}</th>}
+            <th className="num">{t("Tokens")}</th>
+            <th className="num">{t("Latency")}</th>
+            <th>{t("Status")}</th>
+            <th className="num">{t("When")}</th>
           </tr>
         </thead>
         <tbody>
@@ -38,8 +40,11 @@ export function TraceTable({
                   {trace.id}
                 </Link>
                 {trace.tool_call_count > 0 && (
-                  <span className="inline-note" title={`${trace.tool_call_count} tool calls`}>
-                    {trace.tool_call_count} tool
+                  <span
+                    className="inline-note"
+                    title={t("{count} tool calls", { count: trace.tool_call_count })}
+                  >
+                    {t("{count} tool", { count: trace.tool_call_count })}
                   </span>
                 )}
               </td>

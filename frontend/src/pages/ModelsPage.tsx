@@ -19,6 +19,7 @@ import { Badge } from "../components/Badge";
 import { EmptyState, LoadingBlock, Spinner } from "../components/EmptyState";
 import { Modal } from "../components/Modal";
 import { useToast } from "../components/Toast";
+import { usePreferences } from "../preferences";
 import { useDocumentTitle } from "../hooks";
 
 interface Draft {
@@ -60,7 +61,8 @@ function toDraft(provider: Provider): Draft {
 }
 
 export function ModelsPage() {
-  useDocumentTitle("Model gateway · ModelGuard");
+  const { t } = usePreferences();
+  useDocumentTitle(t("Model gateway · ModelGuard"));
   const [providers, setProviders] = useState<Provider[]>([]);
   const [loading, setLoading] = useState(true);
   const [modal, setModal] = useState<"create" | "edit" | null>(null);
@@ -176,11 +178,11 @@ export function ModelsPage() {
   return (
     <div className="page">
       <PageHeader
-        title="Model gateway"
-        description="One OpenAI-compatible entry point. Route models, store keys encrypted, and keep every call observable."
+        title={t("Model gateway")}
+        description={t("One OpenAI-compatible entry point. Route models, store keys encrypted, and keep every call observable.")}
         actions={
           <button className="btn btn-primary" onClick={openCreate}>
-            <Plus size={15} /> Add provider
+            <Plus size={15} /> {t("Add provider")}
           </button>
         }
       />
@@ -190,19 +192,18 @@ export function ModelsPage() {
           <Zap size={18} />
         </div>
         <div>
-          <strong>OpenAI-compatible gateway</strong>
+          <strong>{t("OpenAI-compatible gateway")}</strong>
           <span>
-            Base URL <code>http://127.0.0.1:8000/v1</code> · Sessions via{" "}
-            <code>X-ModelGuard-Session</code>
+            {t("Base URL")} <code>http://127.0.0.1:8000/v1</code> · {t("Sessions via {header}", { header: "X-ModelGuard-Session" })}
           </span>
         </div>
         <Badge tone="success" dot>
-          running
+          {t("running")}
         </Badge>
       </div>
 
       {loading ? (
-        <LoadingBlock label="Loading providers…" />
+        <LoadingBlock label={t("Loading providers…")} />
       ) : providers.length ? (
         <div className="provider-grid">
           {providers.map((provider) => {
@@ -216,9 +217,9 @@ export function ModelsPage() {
                     <div className="provider-sub">
                       <Badge tone={provider.kind === "mock" ? "violet" : "info"}>{provider.kind}</Badge>
                       {provider.enabled ? (
-                        <Badge tone="success" dot>enabled</Badge>
+                        <Badge tone="success" dot>{t("enabled")}</Badge>
                       ) : (
-                        <Badge tone="muted">disabled</Badge>
+                        <Badge tone="muted">{t("disabled")}</Badge>
                       )}
                       {provider.kind === "mock" && provider.options.style ? (
                         <Badge tone="muted">{String(provider.options.style)}</Badge>
@@ -228,7 +229,7 @@ export function ModelsPage() {
                 </div>
 
                 <div className="provider-url mono">
-                  {provider.base_url || "built-in deterministic target"}
+                  {provider.base_url || t("built-in deterministic target")}
                 </div>
 
                 <div className="provider-models">
@@ -239,18 +240,18 @@ export function ModelsPage() {
                       </span>
                     ))
                   ) : (
-                    <span className="muted small">No models declared</span>
+                    <span className="muted small">{t("No models declared")}</span>
                   )}
                 </div>
 
                 <div className="provider-meta">
                   <span>
-                    <KeyRound size={12} /> {provider.has_api_key ? "key stored" : "no key"}
+                    <KeyRound size={12} /> {provider.has_api_key ? t("key stored") : t("no key")}
                   </span>
                   <span>
                     {provider.input_cost_per_1m || provider.output_cost_per_1m
-                      ? `$${provider.input_cost_per_1m}/$${provider.output_cost_per_1m} per 1M`
-                      : "local pricing"}
+                      ? `$${provider.input_cost_per_1m}/$${provider.output_cost_per_1m} ${t("per 1M tokens")}`
+                      : t("local pricing")}
                   </span>
                 </div>
 
@@ -258,20 +259,22 @@ export function ModelsPage() {
                   <div className={`test-result ${testResult.ok ? "ok" : "bad"}`}>
                     {testResult.ok ? <CheckCircle2 size={13} /> : <AlertTriangle size={13} />}
                     <span>
-                      {testResult.ok ? `Reachable · ${testResult.latency}ms` : testResult.detail}
+                      {testResult.ok
+                        ? t("Reachable · {latency}ms", { latency: testResult.latency })
+                        : testResult.detail}
                     </span>
                   </div>
                 )}
 
                 <div className="provider-actions">
                   <button className="btn btn-ghost btn-sm" onClick={() => test(provider)} disabled={testing === provider.id}>
-                    {testing === provider.id ? <Spinner size={13} /> : <ShieldCheck size={14} />} Test
+                    {testing === provider.id ? <Spinner size={13} /> : <ShieldCheck size={14} />} {t("Test")}
                   </button>
                   <button className="btn btn-ghost btn-sm" onClick={() => openEdit(provider)}>
-                    <Pencil size={13} /> Edit
+                    <Pencil size={13} /> {t("Edit")}
                   </button>
                   <button className="btn btn-danger-ghost btn-sm" onClick={() => setDeleting(provider)}>
-                    <Trash2 size={13} /> Remove
+                    <Trash2 size={13} /> {t("Remove")}
                   </button>
                 </div>
               </div>
@@ -282,14 +285,14 @@ export function ModelsPage() {
         <div className="card">
           <EmptyState
             icon={Server}
-            title="No providers configured"
+            title={t("No providers configured")}
             action={
               <button className="btn btn-primary" onClick={openCreate}>
-                <Plus size={15} /> Add your first provider
+                <Plus size={15} /> {t("Add your first provider")}
               </button>
             }
           >
-            Connect a local vLLM, an OpenAI-compatible endpoint, or use the built-in mock target.
+            {t("Connect a local vLLM, an OpenAI-compatible endpoint, or use the built-in mock target.")}
           </EmptyState>
         </div>
       )}
@@ -297,27 +300,29 @@ export function ModelsPage() {
       <div className="info-grid">
         <div className="card info-card">
           <div className="info-icon"><Cpu size={17} /></div>
-          <h3>Local vLLM</h3>
+          <h3>{t("Local vLLM")}</h3>
           <p>
-            Create an <code>openai</code> provider with base URL{" "}
-            <code>http://&lt;vllm-host&gt;:8000/v1</code> and leave the key empty. Every model name served by
-            vLLM can be listed here or addressed as <code>provider/model</code>.
+            {t(
+              "Create an openai provider with a vLLM base URL and leave the key empty. Every model served by vLLM can be listed here or addressed as provider/model.",
+            )}
           </p>
         </div>
         <div className="card info-card">
           <div className="info-icon"><Bot size={17} /></div>
-          <h3>Mock targets</h3>
+          <h3>{t("Mock targets")}</h3>
           <p>
-            The built-in mock providers let the full pipeline run offline. They are deliberately naive so
-            probing and evaluation produce real, reproducible findings.
+            {t(
+              "The built-in mock providers let the full pipeline run offline. They are deliberately naive so probing and evaluation produce real, reproducible findings.",
+            )}
           </p>
         </div>
         <div className="card info-card">
           <div className="info-icon"><KeyRound size={17} /></div>
-          <h3>Key handling</h3>
+          <h3>{t("Key handling")}</h3>
           <p>
-            Provider credentials are encrypted at rest with a local Fernet key. Gateway callers authenticate
-            with their own <code>mg_</code> keys, never the upstream credential.
+            {t(
+              "Provider credentials are encrypted at rest with a local Fernet key. Gateway callers authenticate with their own mg_ keys, never the upstream credential.",
+            )}
           </p>
         </div>
       </div>

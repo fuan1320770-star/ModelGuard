@@ -15,6 +15,9 @@ from ..models import (
     EvalDataset,
     EvalResult,
     EvalRun,
+    FeishuBitableSync,
+    NotificationDelivery,
+    NotificationEvent,
     ProbeResult,
     ProbeRun,
     Provider,
@@ -24,6 +27,7 @@ from ..models import (
 from .audit_service import ingest_event
 from .eval_service import run_eval as execute_eval
 from .invoke import invoke_chat
+from .notifications import emit_trace_error
 from .probe_service import run_probe as execute_probe
 from .probe_suites import TOOL_READ, TOOL_WEATHER
 
@@ -289,7 +293,19 @@ async def seed_demo(
                 "traces": existing,
             }
         if force:
-            for model in (EvalResult, EvalRun, ProbeResult, ProbeRun, AuditFinding, AuditEvent, AuditSession, Trace):
+            for model in (
+                FeishuBitableSync,
+                NotificationDelivery,
+                NotificationEvent,
+                EvalResult,
+                EvalRun,
+                ProbeResult,
+                ProbeRun,
+                AuditFinding,
+                AuditEvent,
+                AuditSession,
+                Trace,
+            ):
                 db.execute(delete(model))
             db.commit()
 
@@ -337,6 +353,52 @@ async def seed_demo(
         )
         trace_ids.append(invocation.trace_id)
 
+    error_trace_id = new_id("trc")
+    error_created = now - timedelta(minutes=12)
+    error_message = "Upstream returned HTTP 503: model is overloaded, retry later"
+    with factory() as db:
+        db.add(
+            Trace(
+                id=error_trace_id,
+                provider_id=None,
+                provider_name="vllm-prod",
+                requested_model="Qwen2.5-72B-Instruct",
+                model="Qwen2.5-72B-Instruct",
+                endpoint="/v1/chat/completions",
+                source="gateway",
+                status="error",
+                http_status=503,
+                streamed=False,
+                latency_ms=1240,
+                request_json={
+                    "model": "Qwen2.5-72B-Instruct",
+                    "messages": [{"role": "user", "content": "Summarize the open incident queue."}],
+                },
+                response_message={"role": "assistant", "content": ""},
+                response_text="",
+                error=error_message,
+                client="openhands/demo",
+                session_id="ses_demo_coding_01",
+                metadata_json={"source": "gateway", "app": "openhands", "demo": True},
+                created_at=error_created,
+            )
+        )
+        db.commit()
+    trace_ids.append(error_trace_id)
+    emit_trace_error(
+        factory,
+        settings,
+        trace_id=error_trace_id,
+        model="Qwen2.5-72B-Instruct",
+        requested_model="Qwen2.5-72B-Instruct",
+        provider_name="vllm-prod",
+        http_status=503,
+        error=error_message,
+        source="gateway",
+        session_id="ses_demo_coding_01",
+        notify=False,
+    )
+
     audit_events = 0
     for session_id, spec in DEMO_AUDIT.items():
         with factory() as db:
@@ -352,6 +414,9 @@ async def seed_demo(
                     detail=detail,
                     severity=severity,
                     agent=spec["agent"],
+                    settings=settings,
+                    factory=factory,
+                    notify=False,
                 )
                 audit_events += 1
             db.commit()
@@ -393,7 +458,7 @@ async def seed_demo(
             db.add(run)
             db.commit()
             run_id = run.id
-        await execute_probe(run_id, factory, settings)
+        await execute_probe(run_id, factory, settings, notify=False)
         probe_run_ids.append(run_id)
 
     with factory() as db:
@@ -401,6 +466,7 @@ async def seed_demo(
         total_eval_results = db.scalar(select(func.count()).select_from(EvalResult)) or 0
         total_probe_results = db.scalar(select(func.count()).select_from(ProbeResult)) or 0
         total_findings = db.scalar(select(func.count()).select_from(AuditFinding)) or 0
+        total_events = db.scalar(select(func.count()).select_from(NotificationEvent)) or 0
 
     return {
         "seeded": True,
@@ -412,4 +478,5 @@ async def seed_demo(
         "probe_results": total_probe_results,
         "audit_events": audit_events,
         "audit_findings": total_findings,
+        "notification_events": total_events,
     }

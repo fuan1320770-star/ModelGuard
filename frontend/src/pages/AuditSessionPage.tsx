@@ -19,11 +19,13 @@ import { Badge, SeverityBadge, StatusBadge } from "../components/Badge";
 import { EmptyState, LoadingBlock, Spinner } from "../components/EmptyState";
 import { TraceTable } from "../components/TraceTable";
 import { useToast } from "../components/Toast";
+import { usePreferences } from "../preferences";
 import { useDocumentTitle } from "../hooks";
 
 export function AuditSessionPage() {
   const { sessionId = "" } = useParams();
-  useDocumentTitle("Session audit · ModelGuard");
+  const { t } = usePreferences();
+  useDocumentTitle(t("Session audit · ModelGuard"));
   const [data, setData] = useState<SessionDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -52,22 +54,22 @@ export function AuditSessionPage() {
     toast.push("Session id copied", "success");
   };
 
-  if (loading && !data) return <LoadingBlock label="Loading session timeline…" />;
+  if (loading && !data) return <LoadingBlock label={t("Loading session timeline…")} />;
   if (error || !data) {
     return (
       <div className="page">
-        <PageHeader title={sessionId} back={{ to: "/audit", label: "Runtime audit" }} />
+        <PageHeader title={sessionId} back={{ to: "/audit", label: t("Runtime audit") }} />
         <div className="card">
           <EmptyState
             icon={TerminalSquare}
-            title="No audit events for this session"
+            title={t("No audit events for this session")}
             action={
               <Link className="btn btn-secondary btn-sm" to={`/traces?session_id=${encodeURIComponent(sessionId)}`}>
-                View model traces
+                {t("View model traces")}
               </Link>
             }
           >
-            {error} — the session may only contain model traffic, without sandbox events.
+            {t("The session may only contain model traffic, without sandbox events.")}
           </EmptyState>
         </div>
       </div>
@@ -79,14 +81,14 @@ export function AuditSessionPage() {
   return (
     <div className="page">
       <PageHeader
-        back={{ to: "/audit", label: "Runtime audit" }}
-        eyebrow={`Agent session · started ${formatDateTime(session.started_at)}`}
+        back={{ to: "/audit", label: t("Runtime audit") }}
+        eyebrow={t("Agent session · started {time}", { time: formatDateTime(session.started_at) })}
         title={session.id}
         description={session.agent}
         actions={
           <>
             <button className="btn btn-ghost" onClick={copy}>
-              <Copy size={15} /> Copy ID
+              <Copy size={15} /> {t("Copy ID")}
             </button>
             <button className="btn btn-ghost" onClick={load} disabled={loading}>
               {loading ? <Spinner /> : <RefreshCw size={15} />}
@@ -101,31 +103,31 @@ export function AuditSessionPage() {
           <Bot size={11} /> {session.agent}
         </Badge>
         <Badge tone="muted">
-          last event {relativeTime(session.last_event_at)}
+          {t("last event {time}", { time: relativeTime(session.last_event_at) })}
         </Badge>
       </div>
 
       <section className="metric-row">
         <div className="metric-tile">
           <span className="metric-icon"><TerminalSquare size={15} /></span>
-          <span className="metric-label">Sandbox events</span>
+          <span className="metric-label">{t("Sandbox events")}</span>
           <span className="metric-value mono">{session.event_count}</span>
         </div>
         <div className="metric-tile">
           <span className="metric-icon"><AlertTriangle size={15} /></span>
-          <span className="metric-label">Findings</span>
+          <span className="metric-label">{t("Findings")}</span>
           <span className="metric-value mono" style={{ color: findings.length ? "var(--danger)" : undefined }}>
             {findings.length}
           </span>
         </div>
         <div className="metric-tile">
           <span className="metric-icon"><Cpu size={15} /></span>
-          <span className="metric-label">Model calls</span>
+          <span className="metric-label">{t("Model calls")}</span>
           <span className="metric-value mono">{data.model_calls}</span>
         </div>
         <div className="metric-tile">
           <span className="metric-icon"><Fingerprint size={15} /></span>
-          <span className="metric-label">Tokens via session</span>
+          <span className="metric-label">{t("Tokens via session")}</span>
           <span className="metric-value mono">{formatNumber(data.total_tokens)}</span>
         </div>
         <div className="metric-tile">

@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
+import { usePreferences } from "../preferences";
 
 export function CodeBlock({
   code,
@@ -15,6 +16,7 @@ export function CodeBlock({
   actions?: ReactNode;
 }) {
   const [copied, setCopied] = useState(false);
+  const { t } = usePreferences();
 
   const copy = async () => {
     try {
@@ -37,7 +39,7 @@ export function CodeBlock({
           {actions}
           <button className="chip-btn" onClick={copy}>
             {copied ? <Check size={13} /> : <Copy size={13} />}
-            {copied ? "Copied" : "Copy"}
+            {copied ? t("Copied") : t("Copy")}
           </button>
         </div>
       </div>

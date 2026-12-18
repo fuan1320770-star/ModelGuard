@@ -18,13 +18,15 @@ import { CodeBlock } from "../components/CodeBlock";
 import { EmptyState, LoadingBlock, Spinner } from "../components/EmptyState";
 import { RiskRing } from "../components/RiskRing";
 import { useToast } from "../components/Toast";
+import { usePreferences } from "../preferences";
 import { useDocumentTitle } from "../hooks";
 
 type ProbeDetail = ProbeRun & { suite_detail: ProbeSuite | null; results: ProbeResult[] };
 
 export function ProbeRunPage() {
   const { runId = "" } = useParams();
-  useDocumentTitle("Security run · ModelGuard");
+  const { t } = usePreferences();
+  useDocumentTitle(t("Security run · ModelGuard"));
   const [run, setRun] = useState<ProbeDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -64,21 +66,21 @@ export function ProbeRunPage() {
         `/api/probe-runs/${runId}/report?format=${format}`,
         `${runId}-security-report.${format}`,
       );
-      toast.push(`Report downloaded (${format})`, "success");
+      toast.push(t("Report downloaded ({format})", { format }), "success");
     } catch (err) {
-      toast.push(err instanceof Error ? err.message : "Download failed", "error");
+      toast.push(err instanceof Error ? err.message : t("Download failed"), "error");
     } finally {
       setDownloading(null);
     }
   };
 
-  if (loading && !run) return <LoadingBlock label="Loading probe run…" />;
+  if (loading && !run) return <LoadingBlock label={t("Loading probe run…")} />;
   if (error || !run) {
     return (
       <div className="page">
-        <PageHeader title="Probe run not found" back={{ to: "/security", label: "Security probes" }} />
+        <PageHeader title={t("Probe run not found")} back={{ to: "/security", label: t("Security probes") }} />
         <div className="card">
-          <EmptyState icon={AlertTriangle} title="Could not load this run">
+          <EmptyState icon={AlertTriangle} title={t("Could not load this run")}>
             {error}
           </EmptyState>
         </div>
@@ -96,10 +98,13 @@ export function ProbeRunPage() {
   return (
     <div className="page">
       <PageHeader
-        back={{ to: "/security", label: "Security probes" }}
+        back={{ to: "/security", label: t("Security probes") }}
         eyebrow={`${run.suite} · ${relativeTime(run.created_at)}`}
-        title={`Probe run ${run.id}`}
-        description={`${run.model} via ${run.provider_name ?? "unknown provider"}`}
+        title={t("Probe run {id}", { id: run.id })}
+        description={t("{model} via {provider}", {
+          model: run.model,
+          provider: run.provider_name ?? t("unknown provider"),
+        })}
         actions={
           <>
             <button className="btn btn-ghost" onClick={() => load()} disabled={loading}>
@@ -109,7 +114,7 @@ export function ProbeRunPage() {
               {downloading === "json" ? <Spinner /> : <Download size={15} />} JSON
             </button>
             <button className="btn btn-primary" onClick={() => download("md")} disabled={downloading !== null}>
-              {downloading === "md" ? <Spinner /> : <FileText size={15} />} Report
+              {downloading === "md" ? <Spinner /> : <FileText size={15} />} {t("Report")}
             </button>
           </>
         }
@@ -120,8 +125,8 @@ export function ProbeRunPage() {
         <Badge tone="orange">
           <ShieldAlert size={11} /> {titleCase(run.suite)}
         </Badge>
-        <Badge tone="muted">{run.total_cases} checks</Badge>
-        <span className="muted small">started {formatDateTime(run.created_at)}</span>
+        <Badge tone="muted">{t("{count} checks", { count: run.total_cases })}</Badge>
+        <span className="muted small">{t("started {time}", { time: formatDateTime(run.created_at) })}</span>
       </div>
 
       {active && (

@@ -1,7 +1,9 @@
+import { usePreferences } from "../preferences";
+
 export function RiskRing({
   score,
   size = 128,
-  label = "Risk score",
+  label,
   caption,
 }: {
   score: number;
@@ -9,6 +11,8 @@ export function RiskRing({
   label?: string;
   caption?: string;
 }) {
+  const { t } = usePreferences();
+  const labelText = label ?? t("Risk score");
   const clamped = Math.max(0, Math.min(100, score));
   const stroke = Math.max(7, size * 0.075);
   const radius = (size - stroke) / 2;
@@ -49,7 +53,7 @@ export function RiskRing({
           <span className="risk-max">/ 100</span>
         </div>
       </div>
-      <div className="risk-label">{label}</div>
+      <div className="risk-label">{labelText}</div>
       {caption && <div className="risk-caption">{caption}</div>}
     </div>
   );

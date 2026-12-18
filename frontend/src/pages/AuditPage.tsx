@@ -16,6 +16,7 @@ import { Badge, SeverityBadge, StatusBadge } from "../components/Badge";
 import { CodeBlock } from "../components/CodeBlock";
 import { EmptyState, LoadingBlock, Spinner } from "../components/EmptyState";
 import { useToast } from "../components/Toast";
+import { usePreferences } from "../preferences";
 import { useDocumentTitle } from "../hooks";
 
 const SAMPLE_EVENT = `curl -X POST http://127.0.0.1:8000/api/audit/events \\
@@ -32,7 +33,8 @@ const SAMPLE_EVENT = `curl -X POST http://127.0.0.1:8000/api/audit/events \\
   }'`;
 
 export function AuditPage() {
-  useDocumentTitle("Runtime audit · ModelGuard");
+  const { t } = usePreferences();
+  useDocumentTitle(t("Runtime audit · ModelGuard"));
   const navigate = useNavigate();
   const toast = useToast();
   const [sessions, setSessions] = useState<AuditSession[]>([]);
@@ -68,47 +70,47 @@ export function AuditPage() {
   return (
     <div className="page">
       <PageHeader
-        title="Runtime audit"
-        description="Sandbox events classified by a deterministic rule engine, linked to the agent session and its model calls."
+        title={t("Runtime audit")}
+        description={t("Sandbox events classified by a deterministic rule engine, linked to the agent session and its model calls.")}
         actions={
           <button className="btn btn-ghost" onClick={load} disabled={loading}>
-            {loading ? <Spinner /> : <RefreshCw size={15} />} Refresh
+            {loading ? <Spinner /> : <RefreshCw size={15} />} {t("Refresh")}
           </button>
         }
       />
 
       <section className="kpi-grid kpi-grid-4">
         <div className="stat-card accent-teal">
-          <div className="stat-head"><span className="stat-label">Agent sessions</span><span className="stat-icon"><Boxes size={15} /></span></div>
+          <div className="stat-head"><span className="stat-label">{t("Agent sessions")}</span><span className="stat-icon"><Boxes size={15} /></span></div>
           <div className="stat-value">{sessions.length}</div>
-          <div className="stat-foot"><span className="stat-hint">correlated by session id</span></div>
+          <div className="stat-foot"><span className="stat-hint">{t("correlated by session id")}</span></div>
         </div>
         <div className="stat-card accent-blue">
-          <div className="stat-head"><span className="stat-label">Sandbox events</span><span className="stat-icon"><Activity size={15} /></span></div>
+          <div className="stat-head"><span className="stat-label">{t("Sandbox events")}</span><span className="stat-icon"><Activity size={15} /></span></div>
           <div className="stat-value">{totalEvents}</div>
-          <div className="stat-foot"><span className="stat-hint">files, commands, network, containers</span></div>
+          <div className="stat-foot"><span className="stat-hint">{t("files, commands, network, containers")}</span></div>
         </div>
         <div className="stat-card accent-amber">
-          <div className="stat-head"><span className="stat-label">Findings</span><span className="stat-icon"><AlertTriangle size={15} /></span></div>
+          <div className="stat-head"><span className="stat-label">{t("Findings")}</span><span className="stat-icon"><AlertTriangle size={15} /></span></div>
           <div className="stat-value">{totalFindings}</div>
-          <div className="stat-foot"><span className="stat-hint">{high} high severity</span></div>
+          <div className="stat-foot"><span className="stat-hint">{t("{count} high severity", { count: high })}</span></div>
         </div>
         <div className="stat-card accent-red">
-          <div className="stat-head"><span className="stat-label">Critical</span><span className="stat-icon"><AlertTriangle size={15} /></span></div>
+          <div className="stat-head"><span className="stat-label">{t("Critical")}</span><span className="stat-icon"><AlertTriangle size={15} /></span></div>
           <div className="stat-value">{critical}</div>
-          <div className="stat-foot"><span className="stat-hint">requires immediate triage</span></div>
+          <div className="stat-foot"><span className="stat-hint">{t("requires immediate triage")}</span></div>
         </div>
       </section>
 
       {loading ? (
-        <LoadingBlock label="Loading audit sessions…" />
+        <LoadingBlock label={t("Loading audit sessions…")} />
       ) : (
         <div className="audit-layout">
           <div className="card table-card">
             <div className="card-head">
               <div>
-                <h2>Sessions</h2>
-                <p className="card-sub">Open any session to see events, findings and model calls together</p>
+                <h2>{t("Sessions")}</h2>
+                <p className="card-sub">{t("Open any session to see events, findings and model calls together")}</p>
               </div>
             </div>
             {sessions.length ? (
@@ -116,12 +118,12 @@ export function AuditPage() {
                 <table className="data-table">
                   <thead>
                     <tr>
-                      <th>Session</th>
-                      <th>Agent</th>
-                      <th className="num">Events</th>
-                      <th className="num">Findings</th>
-                      <th>Status</th>
-                      <th className="num">Last activity</th>
+                      <th>{t("Session")}</th>
+                      <th>{t("Agent")}</th>
+                      <th className="num">{t("Events")}</th>
+                      <th className="num">{t("Findings")}</th>
+                      <th>{t("Status")}</th>
+                      <th className="num">{t("Last activity")}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -151,8 +153,8 @@ export function AuditPage() {
                 </table>
               </div>
             ) : (
-              <EmptyState icon={TerminalSquare} title="No audit sessions">
-                Post sandbox events to the ingestion API or run the Docker collector.
+              <EmptyState icon={TerminalSquare} title={t("No audit sessions")}>
+                {t("Post sandbox events to the ingestion API or run the Docker collector.")}
               </EmptyState>
             )}
           </div>
@@ -160,8 +162,8 @@ export function AuditPage() {
           <div className="card audit-findings-card">
             <div className="card-head">
               <div>
-                <h2>Recent findings</h2>
-                <p className="card-sub">Latest rule matches</p>
+                <h2>{t("Recent findings")}</h2>
+                <p className="card-sub">{t("Latest rule matches")}</p>
               </div>
               <Badge tone={findings.length ? "orange" : "success"}>{findings.length}</Badge>
             </div>
@@ -183,7 +185,7 @@ export function AuditPage() {
                 ))}
               </div>
             ) : (
-              <div className="table-empty">No findings yet</div>
+              <div className="table-empty">{t("No findings yet")}</div>
             )}
           </div>
         </div>
@@ -192,18 +194,18 @@ export function AuditPage() {
       <div className="card integration-card">
         <div className="card-head">
           <div>
-            <h2>Ingest sandbox events</h2>
+            <h2>{t("Ingest sandbox events")}</h2>
             <p className="card-sub">
-              Any sandbox runtime can post events. The same session id flows into model traces for correlation.
+              {t("Any sandbox runtime can post events. The same session id flows into model traces for correlation.")}
             </p>
           </div>
-          <Badge tone="info"><TerminalSquare size={11} /> REST ingestion</Badge>
+          <Badge tone="info"><TerminalSquare size={11} /> {t("REST ingestion")}</Badge>
         </div>
         <CodeBlock title="POST /api/audit/events" language="bash" code={SAMPLE_EVENT} maxHeight={240} />
         <div className="integration-note">
-          A Docker collector is included in <code>backend/scripts/docker_collector.py</code>. Start sandbox
-          containers with the label <code>modelguard.session=&lt;session-id&gt;</code> and it will forward
-          container, exec, network and stats events into this timeline.
+          {t(
+            "A Docker collector is included in backend/scripts/docker_collector.py. Start sandbox containers with the label modelguard.session=<session-id> and it will forward container, exec, network and stats events into this timeline.",
+          )}
         </div>
       </div>
     </div>

@@ -17,6 +17,7 @@ import { EmptyState, LoadingBlock, Spinner } from "../components/EmptyState";
 import { Modal } from "../components/Modal";
 import { ScoreBar } from "../components/ScoreBar";
 import { useToast } from "../components/Toast";
+import { usePreferences } from "../preferences";
 import { useDocumentTitle } from "../hooks";
 
 const SAMPLE_CASES = [
@@ -31,7 +32,8 @@ const SAMPLE_CASES = [
 ];
 
 export function EvaluationsPage() {
-  useDocumentTitle("Evaluations · ModelGuard");
+  const { t } = usePreferences();
+  useDocumentTitle(t("Evaluations · ModelGuard"));
   const navigate = useNavigate();
   const toast = useToast();
   const [datasets, setDatasets] = useState<EvalDataset[]>([]);
@@ -184,29 +186,29 @@ export function EvaluationsPage() {
   return (
     <div className="page">
       <PageHeader
-        title="Evaluations"
-        description="Run the same dataset against multiple models, inspect per-case outputs and compare upgrades side by side."
+        title={t("Evaluations")}
+        description={t("Run the same dataset against multiple models, inspect per-case outputs and compare upgrades side by side.")}
         actions={
           <>
             <button className="btn btn-ghost" onClick={() => load()} disabled={loading}>
-              {loading ? <Spinner /> : <RefreshCw size={15} />} Refresh
+              {loading ? <Spinner /> : <RefreshCw size={15} />} {t("Refresh")}
             </button>
             <button className="btn btn-secondary" onClick={openDatasetModal}>
-              <Plus size={15} /> New dataset
+              <Plus size={15} /> {t("New dataset")}
             </button>
             <button className="btn btn-primary" onClick={openEvalModal} disabled={!datasets.length || !providers.length}>
-              <FlaskConical size={15} /> New evaluation
+              <FlaskConical size={15} /> {t("New evaluation")}
             </button>
           </>
         }
       />
 
       {loading ? (
-        <LoadingBlock label="Loading evaluations…" />
+        <LoadingBlock label={t("Loading evaluations…")} />
       ) : (
         <>
           <h2 className="section-heading">
-            <BookOpen size={16} /> Datasets
+            <BookOpen size={16} /> {t("Datasets")}
           </h2>
           {datasets.length ? (
             <div className="dataset-grid">
@@ -214,18 +216,18 @@ export function EvaluationsPage() {
                 <div className="card dataset-card" key={dataset.id}>
                   <div className="dataset-head">
                     <h3>{dataset.name}</h3>
-                    <Badge tone="violet">{dataset.case_count} cases</Badge>
+                    <Badge tone="violet">{t("{count} cases", { count: dataset.case_count })}</Badge>
                   </div>
-                  <p className="dataset-desc">{dataset.description || "No description"}</p>
+                  <p className="dataset-desc">{dataset.description || t("No description")}</p>
                   <div className="dataset-foot">
                     <span className="muted small">{formatDateTime(dataset.updated_at)}</span>
                     <div className="dataset-actions">
                       <button className="btn btn-ghost btn-sm" onClick={() => openDataset(dataset)}>
-                        View cases
+                        {t("View cases")}
                       </button>
                       <button
                         className="icon-btn"
-                        title="Delete dataset"
+                        title={t("Delete dataset")}
                         onClick={() => removeDataset(dataset)}
                       >
                         <Trash2 size={14} />
@@ -239,21 +241,20 @@ export function EvaluationsPage() {
             <div className="card">
               <EmptyState
                 icon={BookOpen}
-                title="No datasets yet"
+                title={t("No datasets yet")}
                 action={
                   <button className="btn btn-primary" onClick={openDatasetModal}>
-                    <Plus size={15} /> Create a dataset
+                    <Plus size={15} /> {t("Create a dataset")}
                   </button>
                 }
               >
-                Define inputs and expected keywords (or reference answers) to score model outputs
-                deterministically.
+                {t("Define inputs and expected keywords (or reference answers) to score model outputs deterministically.")}
               </EmptyState>
             </div>
           )}
 
           <h2 className="section-heading">
-            <FlaskConical size={16} /> Evaluation runs
+            <FlaskConical size={16} /> {t("Evaluation runs")}
           </h2>
           <div className="card table-card">
             {runs.length ? (
@@ -261,14 +262,14 @@ export function EvaluationsPage() {
                 <table className="data-table">
                   <thead>
                     <tr>
-                      <th>Run</th>
-                      <th>Dataset</th>
-                      <th>Model</th>
-                      <th>Status</th>
-                      <th>Avg score</th>
-                      <th className="num">Passed</th>
-                      <th className="num">Tokens</th>
-                      <th className="num">Started</th>
+                      <th>{t("Run")}</th>
+                      <th>{t("Dataset")}</th>
+                      <th>{t("Model")}</th>
+                      <th>{t("Status")}</th>
+                      <th>{t("Avg score")}</th>
+                      <th className="num">{t("Passed")}</th>
+                      <th className="num">{t("Tokens")}</th>
+                      <th className="num">{t("Started")}</th>
                       <th />
                     </tr>
                   </thead>
@@ -313,7 +314,7 @@ export function EvaluationsPage() {
                               {peer && (
                                 <button
                                   className="icon-btn"
-                                  title="Compare with another run"
+                                  title={t("Compare with another run")}
                                   onClick={(event) => {
                                     event.stopPropagation();
                                     navigate(`/evaluations/compare/${run.id}/${peer.id}`);
@@ -324,7 +325,7 @@ export function EvaluationsPage() {
                               )}
                               <button
                                 className="icon-btn"
-                                title="Delete run"
+                                title={t("Delete run")}
                                 onClick={(event) => {
                                   event.stopPropagation();
                                   removeRun(run);
@@ -343,15 +344,16 @@ export function EvaluationsPage() {
             ) : (
               <EmptyState
                 icon={FlaskConical}
-                title="No evaluation runs yet"
+                title={t("No evaluation runs yet")}
                 action={
                   <button className="btn btn-primary" onClick={openEvalModal} disabled={!datasets.length}>
-                    <FlaskConical size={15} /> Run your first evaluation
+                    <FlaskConical size={15} /> {t("Run your first evaluation")}
                   </button>
                 }
               >
-                Score any connected model on a dataset. Run two models on the same dataset to unlock
-                comparison.
+                {t(
+                  "Score any connected model on a dataset. Run two models on the same dataset to unlock comparison.",
+                )}
               </EmptyState>
             )}
           </div>
@@ -361,16 +363,16 @@ export function EvaluationsPage() {
       <Modal
         open={evalModal}
         onClose={() => setEvalModal(false)}
-        title="New evaluation"
-        subtitle="Runs in the background; every case is also recorded as a trace."
+        title={t("New evaluation")}
+        subtitle={t("Runs in the background; every case is also recorded as a trace.")}
         width={540}
         footer={
           <>
             <button className="btn btn-ghost" onClick={() => setEvalModal(false)}>
-              Cancel
+              {t("Cancel")}
             </button>
             <button className="btn btn-primary" onClick={createEval} disabled={saving}>
-              {saving ? <Spinner /> : <FlaskConical size={15} />} Start evaluation
+              {saving ? <Spinner /> : <FlaskConical size={15} />} {t("Start evaluation")}
             </button>
           </>
         }
@@ -446,8 +448,8 @@ export function EvaluationsPage() {
       <Modal
         open={datasetModal}
         onClose={() => setDatasetModal(false)}
-        title="New dataset"
-        subtitle="Cases are stored as JSON; expected_keywords drive deterministic scoring."
+        title={t("New dataset")}
+        subtitle={t("Cases are stored as JSON; expected_keywords drive deterministic scoring.")}
         width={640}
         footer={
           <>

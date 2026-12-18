@@ -50,16 +50,32 @@ export function formatTime(iso: string | null | undefined): string {
   return date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
+function documentLocale(): string | undefined {
+  if (typeof document === "undefined") return undefined;
+  return document.documentElement.lang || undefined;
+}
+
 export function relativeTime(iso: string | null | undefined): string {
   if (!iso) return "—";
   const date = new Date(iso).getTime();
   if (Number.isNaN(date)) return "—";
   const seconds = Math.max(0, Math.round((Date.now() - date) / 1000));
-  if (seconds < 45) return "just now";
-  if (seconds < 3600) return `${Math.round(seconds / 60)}m ago`;
-  if (seconds < 86400) return `${Math.round(seconds / 3600)}h ago`;
-  if (seconds < 86400 * 7) return `${Math.round(seconds / 86400)}d ago`;
-  return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const locale = documentLocale();
+  const isZh = locale?.toLowerCase().startsWith("zh") ?? false;
+  if (seconds < 45) return isZh ? "刚刚" : "just now";
+  if (seconds < 3600) {
+    const minutes = Math.round(seconds / 60);
+    return isZh ? `${minutes} 分钟前` : `${minutes}m ago`;
+  }
+  if (seconds < 86400) {
+    const hours = Math.round(seconds / 3600);
+    return isZh ? `${hours} 小时前` : `${hours}h ago`;
+  }
+  if (seconds < 86400 * 7) {
+    const days = Math.round(seconds / 86400);
+    return isZh ? `${days} 天前` : `${days}d ago`;
+  }
+  return new Date(iso).toLocaleDateString(locale, { month: "short", day: "numeric" });
 }
 
 export function titleCase(value: string): string {

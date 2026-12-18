@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { SeriesPoint } from "../types";
 import { formatNumber } from "../format";
+import { usePreferences } from "../preferences";
 
 const W = 760;
 const H = 240;
@@ -24,10 +25,11 @@ function buildPath(points: Array<[number, number]>, close: boolean): string {
 function bucketLabel(iso: string, granularity: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
+  const locale = typeof document !== "undefined" ? document.documentElement.lang || undefined : undefined;
   if (granularity === "day") {
-    return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    return date.toLocaleDateString(locale, { month: "short", day: "numeric" });
   }
-  return date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  return date.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
 }
 
 export function TrafficChart({
@@ -37,8 +39,9 @@ export function TrafficChart({
   data: SeriesPoint[];
   granularity: string;
 }) {
+  const { t } = usePreferences();
   const [hover, setHover] = useState<number | null>(null);
-  if (!data.length) return <div className="chart-empty">No traffic yet</div>;
+  if (!data.length) return <div className="chart-empty">{t("No traffic yet")}</div>;
 
   const max = Math.max(1, ...data.map((point) => point.requests));
   const innerW = W - PAD.left - PAD.right;
@@ -56,14 +59,14 @@ export function TrafficChart({
     <div className="chart-wrap">
       <div className="chart-legend">
         <span className="legend-item">
-          <span className="legend-swatch swatch-teal" /> Requests
+          <span className="legend-swatch swatch-teal" /> {t("Requests")}
         </span>
         <span className="legend-item">
-          <span className="legend-swatch swatch-amber" /> Errors
+          <span className="legend-swatch swatch-amber" /> {t("Errors")}
         </span>
       </div>
       <div className="chart-canvas">
-        <svg viewBox={`0 0 ${W} ${H}`} className="traffic-chart" role="img" aria-label="Model traffic chart">
+        <svg viewBox={`0 0 ${W} ${H}`} className="traffic-chart" role="img" aria-label={t("Model traffic chart")}>
           <defs>
             <linearGradient id="areaFill" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="#5eead4" stopOpacity="0.28" />
@@ -138,12 +141,14 @@ export function TrafficChart({
           >
             <div className="chart-tooltip-time">{bucketLabel(hovered.t, granularity)}</div>
             <div className="chart-tooltip-row">
-              <span className="legend-swatch swatch-teal" /> {hovered.requests} requests
+              <span className="legend-swatch swatch-teal" /> {t("{count} requests", { count: hovered.requests })}
             </div>
             <div className="chart-tooltip-row">
-              <span className="legend-swatch swatch-amber" /> {hovered.errors} errors
+              <span className="legend-swatch swatch-amber" /> {t("{count} errors", { count: hovered.errors })}
             </div>
-            <div className="chart-tooltip-muted">{formatNumber(hovered.tokens)} tokens</div>
+            <div className="chart-tooltip-muted">
+              {t("{tokens} tokens", { tokens: formatNumber(hovered.tokens) })}
+            </div>
           </div>
         )}
       </div>

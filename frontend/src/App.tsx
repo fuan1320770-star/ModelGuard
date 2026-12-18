@@ -13,6 +13,7 @@ import { SecurityPage } from "./pages/SecurityPage";
 import { ProbeRunPage } from "./pages/ProbeRunPage";
 import { AuditPage } from "./pages/AuditPage";
 import { AuditSessionPage } from "./pages/AuditSessionPage";
+import { NotificationsPage } from "./pages/NotificationsPage";
 import { KeysPage } from "./pages/KeysPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 
@@ -42,6 +43,7 @@ export default function App() {
             <Route path="security/:runId" element={<ProbeRunPage />} />
             <Route path="audit" element={<AuditPage />} />
             <Route path="audit/:sessionId" element={<AuditSessionPage />} />
+            <Route path="notifications" element={<NotificationsPage />} />
             <Route path="keys" element={<KeysPage />} />
             <Route path="*" element={<NotFoundPage />} />
           </Route>

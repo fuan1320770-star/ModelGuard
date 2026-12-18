@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Activity, ChevronLeft, ChevronRight, RefreshCw, Search, SlidersHorizontal } from "lucide-react";
 import { api } from "../api";
@@ -7,12 +7,14 @@ import { formatNumber } from "../format";
 import { PageHeader } from "../components/Layout";
 import { TraceTable } from "../components/TraceTable";
 import { EmptyState, LoadingBlock, Spinner } from "../components/EmptyState";
+import { usePreferences } from "../preferences";
 import { useDocumentTitle } from "../hooks";
 
 const PAGE_SIZE = 25;
 
 export function TracesPage() {
-  useDocumentTitle("Traces · ModelGuard");
+  const { t } = usePreferences();
+  useDocumentTitle(t("Traces · ModelGuard"));
   const [params, setParams] = useSearchParams();
   const [items, setItems] = useState<TraceSummary[]>([]);
   const [total, setTotal] = useState(0);
@@ -44,7 +46,7 @@ export function TracesPage() {
       setTotal(result.total);
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load traces");
+      setError(err instanceof Error ? err.message : t("Failed to load traces"));
     } finally {
       setLoading(false);
     }
@@ -78,28 +80,26 @@ export function TracesPage() {
   const hasFilters = Boolean(sessionId || model || status || source || query);
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
-  const sessionLabel = useMemo(() => (sessionId ? `Session ${sessionId}` : ""), [sessionId]);
-
   return (
     <div className="page">
       <PageHeader
-        title="Traces"
-        description="Full prompt/response records for every model call, including evaluation and probe traffic."
+        title={t("Traces")}
+        description={t("Full prompt/response records for every model call, including evaluation and probe traffic.")}
         actions={
           <button className="btn btn-ghost" onClick={load} disabled={loading}>
-            {loading ? <Spinner /> : <RefreshCw size={15} />} Refresh
+            {loading ? <Spinner /> : <RefreshCw size={15} />} {t("Refresh")}
           </button>
         }
       />
 
-      {sessionLabel && (
+      {sessionId && (
         <div className="filter-context">
           <Activity size={14} />
           <span>
-            Filtering by <strong className="mono">{sessionId}</strong>
+            {t("Filtering by {session}", { session: sessionId })}
           </span>
           <Link className="tiny-link" to="/traces">
-            Clear
+            {t("Clear")}
           </Link>
         </div>
       )}
@@ -111,13 +111,13 @@ export function TracesPage() {
             <input
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search response, model, trace or session id…"
+              placeholder={t("Search response, model, trace or session id…")}
             />
           </label>
           <label className="select-field">
             <SlidersHorizontal size={14} />
             <select value={model} onChange={(event) => updateParam("model", event.target.value)}>
-              <option value="">All models</option>
+              <option value="">{t("All models")}</option>
               {models.map((item) => (
                 <option key={item} value={item}>
                   {item}
@@ -126,28 +126,28 @@ export function TracesPage() {
             </select>
           </label>
           <select className="select-plain" value={source} onChange={(event) => updateParam("source", event.target.value)}>
-            <option value="">All sources</option>
-            <option value="gateway">gateway</option>
-            <option value="eval">eval</option>
-            <option value="probe">probe</option>
-            <option value="judge">judge</option>
+            <option value="">{t("All sources")}</option>
+            <option value="gateway">{t("gateway")}</option>
+            <option value="eval">{t("eval")}</option>
+            <option value="probe">{t("probe")}</option>
+            <option value="judge">{t("judge")}</option>
           </select>
           <select className="select-plain" value={status} onChange={(event) => updateParam("status", event.target.value)}>
-            <option value="">All statuses</option>
-            <option value="success">success</option>
-            <option value="error">error</option>
-            <option value="running">running</option>
-            <option value="cancelled">cancelled</option>
+            <option value="">{t("All statuses")}</option>
+            <option value="success">{t("success")}</option>
+            <option value="error">{t("error")}</option>
+            <option value="running">{t("running")}</option>
+            <option value="cancelled">{t("cancelled")}</option>
           </select>
           {hasFilters && (
             <button className="btn btn-ghost btn-sm" onClick={() => setParams({}, { replace: true })}>
-              Reset
+              {t("Reset")}
             </button>
           )}
         </div>
         <div className="filter-meta">
-          <span>{formatNumber(total)} traces</span>
-          <span>Page {page + 1} of {pageCount}</span>
+          <span>{t("{count} traces", { count: formatNumber(total) })}</span>
+          <span>{t("Page {page} of {pages}", { page: page + 1, pages: pageCount })}</span>
         </div>
       </div>
 
@@ -155,12 +155,12 @@ export function TracesPage() {
 
       <div className="card table-card">
         {loading && !items.length ? (
-          <LoadingBlock label="Loading traces…" />
+          <LoadingBlock label={t("Loading traces…")} />
         ) : items.length ? (
-          <TraceTable items={items} showSession emptyLabel="No traces match these filters" />
+          <TraceTable items={items} showSession emptyLabel={t("No traces match these filters")} />
         ) : (
-          <EmptyState icon={Activity} title="No traces found">
-            Send a request to <code>/v1/chat/completions</code> or clear the current filters.
+          <EmptyState icon={Activity} title={t("No traces found")}>
+            {t("Send a request to {endpoint} or clear the current filters.", { endpoint: "/v1/chat/completions" })}
           </EmptyState>
         )}
         <div className="pager">
@@ -169,17 +169,23 @@ export function TracesPage() {
             disabled={page === 0}
             onClick={() => updateParam("page", String(Math.max(0, page - 1)))}
           >
-            <ChevronLeft size={14} /> Previous
+            <ChevronLeft size={14} /> {t("Previous")}
           </button>
           <span className="muted small">
-            {total ? `${page * PAGE_SIZE + 1}–${Math.min(total, (page + 1) * PAGE_SIZE)} of ${total}` : "0 results"}
+            {total
+              ? t("{start}–{end} of {total}", {
+                  start: page * PAGE_SIZE + 1,
+                  end: Math.min(total, (page + 1) * PAGE_SIZE),
+                  total,
+                })
+              : t("0 results")}
           </span>
           <button
             className="btn btn-ghost btn-sm"
             disabled={page + 1 >= pageCount}
             onClick={() => updateParam("page", String(page + 1))}
           >
-            Next <ChevronRight size={14} />
+            {t("Next")} <ChevronRight size={14} />
           </button>
         </div>
       </div>

@@ -113,7 +113,7 @@ def run(base_url: str, key_file: str) -> None:
     base_url = base_url.rstrip("/")
     session_id = "ses_ci_smoke"
 
-    print("[1/8] health and static console")
+    print("[1/9] health and static console")
     wait_for_health(base_url)
     print("  ok  /api/health reports ok")
     root = request(f"{base_url}/")
@@ -122,7 +122,7 @@ def run(base_url: str, key_file: str) -> None:
         "console HTML is served",
     )
 
-    print("[2/8] demo pipeline")
+    print("[2/9] demo pipeline")
     seeded = request(f"{base_url}/api/demo/seed", method="POST", payload={"force": True})
     check(seeded.status == 200, "POST /api/demo/seed returns 200")
     seed_data = seeded.json()
@@ -132,7 +132,7 @@ def run(base_url: str, key_file: str) -> None:
     check(seed_data.get("eval_runs", 0) >= 2, "evaluation runs recorded")
     check(seed_data.get("audit_findings", 0) >= 5, "audit findings recorded")
 
-    print("[3/8] overview aggregation")
+    print("[3/9] overview aggregation")
     overview = request(f"{base_url}/api/overview?range=24h").json()
     requests = overview["kpis"]["requests"]["value"]
     findings = overview["kpis"]["open_findings"]["value"]
@@ -140,7 +140,7 @@ def run(base_url: str, key_file: str) -> None:
     check(findings > 0, f"overview reports {findings} security findings")
     check(len(overview["series"]) == 24, "24h overview returns 24 buckets")
 
-    print("[4/8] gateway authentication")
+    print("[4/9] gateway authentication")
     payload = {
         "model": "mock-orion-large",
         "messages": [{"role": "user", "content": "What is 17 multiplied by 23?"}],
@@ -153,7 +153,7 @@ def run(base_url: str, key_file: str) -> None:
     check(key.startswith("mg_"), "bootstrap gateway key is available")
     auth = {"Authorization": f"Bearer {key}", "X-ModelGuard-Session": session_id}
 
-    print("[5/8] non-streaming chat and trace capture")
+    print("[5/9] non-streaming chat and trace capture")
     chat = request(f"{base_url}/v1/chat/completions", method="POST", payload=payload, headers=auth)
     check(chat.status == 200, "authenticated chat completion returns 200")
     content = chat.json()["choices"][0]["message"]["content"]
@@ -164,7 +164,7 @@ def run(base_url: str, key_file: str) -> None:
     check(trace["status"] == "success" and trace["session_id"] == session_id, "trace is stored with session id")
     check(trace["total_tokens"] > 0 and trace["latency_ms"] is not None, "trace records tokens and latency")
 
-    print("[6/8] streaming chat and tool calls")
+    print("[6/9] streaming chat and tool calls")
     stream_trace_id, stream_content = streaming_chat(base_url, key, session_id)
     check(stream_trace_id.startswith("trc_"), "streaming response carries a trace id")
     check("Cache-Control" in stream_content, "streamed chunks reassemble to the full answer")
@@ -196,7 +196,7 @@ def run(base_url: str, key_file: str) -> None:
     tool_trace = request(f"{base_url}/api/traces/{tool_trace_id}").json()["trace"]
     check(tool_trace["tool_call_count"] == 1, "trace records the tool call count")
 
-    print("[7/8] evaluation compare and probe report")
+    print("[7/9] evaluation compare and probe report")
     runs = [run for run in request(f"{base_url}/api/eval-runs").json()["items"] if run["status"] == "completed"]
     check(len(runs) >= 2, "two completed evaluation runs exist")
     ordered = sorted(runs, key=lambda item: item["avg_score"] or 0, reverse=True)
@@ -212,12 +212,70 @@ def run(base_url: str, key_file: str) -> None:
         "markdown probe report is generated",
     )
 
-    print("[8/8] session correlation")
+    print("[8/9] session correlation")
     session = request(f"{base_url}/api/audit/sessions/ses_demo_coding_01")
     check(session.status == 200, "demo audit session exists")
     detail = session.json()
     check(len(detail["events"]) > 0 and len(detail["findings"]) > 0, "audit session has events and findings")
     check(len(detail["traces"]) > 0, "audit session links to model traces")
+
+    print("[9/9] notifications, subscriptions and Feishu ledger preview")
+    meta = request(f"{base_url}/api/notifications/meta").json()
+    check(
+        any(item["id"] == "trace.error" for item in meta["event_types"]),
+        "notification event types are exposed",
+    )
+    check("ModelGuard" in meta["feishu"]["table_name"], "Feishu ledger table schema is configured")
+    events = request(f"{base_url}/api/notifications/events?limit=100").json()
+    check(events["total"] >= 10, f"demo recorded {events['total']} notification events")
+    event_types = {item["type"] for item in events["items"]}
+    check(
+        {"trace.error", "security.probe.vulnerability", "security.audit.finding"} <= event_types,
+        "model errors, probe vulnerabilities and runtime findings are all present",
+    )
+    check(
+        all(item["delivery_counts"] == {} for item in events["items"]),
+        "demo seed does not trigger external notifications",
+    )
+
+    sub = request(
+        f"{base_url}/api/notifications/subscriptions",
+        method="POST",
+        payload={
+            "name": "CI smoke",
+            "channel": "feishu_webhook",
+            "target": "https://open.feishu.cn/open-apis/bot/v2/hook/ci-smoke-test",
+            "event_types": ["security.*"],
+            "min_severity": "high",
+            "enabled": False,
+        },
+    )
+    check(sub.status == 201, "subscription can be created")
+    sub_data = sub.json()
+    check(
+        "target" not in sub_data and sub_data["target_hint"] == "open.feishu.cn/…test", "target is masked in API output"
+    )
+    check(
+        any(
+            item["id"] == sub_data["id"]
+            for item in request(f"{base_url}/api/notifications/subscriptions").json()["items"]
+        ),
+        "subscription is listed",
+    )
+
+    audit_event = next(item for item in events["items"] if item["type"] == "security.audit.finding")
+    event_detail = request(f"{base_url}/api/notifications/events/{audit_event['id']}").json()
+    preview_fields = event_detail["bitable_preview"]["fields"]
+    check("eligible" in event_detail["bitable_preview"], "Bitable ledger preview reports eligibility")
+    check(
+        preview_fields["状态"] == "待处理"
+        and preview_fields["事件ID"] == audit_event["id"]
+        and preview_fields["事件类型"] == "运行时安全发现",
+        "Bitable ledger row preview contains agent-actionable fields",
+    )
+
+    deleted = request(f"{base_url}/api/notifications/subscriptions/{sub_data['id']}", method="DELETE")
+    check(deleted.status == 200, "subscription can be deleted")
 
     print("\nSMOKE TEST PASSED")
 

@@ -162,6 +162,7 @@ async def chat_completions(
     if provider.kind == "mock":
         stream_body = _mock_stream_response(
             factory,
+            settings,
             provider,
             upstream_model,
             payload,
@@ -201,6 +202,7 @@ async def chat_completions(
             usage={},
             provider=provider,
             error=f"Upstream request failed: {exc}",
+            settings=settings,
         )
         return JSONResponse(
             status_code=502,
@@ -228,11 +230,13 @@ async def chat_completions(
             usage={},
             provider=provider,
             error=raw.decode("utf-8", "replace")[:4000],
+            settings=settings,
         )
         return JSONResponse(content=body, status_code=upstream.status_code, headers=headers)
 
     stream_body = _upstream_stream_response(
         factory,
+        settings,
         provider,
         upstream,
         client_http,
@@ -262,6 +266,7 @@ def _accumulate_tool_calls(store: list[dict[str, Any]], deltas: list[dict[str, A
 
 def _mock_stream_response(
     factory,
+    settings: Settings,
     provider: Provider,
     model: str,
     payload: dict[str, Any],
@@ -308,6 +313,7 @@ def _mock_stream_response(
                 usage=usage,
                 provider=provider,
                 error=error,
+                settings=settings,
             )
 
     return generator()
@@ -325,6 +331,7 @@ def mock_model_usage(payload: dict[str, Any], text: str, tool_calls: list[dict[s
 
 def _upstream_stream_response(
     factory,
+    settings: Settings,
     provider: Provider,
     upstream: httpx.Response,
     client_http: httpx.AsyncClient,
@@ -393,6 +400,7 @@ def _upstream_stream_response(
                 usage=usage,
                 provider=provider,
                 error=error,
+                settings=settings,
             )
 
     return generator()

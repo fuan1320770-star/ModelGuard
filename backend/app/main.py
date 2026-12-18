@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -12,6 +13,7 @@ from .bootstrap import bootstrap
 from .config import Settings, get_settings
 from .db import make_engine, make_session_factory
 from .gateway import router as gateway_router
+from .services.notifications import NotificationDispatcher
 
 logger = logging.getLogger("modelguard")
 
@@ -33,14 +35,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         settings.resolved_database_url,
     )
 
+    dispatcher = NotificationDispatcher(factory, settings)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        dispatcher.start()
+        try:
+            yield
+        finally:
+            await dispatcher.stop()
+
     app = FastAPI(
         title=settings.app_name,
         version=settings.version,
         description="LLM observability, evaluation, security probing and runtime audit.",
+        lifespan=lifespan,
     )
     app.state.settings = settings
     app.state.engine = engine
     app.state.session_factory = factory
+    app.state.notification_dispatcher = dispatcher
 
     app.add_middleware(
         CORSMiddleware,

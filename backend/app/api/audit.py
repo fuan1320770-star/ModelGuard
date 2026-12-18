@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
+from ..config import Settings
 from ..models import AuditEvent, AuditFinding, AuditSession, Trace, iso, utcnow
 from ..schemas import AuditEventIn, AuditEventsIn
 from ..serializers import (
@@ -15,7 +16,8 @@ from ..serializers import (
     trace_summary,
 )
 from ..services.audit_service import ingest_event
-from .deps import get_db
+from ..services.notifications import kick_dispatchers
+from .deps import get_db, get_runtime_settings
 
 router = APIRouter(prefix="/api/audit", tags=["audit"])
 
@@ -32,7 +34,12 @@ def _parse_ts(value: str | None) -> datetime:
     return parsed
 
 
-def _ingest(db: Session, item: AuditEventIn) -> tuple[AuditEvent, list[AuditFinding]]:
+def _ingest(
+    db: Session,
+    item: AuditEventIn,
+    settings: Settings,
+    factory: sessionmaker[Session],
+) -> tuple[AuditEvent, list[AuditFinding]]:
     return ingest_event(
         db,
         session_id=item.session_id,
@@ -45,18 +52,26 @@ def _ingest(db: Session, item: AuditEventIn) -> tuple[AuditEvent, list[AuditFind
         severity=item.severity,
         agent=item.agent,
         status=item.status,
+        settings=settings,
+        factory=factory,
     )
 
 
 @router.post("/events")
-def ingest_events(payload: AuditEventsIn, db: Session = Depends(get_db)):
+def ingest_events(
+    payload: AuditEventsIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_runtime_settings),
+):
     events: list[AuditEvent] = []
     findings: list[AuditFinding] = []
     for item in payload.events:
-        event, created = _ingest(db, item)
+        event, created = _ingest(db, item, settings, request.app.state.session_factory)
         events.append(event)
         findings.extend(created)
     db.commit()
+    kick_dispatchers()
     return {
         "ingested": len(events),
         "findings_created": len(findings),

@@ -15,6 +15,7 @@ from ..ids import new_id
 from ..models import Provider, Trace, utcnow
 from ..security import decrypt_secret
 from . import mock_model
+from .notifications import emit_trace_error
 
 
 class ProviderNotFound(LookupError):
@@ -184,10 +185,12 @@ def finalize_trace(
     provider: Provider,
     error: str | None = None,
     response_message: dict[str, Any] | None = None,
+    settings: Settings | None = None,
 ) -> None:
     prompt_tokens = int(usage.get("prompt_tokens") or 0)
     completion_tokens = int(usage.get("completion_tokens") or 0)
     total_tokens = int(usage.get("total_tokens") or (prompt_tokens + completion_tokens))
+    error_event: dict[str, Any] | None = None
     with session_factory() as db:
         trace = db.get(Trace, trace_id)
         if not trace:
@@ -210,6 +213,30 @@ def finalize_trace(
         }
         trace.error = error
         db.commit()
+        if settings is not None and status == "error":
+            error_event = {
+                "model": trace.model,
+                "requested_model": trace.requested_model,
+                "provider_name": trace.provider_name or provider.name,
+                "source": trace.source,
+                "session_id": trace.session_id,
+                "http_status": http_status,
+                "error": error,
+            }
+
+    if settings is not None and error_event is not None:
+        emit_trace_error(
+            session_factory,
+            settings,
+            trace_id=trace_id,
+            model=error_event["model"],
+            requested_model=error_event["requested_model"],
+            provider_name=error_event["provider_name"],
+            http_status=error_event["http_status"],
+            error=error_event["error"],
+            source=error_event["source"],
+            session_id=error_event["session_id"],
+        )
 
 
 async def invoke_chat(
@@ -302,6 +329,7 @@ async def invoke_chat(
         provider=provider,
         error=error,
         response_message=(body.get("choices") or [{}])[0].get("message") if body.get("choices") else None,
+        settings=settings,
     )
     return Invocation(
         status_code=status_code,

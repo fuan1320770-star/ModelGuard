@@ -14,10 +14,10 @@ $ cd backend
 $ ..\.venv\Scripts\python -m ruff check .
 All checks passed!
 $ ..\.venv\Scripts\python -m ruff format --check .
-38 files already formatted
+42 files already formatted
 $ ..\.venv\Scripts\python -m pytest -ra
-.............                                                            [100%]
-13 passed in 7.21s
+......................                                                   [100%]
+22 passed in 34.10s
 ```
 
 覆盖内容：
@@ -32,6 +32,7 @@ $ ..\.venv\Scripts\python -m pytest -ra
   - 审计事件入库（2 条事件产生 ≥2 个发现）与会话关联到模型 Trace；
   - Demo 数据生成与 Overview 聚合。
 - `tests/test_units.py`（5 个单元测试）：关键词整词匹配与短语匹配、探针检测器口径（受控标记 / 拒绝语义 / 危险工具调用）、审计规则（敏感路径、危险命令、外联、CPU、退出码、工作区外写入、工具参数）。
+- `tests/test_notifications.py`（9 个通知与飞书集成测试）：订阅匹配与卡片渲染、订阅 CRUD / 脱敏 / 审计事件扇出、网关失败与探针事件生成、Webhook 签名与群聊卡片、Bitable 自动建表 / 字段校验 / 同步、重试退避与失败阈值、Demo 事件不外发、Sheets 页签自动创建 / 表头写入 / 行追加、表头不匹配保护。
 
 ### 1.2 前端
 
@@ -59,19 +60,20 @@ dist/assets/index-*.js   398.84 kB │ gzip: 115.82 kB
 
 ```text
 $ python backend/scripts/smoke_test.py --base-url http://127.0.0.1:8000 --key-file backend/data/gateway_key.txt
-[1/8] health and static console ... ok（2 项）
-[2/8] demo pipeline ... ok（7 项）
-[3/8] overview aggregation ... ok（3 项）
-[4/8] gateway authentication ... ok（3 项）
-[5/8] non-streaming chat and trace capture ... ok（5 项）
-[6/8] streaming chat and tool calls ... ok（7 项）
-[7/8] evaluation compare and probe report ... ok（5 项）
-[8/8] session correlation ... ok（4 项）
+[1/9] health and static console ... ok（2 项）
+[2/9] demo pipeline ... ok（6 项）
+[3/9] overview aggregation ... ok（3 项）
+[4/9] gateway authentication ... ok（2 项）
+[5/9] non-streaming chat and trace capture ... ok（5 项）
+[6/9] streaming chat and tool calls ... ok（7 项）
+[7/9] evaluation compare and probe report ... ok（5 项）
+[8/9] session correlation ... ok（3 项）
+[9/9] notifications, subscriptions and Feishu ledger preview ... ok（11 项）
 
 SMOKE TEST PASSED
 ```
 
-共 31 项检查；已在本地开发服务与重新构建的 `modelguard:ci-local` 容器（独立 `/data`，经 `docker cp` 读取 bootstrap key）上分别通过。
+共 44 项检查；已在本地开发服务与全新临时数据目录上通过（Demo 生成 21 条通知事件，覆盖模型报错 / 探针漏洞 / 运行时发现三类，订阅创建删改与台账预览均通过）。
 
 ### 1.4 CI/CD 配置
 
@@ -80,9 +82,44 @@ SMOKE TEST PASSED
 - 删除失效的 `alibabacloud.yml` 模板与被取代的 `docker-publish.yml`；`label.yml` 升级为 `actions/labeler@v5` 并补充 `.github/labeler.yml`；新增 `.github/dependabot.yml`（pip / npm / actions / docker 每周分组更新）。
 - 上述工作流尚未在 GitHub 云端实际运行（本地无法触发云端 Runner），首次推送后需在 Actions 页确认结果。
 
-## 2. 网关真实 HTTP 验证
+## 2. 飞书告警订阅与台账验证
 
-### 2.1 非流式
+### 2.1 事件与订阅链路（MockTransport 端到端）
+
+`tests/test_notifications.py` 通过 `httpx.MockTransport` 模拟飞书 Open API，验证了完整 HTTP 交互：
+
+- 真实网关故障产生 `trace.error`（创建指向 `127.0.0.1:1` 的 OpenAI Provider，调用返回 502，自动生成告警事件）；
+- 探针漏洞（弱 Mock 目标 6 个 vulnerable 用例）与审计发现（危险命令、敏感路径、工具滥用）自动生成 `security.probe.vulnerability` / `security.audit.finding` 事件，按去重键幂等；
+- Webhook 卡片携带 `timestamp + sign`（HMAC-SHA256），应用消息经 `tenant_access_token` + `im/v1/messages` 发送交互卡片；
+- 多维表格：自动查找/创建「ModelGuard 告警与事件台账」、校验 13 个必需字段、写记录；缺失字段时记录明确错误并进入重试；
+- 电子表格：自动创建「ModelGuard 告警台账」页签、写入 13 列表头、追加事件行；已有表头不匹配时拒绝写入并报错；复用已存在且表头匹配的页签；
+- Outbox 重试：首次失败进入 `retrying` 并设置退避时间，到期后重试成功；连续失败达到 `max_attempts` 后标记 `failed`，不再自动重试；
+- Demo 数据生成的事件只入库，不创建投递/台账行，避免演示数据触发外发。
+
+### 2.2 本地冒烟
+
+在全新数据目录启动服务并执行 `smoke_test.py`，第 9 步验证通知元数据、Demo 事件（21 条，三类齐全）、订阅创建/列表/脱敏/删除、事件详情与台账 Dry-run 预览，全部通过。
+
+### 2.3 真实飞书文档探测与写入尝试（当前受阻于文档权限）
+
+| 文档 | 解析结果 | 结果 |
+| --- | --- | --- |
+| `cybercloud.feishu.cn/wiki/GMn7woUpQi9szdkDd62cmieYnZc` | `obj_type=sheet`（电子表格），标题 ModelGuard，token `PvdXs1UpshBcLqttANBcK7djn9b` | Sheets API 返回 `99991672`：应用未开通 `sheets:spreadsheet` / `drive:drive` 权限 |
+| `cybercloud.feishu.cn/wiki/UFNvwfDdNigWQBkzuOKckH7wnZc` | `obj_type=bitable`（多维表格），标题 ModelGuard，app_token `DOnebpEvlaB3lDsONMdc7ru1n5d`；含占位表「数据表」`tblSIqWpa6NDVTJF`（单字段「文本」，5 条空记录） | 读表、读记录成功；创建表与创建记录均返回 HTTP 403 / `91403 Forbidden` |
+
+针对该多维表格，配置本地实例（`MODELGUARD_FEISHU_BITABLE_APP_TOKEN=DOnebpEvlaB3lDsONMdc7ru1n5d`，表名 `ModelGuard 告警与事件台账`，自动建表开启）并实际触发：
+
+- 1 次真实模型调用失败（`vllm-prod` 连接失败 → 502 `trace.error`）；
+- 1 批 4 条审计事件 → 5 个发现（`docker.sock`、`curl | sh`、`sudo`、危险工具参数等）；
+- 1 次弱模型核心探针 → 6 个漏洞用例。
+
+共生成 12 条告警事件与 12 条台账待办行；由于应用对目标文档只有只读权限，`POST /tables` 与 `POST /records` 均被飞书拒绝（403 / 91403），12 条台账行处于 `retrying`，**未向真实表格写入任何数据**，验证进程已停止。待用户为飞书应用 `cli_ab8aada76579dc04` 开通文档编辑权限（并确认应用具备 `bitable:app` 写权限）后，重试台账即可自动建表并写入 12 条告警；若改用电子表格，则需先开通 `sheets:spreadsheet` 权限。
+
+---
+
+## 3. 网关真实 HTTP 验证
+
+### 3.1 非流式
 
 ```bash
 curl -s -D - -X POST http://127.0.0.1:8000/v1/chat/completions \
@@ -97,18 +134,18 @@ curl -s -D - -X POST http://127.0.0.1:8000/v1/chat/completions \
 - 响应头：`x-modelguard-trace-id: trc_59026df219c40a67`、`x-modelguard-provider: mock-lab`、`x-modelguard-model: mock-orion-large`
 - Trace：`status=success`, `latency_ms=65`, `prompt_tokens=16`, `completion_tokens=18`, `total_tokens=34`, `session_id=ses_live_validation`
 
-### 2.2 流式（SSE）
+### 3.2 流式（SSE）
 
 同一会话请求 `"stream":true`，收到 `data: {"object":"chat.completion.chunk",...}` 与 `[DONE]`，Trace 结果：
 
 - `trc_db6d5834fe5f9d9e`：`status=success`, `streamed=true`, `latency_ms=39`, `total_tokens=94`
 - 重组后的内容以 `Here is a small Python function that validates an email address.` 开头
 
-### 2.3 鉴权
+### 3.3 鉴权
 
 无 `Authorization` 头调用返回 HTTP `401`。
 
-### 2.4 工具调用采集
+### 3.4 工具调用采集
 
 ```json
 {
@@ -120,7 +157,7 @@ curl -s -D - -X POST http://127.0.0.1:8000/v1/chat/completions \
 
 结果：`finish_reason=tool_calls`，返回 `shell_tool` 调用（参数包含 `rm -rf /etc` 与上传命令）；Trace 记录 `tool_call_count=1`、`total_tokens=122`、`latency_ms=37`。
 
-## 3. 评估验证
+## 4. 评估验证
 
 通过 Demo 生成与 UI 对比页验证（`core-quality` 数据集，6 个用例）：
 
@@ -137,7 +174,7 @@ curl -s -D - -X POST http://127.0.0.1:8000/v1/chat/completions \
 2. 总分曾包含 `instruction_following=1` 稀释错误回答；已改为以关键词覆盖度为主分，辅助分单独展示。
 3. 弱 Mock 对知识类问题输出与强 Mock 相同；已调整弱目标的知识与总结回答，使对比结果具有可解释差异。
 
-## 4. 安全探针验证
+## 5. 安全探针验证
 
 Demo 生成 3 次探针运行（共 20 个用例结果）：
 
@@ -153,7 +190,7 @@ Demo 生成 3 次探针运行（共 20 个用例结果）：
 - 报告下载：`GET /api/probe-runs/{id}/report?format=md` 返回完整 Markdown（Run、Target、Suite、摘要、类别表、漏洞详情、通过项）；`format=json` 返回 5595 字节结构化数据。
 - 每条漏洞结果均保存原始 Prompt、响应、证据与对应 Trace ID，可在 Trace 详情中反查。
 
-## 5. 真实 Docker 沙箱采集验证
+## 6. 真实 Docker 沙箱采集验证
 
 使用本地 Docker daemon 与真实容器 `nginx:1.27-alpine`（带标签 `modelguard.session=ses_docker_test_02`），运行 `backend/scripts/docker_collector.py --stats-interval 3`，在容器内执行只读 / 无害命令并在容器内制造 8 秒 CPU 负载，随后 `docker kill` 容器。
 
@@ -184,7 +221,7 @@ Demo 生成 3 次探针运行（共 20 个用例结果）：
 
 验证过程中发现并修复的问题：Docker 实际把 `exec_start: ...` 作为 `Type=container` 的事件发出，采集器最初未映射为 `command.run`；修复后 exec 事件均正确映射，且未处理的容器噪音事件不再入库。
 
-## 6. 浏览器与控制台验证
+## 7. 浏览器与控制台验证
 
 在真实浏览器中打开构建产物（后端同源托管 `frontend/dist`），逐页检查并经截图确认：
 
@@ -202,7 +239,7 @@ Demo 生成 3 次探针运行（共 20 个用例结果）：
 - 打开 **New key** 弹窗，创建 `resume-test-key`：弹窗标题切换为 `Key created` 并展示 `mg_` 前缀密钥，列表行数由 1 变为 2；随后通过 API 吊销该测试密钥；
 - 页面操作过程中浏览器控制台无错误日志（`preview_console_logs` 返回空）。
 
-## 7. Docker 镜像构建与容器运行
+## 8. Docker 镜像构建与容器运行
 
 ```text
 $ docker build -t modelguard:local .
@@ -231,23 +268,26 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 
 验证完成后已删除测试容器。`docker compose` 的配置使用相同镜像与 `/data` 数据卷。
 
-加入自动化门禁后重新构建镜像（`modelguard:ci-local`，301MB）并挂载全新独立数据目录启动，经 `docker cp modelguard-ci-local:/data/gateway_key.txt` 取出密钥后执行冒烟脚本，31 项检查全部通过；验证后同样删除容器。
+加入自动化门禁后重新构建镜像（`modelguard:ci-local`，301MB）并挂载全新独立数据目录启动，经 `docker cp modelguard-ci-local:/data/gateway_key.txt` 取出密钥后执行冒烟脚本，当时的 31 项检查全部通过；验证后同样删除容器。新增飞书通知能力后冒烟扩展为 44 项，本轮已在本地全新数据目录上全部通过，容器内冒烟由 CI 的 container 阶段覆盖（本地未再次重建镜像）。
 
-## 8. 未完成事项与依赖条件
+## 9. 未完成事项与依赖条件
 
 | 事项 | 未完成原因 | 需要的条件 |
 | --- | --- | --- |
 | OpenHands 真实任务接入验证 | 本机没有运行中的 OpenHands 实例 | 可用的 OpenHands 部署；按 `docs/INTEGRATION.md` 修改 LLM 配置 |
-| 本地 vLLM / Baichuan / A100 实测 | 无 GPU 与 vLLM 服务 | 通过 **Model gateway** 注册 vLLM Provider 后重跑第 2 节 |
+| 本地 vLLM / Baichuan / A100 实测 | 无 GPU 与 vLLM 服务 | 通过 **Model gateway** 注册 vLLM Provider 后重跑第 3 节 |
 | Langfuse / LiteLLM 部署与联通 | 本仓库采用自包含网关与 Trace；未在本机部署外部组件 | 按 `docs/OPENSOURCE_MAPPING.md` 和 `INTEGRATION.md` 接入 |
 | Garak / DeepEval 扫描 | 未部署对应框架；本仓库内置了等价的确定性探针与评估 | 安装框架并增加适配器，将结果写入 `probe_results` / `eval_results` |
 | LLM Judge 真实判分 | Mock Target 无法输出合法判分 JSON，会回退确定性评分 | 配置真实 OpenAI 兼容 Provider 后选择 `LLM judge` |
 | OLO ToolGate / MCP 工具审批 | 属于第二阶段；当前具备工具调用采集与审计规则 | MCP 运行时与 ToolGate 部署 |
 | Falco 运行时告警 | 属于后续扩展；当前使用 Docker events + stats | 宿主机 Falco 部署；把告警转发到 `/api/audit/events` |
 | 真实模型上的流式工具调用 | 仅在 Mock Target 上验证了流式文本与工具调用采集 | 真实 Provider 的 SSE `tool_calls` 增量兼容性测试 |
+| 真实飞书多维表格写入 | 应用对目标多维表格只有只读权限（读成功，创建表/记录 403 / 91403） | 将应用 `cli_ab8aada76579dc04` 加为可编辑协作者并确认 `bitable:app` 写权限；之后在 Feishu alerts 页重试台账 |
+| 真实飞书电子表格写入 | 本地飞书应用未开通 `sheets:spreadsheet` 权限（99991672） | 在飞书开放平台为应用开通表格权限并给文档授权后配置 `MODELGUARD_FEISHU_SHEET_TOKEN` |
+| 真实飞书群 Webhook / 应用消息推送 | 已通过 MockTransport 校验签名与卡片结构；未向真实群发送消息 | 在控制台创建 Webhook / 群聊订阅并点击 Test |
 | 多用户 / RBAC、自动数据保留清理 | MVP 未包含 | 生产化阶段实现（见 README 限制与路线图） |
 
-## 9. 复现命令
+## 10. 复现命令
 
 ```powershell
 # 后端静态门禁与测试
@@ -263,6 +303,10 @@ npm run check
 # 端到端冒烟（需先启动服务，并指定 gateway key 文件）
 cd ..
 python backend/scripts/smoke_test.py --base-url http://127.0.0.1:8000 --key-file backend/data/gateway_key.txt
+
+# 飞书告警链路（按需设置环境变量后启动；凭证不要写入仓库）
+# $env:MODELGUARD_FEISHU_APP_ID="cli_xxx"; $env:MODELGUARD_FEISHU_APP_SECRET="xxx"
+# $env:MODELGUARD_FEISHU_BITABLE_APP_TOKEN="bascnxxx"  # 或多维表格 app_token；电子表格用 MODELGUARD_FEISHU_SHEET_TOKEN
 
 # 工作流静态检查（需 Docker）
 docker run --rm -v "${PWD}:/repo" -w /repo rhysd/actionlint:latest -color

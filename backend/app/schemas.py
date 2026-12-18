@@ -89,3 +89,24 @@ class AuditEventsIn(BaseModel):
 
 class DemoSeedIn(BaseModel):
     force: bool = False
+
+
+class SubscriptionCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    channel: Literal["feishu_webhook", "feishu_chat"] = "feishu_webhook"
+    target: str = Field(min_length=1, max_length=1000)
+    secret: str | None = Field(default=None, max_length=500)
+    event_types: list[str] = Field(default_factory=lambda: ["trace.error", "security.*"])
+    min_severity: Literal["critical", "high", "medium", "low", "info"] = "medium"
+    enabled: bool = True
+
+
+class SubscriptionUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    channel: Literal["feishu_webhook", "feishu_chat"] | None = None
+    target: str | None = Field(default=None, min_length=1, max_length=1000)
+    secret: str | None = Field(default=None, max_length=500)
+    clear_secret: bool = False
+    event_types: list[str] | None = None
+    min_severity: Literal["critical", "high", "medium", "low", "info"] | None = None
+    enabled: bool | None = None

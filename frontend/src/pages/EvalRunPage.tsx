@@ -24,12 +24,14 @@ import { PageHeader } from "../components/Layout";
 import { Badge, StatusBadge } from "../components/Badge";
 import { EmptyState, LoadingBlock, Spinner } from "../components/EmptyState";
 import { ScoreBar } from "../components/ScoreBar";
+import { usePreferences } from "../preferences";
 import { useDocumentTitle } from "../hooks";
 
 export function EvalRunPage() {
   const { runId = "" } = useParams();
   const navigate = useNavigate();
-  useDocumentTitle("Evaluation · ModelGuard");
+  const { t } = usePreferences();
+  useDocumentTitle(t("Evaluation · ModelGuard"));
   const [run, setRun] = useState<EvalRunDetail | null>(null);
   const [runs, setRuns] = useState<EvalRun[]>([]);
   const [loading, setLoading] = useState(true);
@@ -43,7 +45,7 @@ export function EvalRunPage() {
       setRun(detail);
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load evaluation");
+      setError(err instanceof Error ? err.message : t("Failed to load evaluation"));
     } finally {
       setLoading(false);
     }
@@ -78,13 +80,13 @@ export function EvalRunPage() {
     (item) => item.id !== runId && item.status === "completed" && item.dataset_id === run?.dataset_id,
   );
 
-  if (loading && !run) return <LoadingBlock label="Loading evaluation…" />;
+  if (loading && !run) return <LoadingBlock label={t("Loading evaluation…")} />;
   if (error || !run) {
     return (
       <div className="page">
-        <PageHeader title="Evaluation not found" back={{ to: "/evaluations", label: "Evaluations" }} />
+        <PageHeader title={t("Evaluation not found")} back={{ to: "/evaluations", label: t("Evaluations") }} />
         <div className="card">
-          <EmptyState icon={AlertTriangle} title="Could not load this run">
+          <EmptyState icon={AlertTriangle} title={t("Could not load this run")}>
             {error}
           </EmptyState>
         </div>
@@ -103,17 +105,20 @@ export function EvalRunPage() {
   return (
     <div className="page">
       <PageHeader
-        back={{ to: "/evaluations", label: "Evaluations" }}
-        eyebrow={`${run.dataset_name || "dataset"} · ${relativeTime(run.created_at)}`}
-        title={`Evaluation ${run.id}`}
-        description={`${run.model} · ${titleCase(run.judge_mode)} scoring`}
+        back={{ to: "/evaluations", label: t("Evaluations") }}
+        eyebrow={`${run.dataset_name || t("dataset")} · ${relativeTime(run.created_at)}`}
+        title={t("Evaluation {id}", { id: run.id })}
+        description={t("{model} · {mode} scoring", {
+          model: run.model,
+          mode: titleCase(run.judge_mode),
+        })}
         actions={
           <>
             {peers.length > 0 && (
               <div className="compare-control">
                 <GitCompare size={15} />
                 <select value={compareId} onChange={(event) => setCompareId(event.target.value)}>
-                  <option value="">Compare with…</option>
+                  <option value="">{t("Compare with…")}</option>
                   {peers.map((peer) => (
                     <option key={peer.id} value={peer.id}>
                       {peer.model} · {formatPercent(peer.avg_score, 0)}
@@ -125,7 +130,7 @@ export function EvalRunPage() {
                   disabled={!compareId}
                   onClick={() => navigate(`/evaluations/compare/${run.id}/${compareId}`)}
                 >
-                  Compare
+                  {t("Compare")}
                 </button>
               </div>
             )}
@@ -139,15 +144,18 @@ export function EvalRunPage() {
       <div className="trace-badges">
         <StatusBadge status={run.status} />
         <Badge tone="violet">{run.dataset_name}</Badge>
-        <Badge tone="muted">{run.total_cases} cases</Badge>
-        <span className="muted small">started {formatDateTime(run.created_at)}</span>
+        <Badge tone="muted">{t("{count} cases", { count: run.total_cases })}</Badge>
+        <span className="muted small">{t("started {time}", { time: formatDateTime(run.created_at) })}</span>
       </div>
 
       {active && (
         <div className="progress-banner">
           <Spinner size={16} />
           <span>
-            Running evaluation — {run.results?.length ?? run.passed_cases} of {run.total_cases} cases recorded.
+            {t("Running evaluation — {done} of {total} cases recorded.", {
+              done: run.results?.length ?? run.passed_cases,
+              total: run.total_cases,
+            })}
           </span>
           <div className="progress-track">
             <span

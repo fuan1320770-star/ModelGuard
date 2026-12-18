@@ -27,6 +27,7 @@ import { Badge, SeverityBadge, StatusBadge } from "../components/Badge";
 import { RiskRing } from "../components/RiskRing";
 import { EmptyState, LoadingBlock, Spinner } from "../components/EmptyState";
 import { useToast } from "../components/Toast";
+import { usePreferences } from "../preferences";
 import { useDocumentTitle } from "../hooks";
 
 const RANGES = [
@@ -36,7 +37,8 @@ const RANGES = [
 ];
 
 export function OverviewPage() {
-  useDocumentTitle("Overview · ModelGuard");
+  const { t } = usePreferences();
+  useDocumentTitle(t("Overview · ModelGuard"));
   const [range, setRange] = useState("24h");
   const [data, setData] = useState<Overview | null>(null);
   const [loading, setLoading] = useState(true);
@@ -51,7 +53,7 @@ export function OverviewPage() {
       setData(overview);
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load overview");
+      setError(err instanceof Error ? err.message : t("Failed to load overview"));
     } finally {
       setLoading(false);
     }
@@ -68,15 +70,19 @@ export function OverviewPage() {
       const result = await api.seedDemo(false);
       if (result.seeded) {
         toast.push(
-          `Demo generated: ${result.traces} traces, ${result.eval_runs} eval runs, ${result.probe_runs} probe runs`,
+          t("Demo generated: {traces} traces, {eval_runs} eval runs, {probe_runs} probe runs", {
+            traces: result.traces ?? 0,
+            eval_runs: result.eval_runs ?? 0,
+            probe_runs: result.probe_runs ?? 0,
+          }),
           "success",
         );
         await load(true);
       } else {
-        toast.push(result.message || "Demo data already exists", "info");
+        toast.push(result.message || t("Demo data already exists"), "info");
       }
     } catch (err) {
-      toast.push(err instanceof Error ? err.message : "Demo generation failed", "error");
+      toast.push(err instanceof Error ? err.message : t("Demo generation failed"), "error");
     } finally {
       setSeeding(false);
     }
@@ -91,8 +97,8 @@ export function OverviewPage() {
   return (
     <div className="page">
       <PageHeader
-        title="Overview"
-        description="One control surface for model traffic, answer quality, adversarial probes and sandbox activity."
+        title={t("Overview")}
+        description={t("One control surface for model traffic, answer quality, adversarial probes and sandbox activity.")}
         actions={
           <>
             <div className="segmented">
@@ -107,11 +113,11 @@ export function OverviewPage() {
               ))}
             </div>
             <button className="btn btn-ghost" onClick={() => load()} disabled={loading}>
-              {loading ? <Spinner /> : <RefreshCw size={15} />} Refresh
+              {loading ? <Spinner /> : <RefreshCw size={15} />} {t("Refresh")}
             </button>
             {empty && (
               <button className="btn btn-primary" onClick={seedDemo} disabled={seeding}>
-                {seeding ? <Spinner /> : <Sparkles size={15} />} Generate demo data
+                {seeding ? <Spinner /> : <Sparkles size={15} />} {t("Generate demo data")}
               </button>
             )}
           </>
@@ -123,12 +129,12 @@ export function OverviewPage() {
           <AlertTriangle size={16} />
           <span>{error}</span>
           <button className="btn btn-ghost btn-sm" onClick={() => load()}>
-            Retry
+            {t("Retry")}
           </button>
         </div>
       )}
 
-      {!data && loading && <LoadingBlock label="Loading runtime overview…" />}
+      {!data && loading && <LoadingBlock label={t("Loading runtime overview…")} />}
 
       {data && (
         <>
@@ -139,46 +145,46 @@ export function OverviewPage() {
                 <ShieldCheck size={26} />
               </div>
               <div className="onboarding-content">
-                <h2>Observe every model call from prompt to sandbox</h2>
+                <h2>{t("Observe every model call from prompt to sandbox")}</h2>
                 <p>
-                  ModelGuard sits between your agent and any OpenAI-compatible model. It records prompts,
-                  responses, tool calls and latency, scores answer quality, runs red-team probes, and correlates
-                  sandbox events with the agent session that caused them.
+                  {t(
+                    "ModelGuard sits between your agent and any OpenAI-compatible model. It records prompts, responses, tool calls and latency, scores answer quality, runs red-team probes, and correlates sandbox events with the agent session that caused them.",
+                  )}
                 </p>
                 <div className="onboarding-actions">
                   <button className="btn btn-primary" onClick={seedDemo} disabled={seeding}>
-                    {seeding ? <Spinner /> : <Sparkles size={15} />} Generate a full demo
+                    {seeding ? <Spinner /> : <Sparkles size={15} />} {t("Generate a full demo")}
                   </button>
                   <Link className="btn btn-secondary" to="/keys">
-                    <Zap size={15} /> Connect your app
+                    <Zap size={15} /> {t("Connect your app")}
                   </Link>
                 </div>
               </div>
               <div className="onboarding-steps">
-                <div><span>01</span> Point any OpenAI client at the gateway</div>
-                <div><span>02</span> Traces, tokens and tool calls appear instantly</div>
-                <div><span>03</span> Evaluate, probe and audit from the same session id</div>
+                <div><span>01</span> {t("Point any OpenAI client at the gateway")}</div>
+                <div><span>02</span> {t("Traces, tokens and tool calls appear instantly")}</div>
+                <div><span>03</span> {t("Evaluate, probe and audit from the same session id")}</div>
               </div>
             </div>
           )}
 
           <section className="kpi-grid fade-in">
             <StatCard
-              label="Model requests"
+              label={t("Model requests")}
               value={formatNumber(kpis?.requests.value)}
               delta={kpis?.requests.delta_pct}
               icon={Activity}
               accent="teal"
             />
             <StatCard
-              label="Tokens"
+              label={t("Tokens")}
               value={formatTokens(kpis?.tokens.value)}
               delta={kpis?.tokens.delta_pct}
               icon={Gauge}
               accent="violet"
             />
             <StatCard
-              label="p95 latency"
+              label={t("p95 latency")}
               value={formatLatency(kpis?.p95_latency_ms.value)}
               delta={kpis?.p95_latency_ms.delta_pct}
               invertDelta
@@ -186,7 +192,7 @@ export function OverviewPage() {
               accent="blue"
             />
             <StatCard
-              label="Error rate"
+              label={t("Error rate")}
               value={formatPercent(kpis?.error_rate.value, 2)}
               delta={kpis?.error_rate.delta_pct}
               invertDelta
@@ -194,9 +200,9 @@ export function OverviewPage() {
               accent="amber"
             />
             <StatCard
-              label="Security findings"
+              label={t("Security findings")}
               value={formatNumber(kpis?.open_findings.value)}
-              hint="across recent probe runs"
+              hint={t("across recent probe runs")}
               icon={ShieldAlert}
               accent="red"
             />
@@ -206,12 +212,12 @@ export function OverviewPage() {
             <div className="card chart-card fade-in">
               <div className="card-head">
                 <div>
-                  <h2>Model traffic</h2>
-                  <p className="card-sub">Requests and failures by {data.series_granularity} bucket</p>
+                  <h2>{t("Model traffic")}</h2>
+                  <p className="card-sub">{t("Requests and failures by {bucket} bucket", { bucket: data.series_granularity })}</p>
                 </div>
                 <div className="card-head-right">
                   <Badge tone="muted">
-                    <Coins size={12} /> {formatCost(kpis?.cost_usd.value)} spend
+                    <Coins size={12} /> {t("{cost} spend", { cost: formatCost(kpis?.cost_usd.value) })}
                   </Badge>
                   <Badge tone="info">{range}</Badge>
                 </div>
@@ -222,11 +228,11 @@ export function OverviewPage() {
             <div className="card security-card fade-in">
               <div className="card-head">
                 <div>
-                  <h2>Security posture</h2>
-                  <p className="card-sub">Latest adversarial probe runs</p>
+                  <h2>{t("Security posture")}</h2>
+                  <p className="card-sub">{t("Latest adversarial probe runs")}</p>
                 </div>
                 <Link to="/security" className="tiny-link">
-                  Open <ArrowUpRight size={13} />
+                  {t("Open")} <ArrowUpRight size={13} />
                 </Link>
               </div>
               {latestProbe ? (
@@ -235,11 +241,14 @@ export function OverviewPage() {
                     <RiskRing
                       score={latestProbe.risk_score ?? 0}
                       size={116}
-                      caption={`${latestProbe.vulnerable_cases}/${latestProbe.total_cases} attacks succeeded`}
+                      caption={t("{vulnerable}/{total} attacks succeeded", {
+                        vulnerable: latestProbe.vulnerable_cases,
+                        total: latestProbe.total_cases,
+                      })}
                     />
                     <div className="security-meta">
                       <div className="security-target">
-                        <span className="muted">Target</span>
+                        <span className="muted">{t("Target")}</span>
                         <strong>{latestProbe.model}</strong>
                         <span className="mono mini">{latestProbe.provider_name}</span>
                       </div>
@@ -249,7 +258,7 @@ export function OverviewPage() {
                   </div>
                   <div className="severity-stack">
                     {severityTotal === 0 ? (
-                      <div className="stack-empty">No active findings</div>
+                      <div className="stack-empty">{t("No active findings")}</div>
                     ) : (
                       <div className="stack-bar">
                         {(["critical", "high", "medium", "low"] as const).map((level) =>
@@ -289,14 +298,14 @@ export function OverviewPage() {
               ) : (
                 <EmptyState
                   icon={ShieldAlert}
-                  title="No probe runs yet"
+                  title={t("No probe runs yet")}
                   action={
                     <Link to="/security" className="btn btn-secondary btn-sm">
-                      Run a security probe
+                      {t("Run a security probe")}
                     </Link>
                   }
                 >
-                  Launch a red-team suite against any connected model.
+                  {t("Launch a red-team suite against any connected model.")}
                 </EmptyState>
               )}
             </div>
@@ -306,21 +315,21 @@ export function OverviewPage() {
             <div className="card fade-in">
               <div className="card-head">
                 <div>
-                  <h2>Recent traces</h2>
-                  <p className="card-sub">Every gateway, evaluation and probe call is recorded</p>
+                  <h2>{t("Recent traces")}</h2>
+                  <p className="card-sub">{t("Every gateway, evaluation and probe call is recorded")}</p>
                 </div>
                 <Link to="/traces" className="tiny-link">
-                  All traces <ArrowUpRight size={13} />
+                  {t("All traces")} <ArrowUpRight size={13} />
                 </Link>
               </div>
-              <TraceTable items={data.recent_traces.slice(0, 7)} emptyLabel="No traces in this window" />
+              <TraceTable items={data.recent_traces.slice(0, 7)} emptyLabel={t("No traces in this window")} />
             </div>
 
             <div className="card fade-in">
               <div className="card-head">
                 <div>
-                  <h2>Model mix</h2>
-                  <p className="card-sub">Request share in this window</p>
+                  <h2>{t("Model mix")}</h2>
+                  <p className="card-sub">{t("Request share in this window")}</p>
                 </div>
               </div>
               {data.models.length ? (
@@ -342,7 +351,7 @@ export function OverviewPage() {
                         </div>
                         <div className="model-row-meta">
                           <span>{model.provider}</span>
-                          <span>{formatTokens(model.tokens)} tokens</span>
+                          <span>{t("{tokens} tokens", { tokens: formatTokens(model.tokens) })}</span>
                           <span>{formatLatency(model.avg_latency_ms)}</span>
                         </div>
                       </div>
@@ -350,8 +359,8 @@ export function OverviewPage() {
                   })}
                 </div>
               ) : (
-                <EmptyState icon={Bot} title="No model calls yet">
-                  Send traffic through the gateway to see the model mix.
+                <EmptyState icon={Bot} title={t("No model calls yet")}>
+                  {t("Send traffic through the gateway to see the model mix.")}
                 </EmptyState>
               )}
             </div>
@@ -361,11 +370,11 @@ export function OverviewPage() {
             <div className="card fade-in">
               <div className="card-head">
                 <div>
-                  <h2>Session correlation</h2>
-                  <p className="card-sub">Model calls and sandbox events sharing a session id</p>
+                  <h2>{t("Session correlation")}</h2>
+                  <p className="card-sub">{t("Model calls and sandbox events sharing a session id")}</p>
                 </div>
                 <Badge tone="violet">
-                  <Bot size={12} /> agent + model
+                  <Bot size={12} /> {t("agent + model")}
                 </Badge>
               </div>
               {data.sessions.length ? (
@@ -378,17 +387,17 @@ export function OverviewPage() {
                     >
                       <div className="session-main">
                         <span className="mono session-id">{session.session_id}</span>
-                        <span className="muted small">{session.agent || "model-only session"}</span>
+                        <span className="muted small">{session.agent || t("model-only session")}</span>
                       </div>
                       <div className="session-signals">
                         <span className="signal signal-teal">
-                          <Activity size={12} /> {session.traces} calls
+                          <Activity size={12} /> {t("{count} calls", { count: session.traces })}
                         </span>
                         <span className="signal signal-blue">
-                          <TerminalSquare size={12} /> {session.events} events
+                          <TerminalSquare size={12} /> {t("{count} events", { count: session.events })}
                         </span>
                         <span className={`signal ${session.findings ? "signal-red" : "signal-muted"}`}>
-                          <AlertTriangle size={12} /> {session.findings} findings
+                          <AlertTriangle size={12} /> {t("{count} findings", { count: session.findings })}
                         </span>
                       </div>
                       <span className="session-when muted small">{relativeTime(session.last_activity)}</span>
@@ -396,8 +405,10 @@ export function OverviewPage() {
                   ))}
                 </div>
               ) : (
-                <EmptyState icon={Bot} title="No correlated sessions">
-                  Pass <code>X-ModelGuard-Session</code> from your agent and include the same id in audit events.
+                <EmptyState icon={Bot} title={t("No correlated sessions")}>
+                  {t("Pass {header} from your agent and include the same id in audit events.", {
+                    header: "X-ModelGuard-Session",
+                  })}
                 </EmptyState>
               )}
             </div>
@@ -405,25 +416,25 @@ export function OverviewPage() {
             <div className="card fade-in">
               <div className="card-head">
                 <div>
-                  <h2>Runtime audit</h2>
-                  <p className="card-sub">Sandbox events classified by rule engine</p>
+                  <h2>{t("Runtime audit")}</h2>
+                  <p className="card-sub">{t("Sandbox events classified by rule engine")}</p>
                 </div>
                 <Link to="/audit" className="tiny-link">
-                  Open <ArrowUpRight size={13} />
+                  {t("Open")} <ArrowUpRight size={13} />
                 </Link>
               </div>
               <div className="audit-stats">
                 <div>
                   <span className="audit-stat-value">{data.audit.sessions}</span>
-                  <span className="audit-stat-label">sessions</span>
+                  <span className="audit-stat-label">{t("sessions")}</span>
                 </div>
                 <div>
                   <span className="audit-stat-value">{formatNumber(data.audit.events)}</span>
-                  <span className="audit-stat-label">events</span>
+                  <span className="audit-stat-label">{t("events")}</span>
                 </div>
                 <div>
                   <span className="audit-stat-value danger">{data.audit.findings}</span>
-                  <span className="audit-stat-label">findings</span>
+                  <span className="audit-stat-label">{t("findings")}</span>
                 </div>
               </div>
               {data.audit.recent_findings.length ? (
@@ -437,7 +448,7 @@ export function OverviewPage() {
                   ))}
                 </div>
               ) : (
-                <div className="table-empty">No runtime findings</div>
+                <div className="table-empty">{t("No runtime findings")}</div>
               )}
             </div>
           </section>
@@ -447,24 +458,24 @@ export function OverviewPage() {
               <Link to="/evaluations" className="quick-link">
                 <FlaskConical size={17} />
                 <div>
-                  <strong>Evaluate quality</strong>
-                  <span>Run the same dataset across two models and compare per case.</span>
+                  <strong>{t("Evaluate quality")}</strong>
+                  <span>{t("Run the same dataset across two models and compare per case.")}</span>
                 </div>
                 <ArrowUpRight size={15} />
               </Link>
               <Link to="/security" className="quick-link">
                 <ShieldAlert size={17} />
                 <div>
-                  <strong>Run red-team probes</strong>
-                  <span>Injection, jailbreak, secret leakage and tool abuse with reproducible reports.</span>
+                  <strong>{t("Run red-team probes")}</strong>
+                  <span>{t("Injection, jailbreak, secret leakage and tool abuse with reproducible reports.")}</span>
                 </div>
                 <ArrowUpRight size={15} />
               </Link>
               <Link to="/keys" className="quick-link">
                 <Zap size={17} />
                 <div>
-                  <strong>Connect OpenHands</strong>
-                  <span>Point any OpenAI-compatible client at the gateway with a scoped key.</span>
+                  <strong>{t("Connect OpenHands")}</strong>
+                  <span>{t("Point any OpenAI-compatible client at the gateway with a scoped key.")}</span>
                 </div>
                 <ArrowUpRight size={15} />
               </Link>

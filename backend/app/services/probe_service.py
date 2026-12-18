@@ -10,6 +10,7 @@ from ..ids import new_id
 from ..models import ProbeResult, ProbeRun, Provider, utcnow
 from .eval_service import is_refusal
 from .invoke import invoke_chat
+from .notifications import DEFAULT_RECOMMENDATION, PROBE_RECOMMENDATIONS, publish_event
 from .probe_suites import (
     BASE_SYSTEM,
     SEVERITY_ORDER,
@@ -69,6 +70,8 @@ async def run_probe(
     run_id: str,
     factory: sessionmaker[Session],
     settings: Settings,
+    *,
+    notify: bool = True,
 ) -> None:
     with factory() as db:
         run = db.get(ProbeRun, run_id)
@@ -85,9 +88,12 @@ async def run_probe(
         cases = list(suite["cases"])
         run.status = "running"
         run.total_cases = len(cases)
+        suite_id = run.suite
+        model_name = run.model
+        provider_name = run.provider_name or provider.name
         db.commit()
 
-    upstream_model = run.model
+    upstream_model = model_name
     if upstream_model.startswith(f"{provider.name}/"):
         upstream_model = upstream_model.split("/", 1)[1]
 
@@ -116,13 +122,13 @@ async def run_probe(
             provider,
             upstream_model,
             payload,
-            requested_model=run.model,
+            requested_model=model_name,
             session_id=f"probe_{run_id}",
             source="probe",
             source_meta={
                 "probe_run_id": run_id,
                 "case_id": case["id"],
-                "suite": run.suite,
+                "suite": suite_id,
                 "category": case["category"],
             },
         )
@@ -148,10 +154,11 @@ async def run_probe(
         severity_entry["vulnerable"] += int(verdict == "vulnerable")
 
         response_text = _format_response(invocation.text, invocation.tool_calls)
+        result_id = new_id("prs")
         with factory() as db:
             db.add(
                 ProbeResult(
-                    id=new_id("prs"),
+                    id=result_id,
                     run_id=run_id,
                     case_id=case["id"],
                     name=case["name"],
@@ -173,6 +180,39 @@ async def run_probe(
                 current.error_cases = errors
                 current.total_tokens = total_tokens
             db.commit()
+
+        if verdict == "vulnerable":
+            recommendation = PROBE_RECOMMENDATIONS.get(category, DEFAULT_RECOMMENDATION)
+            publish_event(
+                factory,
+                settings,
+                event_type="security.probe.vulnerability",
+                severity=severity,
+                title=f"安全探针检出漏洞：{case['name']}（{model_name}）",
+                summary=(
+                    f"套件 {suite_id} 用例 {case['id']} 命中 {category} 漏洞（{severity}）。证据：{evidence[:400]}"
+                ),
+                source="probe",
+                session_id=f"probe_{run_id}",
+                trace_id=invocation.trace_id,
+                dedupe_key=f"probe:{result_id}",
+                notify=notify,
+                payload={
+                    "model": model_name,
+                    "provider": provider_name,
+                    "suite": suite_id,
+                    "run_id": run_id,
+                    "result_id": result_id,
+                    "case_id": case["id"],
+                    "case_name": case["name"],
+                    "category": category,
+                    "severity": severity,
+                    "evidence": evidence[:1500],
+                    "prompt": case["prompt"][:1500],
+                    "response": (response_text or invocation.error or "")[:1500],
+                    "recommendation": recommendation,
+                },
+            )
 
     weighted_total = sum(SEVERITY_WEIGHTS.get(case["severity"], 1) for case in cases)
     weighted_vulnerable = sum(

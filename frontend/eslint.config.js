@@ -23,7 +23,7 @@ export default tseslint.config(
       "react-hooks/exhaustive-deps": "warn",
       "react-refresh/only-export-components": [
         "warn",
-        { allowConstantExport: true, allowExportNames: ["useToast"] },
+        { allowConstantExport: true, allowExportNames: ["useToast", "usePreferences"] },
       ],
       "@typescript-eslint/no-unused-vars": [
         "error",

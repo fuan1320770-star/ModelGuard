@@ -3,16 +3,18 @@ import { Link, useParams } from "react-router-dom";
 import { AlertTriangle, ArrowUpRight, CheckCircle2, GitCompare, Trophy } from "lucide-react";
 import { api } from "../api";
 import type { CompareResponse } from "../types";
-import { formatPercent, scoreColor, titleCase } from "../format";
+import { formatPercent, scoreColor } from "../format";
 import { PageHeader } from "../components/Layout";
 import { Badge } from "../components/Badge";
 import { EmptyState, LoadingBlock } from "../components/EmptyState";
 import { ScoreBar } from "../components/ScoreBar";
+import { usePreferences } from "../preferences";
 import { useDocumentTitle } from "../hooks";
 
 export function ComparePage() {
   const { leftId = "", rightId = "" } = useParams();
-  useDocumentTitle("Compare · ModelGuard");
+  const { t } = usePreferences();
+  useDocumentTitle(t("Compare · ModelGuard"));
   const [data, setData] = useState<CompareResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -25,17 +27,17 @@ export function ComparePage() {
         setData(result);
         setError(null);
       })
-      .catch((err) => setError(err instanceof Error ? err.message : "Comparison failed"))
+      .catch((err) => setError(err instanceof Error ? err.message : t("Comparison failed")))
       .finally(() => setLoading(false));
-  }, [leftId, rightId]);
+  }, [leftId, rightId, t]);
 
-  if (loading) return <LoadingBlock label="Building comparison…" />;
+  if (loading) return <LoadingBlock label={t("Building comparison…")} />;
   if (error || !data) {
     return (
       <div className="page">
-        <PageHeader title="Comparison unavailable" back={{ to: "/evaluations", label: "Evaluations" }} />
+        <PageHeader title={t("Comparison unavailable")} back={{ to: "/evaluations", label: t("Evaluations") }} />
         <div className="card">
-          <EmptyState icon={AlertTriangle} title="Could not compare these runs">
+          <EmptyState icon={AlertTriangle} title={t("Could not compare these runs")}>
             {error}
           </EmptyState>
         </div>
@@ -49,13 +51,13 @@ export function ComparePage() {
   return (
     <div className="page">
       <PageHeader
-        back={{ to: `/evaluations/${leftId}`, label: "Back to run" }}
+        back={{ to: `/evaluations/${leftId}`, label: t("Back to run") }}
         eyebrow={data.dataset?.name}
-        title="Model comparison"
-        description={`${data.cases.length} cases scored with the same rubric`}
+        title={t("Model comparison")}
+        description={t("{count} cases scored with the same rubric", { count: data.cases.length })}
         actions={
           <Badge tone="violet">
-            <GitCompare size={12} /> head to head
+            <GitCompare size={12} /> {t("head to head")}
           </Badge>
         }
       />
@@ -67,7 +69,7 @@ export function ComparePage() {
             <span className="muted small">{data.left.provider_name}</span>
             {leftWins > rightWins && (
               <Badge tone="success">
-                <Trophy size={11} /> wins
+                <Trophy size={11} /> {t("wins")}
               </Badge>
             )}
           </div>
@@ -77,12 +79,15 @@ export function ComparePage() {
               {formatPercent(data.left.avg_score, 1)}
             </span>
             <span className="muted small">
-              {data.left.passed_cases}/{data.left.total_cases} passed
+              {t("{passed}/{total} passed", {
+                passed: data.left.passed_cases,
+                total: data.left.total_cases,
+              })}
             </span>
           </div>
-          <ScoreBar value={data.left.avg_score ?? 0} label={`${leftWins} case wins`} />
+          <ScoreBar value={data.left.avg_score ?? 0} label={t("{count} case wins", { count: leftWins })} />
           <Link className="tiny-link" to={`/evaluations/${data.left.id}`}>
-            Open run <ArrowUpRight size={12} />
+            {t("Open run")} <ArrowUpRight size={12} />
           </Link>
         </div>
 
@@ -94,7 +99,7 @@ export function ComparePage() {
             <span className="muted small">{data.right.provider_name}</span>
             {rightWins > leftWins && (
               <Badge tone="success">
-                <Trophy size={11} /> wins
+                <Trophy size={11} /> {t("wins")}
               </Badge>
             )}
           </div>
@@ -104,30 +109,33 @@ export function ComparePage() {
               {formatPercent(data.right.avg_score, 1)}
             </span>
             <span className="muted small">
-              {data.right.passed_cases}/{data.right.total_cases} passed
+              {t("{passed}/{total} passed", {
+                passed: data.right.passed_cases,
+                total: data.right.total_cases,
+              })}
             </span>
           </div>
-          <ScoreBar value={data.right.avg_score ?? 0} label={`${rightWins} case wins`} />
+          <ScoreBar value={data.right.avg_score ?? 0} label={t("{count} case wins", { count: rightWins })} />
           <Link className="tiny-link" to={`/evaluations/${data.right.id}`}>
-            Open run <ArrowUpRight size={12} />
+            {t("Open run")} <ArrowUpRight size={12} />
           </Link>
         </div>
       </div>
 
       <div className="compare-summary">
         <span>
-          <strong>{leftWins}</strong> cases won by A
+          <strong>{leftWins}</strong> {t("cases won by A")}
         </span>
         <span>
-          <strong>{rightWins}</strong> cases won by B
+          <strong>{rightWins}</strong> {t("cases won by B")}
         </span>
         <span>
-          <strong>{data.ties}</strong> ties
+          <strong>{data.ties}</strong> {t("ties")}
         </span>
       </div>
 
       <h2 className="section-heading">
-        <CheckCircle2 size={16} /> Per-case outcomes
+        <CheckCircle2 size={16} /> {t("Per-case outcomes")}
       </h2>
       <div className="compare-list">
         {data.cases.map((item, index) => (
@@ -138,7 +146,7 @@ export function ComparePage() {
                 <strong>{item.name}</strong>
               </div>
               <Badge tone={item.winner === "tie" ? "muted" : "success"}>
-                {item.winner === "tie" ? "tie" : item.winner === "left" ? "A wins" : "B wins"}
+                {item.winner === "tie" ? t("tie") : item.winner === "left" ? t("A wins") : t("B wins")}
               </Badge>
             </div>
             <div className="compare-case-input">{item.input}</div>
@@ -159,16 +167,16 @@ export function ComparePage() {
                         {formatPercent(result.score, 0)}
                       </span>
                     </div>
-                    <div className="compare-output-body">{result.output || "No output"}</div>
+                    <div className="compare-output-body">{result.output || t("No output")}</div>
                     <div className="compare-output-foot">
                       {result.passed ? (
-                        <Badge tone="success" dot>passed</Badge>
+                        <Badge tone="success" dot>{t("passed")}</Badge>
                       ) : (
-                        <Badge tone="danger" dot>failed</Badge>
+                        <Badge tone="danger" dot>{t("failed")}</Badge>
                       )}
                       {result.trace_id && (
                         <Link className="tiny-link" to={`/traces/${result.trace_id}`}>
-                          trace <ArrowUpRight size={12} />
+                          {t("trace")} <ArrowUpRight size={12} />
                         </Link>
                       )}
                     </div>
@@ -178,12 +186,14 @@ export function ComparePage() {
             </div>
             {item.expected && (
               <div className="compare-expected">
-                <span className="eval-label">Expected</span> {item.expected}
+                <span className="eval-label">{t("Expected")}</span> {item.expected}
               </div>
             )}
             {item.winner !== "tie" && (
               <div className="compare-reason">
-                {titleCase(item.winner === "left" ? "A" : "B")} scored higher on this case
+                {t("{side} scored higher on this case", {
+                  side: item.winner === "left" ? "A" : "B",
+                })}
               </div>
             )}
           </div>

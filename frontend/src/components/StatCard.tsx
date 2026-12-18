@@ -1,5 +1,6 @@
 import type { LucideIcon } from "lucide-react";
 import { ArrowDownRight, ArrowUpRight } from "lucide-react";
+import { usePreferences } from "../preferences";
 
 export function StatCard({
   label,
@@ -21,6 +22,7 @@ export function StatCard({
   loading?: boolean;
 }) {
   const good = delta === null || delta === undefined ? null : invertDelta ? delta <= 0 : delta >= 0;
+  const { t } = usePreferences();
   return (
     <div className={`stat-card accent-${accent} ${loading ? "is-loading" : ""}`}>
       <div className="stat-head">
@@ -39,7 +41,7 @@ export function StatCard({
             {Math.abs(delta).toFixed(1)}%
           </span>
         ) : (
-          <span className="delta delta-flat">no prior data</span>
+          <span className="delta delta-flat">{t("no prior data")}</span>
         )}
         {hint && <span className="stat-hint">{hint}</span>}
       </div>
