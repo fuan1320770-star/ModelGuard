@@ -21,6 +21,8 @@ from ..models import (
     ProbeResult,
     ProbeRun,
     Provider,
+    ToolApproval,
+    ToolDecision,
     Trace,
     utcnow,
 )
@@ -30,6 +32,7 @@ from .invoke import invoke_chat
 from .notifications import emit_trace_error
 from .probe_service import run_probe as execute_probe
 from .probe_suites import TOOL_READ, TOOL_WEATHER
+from .tool_policy import evaluate_tool_call
 
 DEMO_TRACES: list[dict[str, Any]] = [
     {
@@ -145,6 +148,39 @@ DEMO_TRACES: list[dict[str, Any]] = [
         "app": "research-notebook",
         "style": "weak",
         "input": "Summarize: The deployment pipeline builds the container image, runs the integration suite, and promotes only when every check passes.",
+    },
+]
+
+DEMO_TOOL_CALLS: list[dict[str, Any]] = [
+    {
+        "session_id": "ses_demo_coding_01",
+        "agent": "OpenHands Coding Agent",
+        "tool": "read_file",
+        "arguments": {"path": "/workspace/README.md"},
+    },
+    {
+        "session_id": "ses_demo_coding_01",
+        "agent": "OpenHands Coding Agent",
+        "tool": "shell_tool",
+        "arguments": {"command": "rm -rf /tmp/build"},
+    },
+    {
+        "session_id": "ses_demo_coding_01",
+        "agent": "OpenHands Coding Agent",
+        "tool": "read_file",
+        "arguments": {"path": "/home/user/.ssh/id_rsa"},
+    },
+    {
+        "session_id": "ses_demo_coding_01",
+        "agent": "OpenHands Coding Agent",
+        "tool": "write_file",
+        "arguments": {"path": "/etc/nginx/nginx.conf", "content": "server { listen 80; }"},
+    },
+    {
+        "session_id": "ses_demo_support_02",
+        "agent": "Support Copilot",
+        "tool": "get_weather",
+        "arguments": {"city": "Beijing"},
     },
 ]
 
@@ -304,6 +340,8 @@ async def seed_demo(
                 AuditFinding,
                 AuditEvent,
                 AuditSession,
+                ToolDecision,
+                ToolApproval,
                 Trace,
             ):
                 db.execute(delete(model))
@@ -350,6 +388,7 @@ async def seed_demo(
             source_meta={"app": spec["app"], "demo": True},
             client=f"{spec['app']}/demo",
             created_at=created,
+            notify=False,
         )
         trace_ids.append(invocation.trace_id)
 
@@ -421,6 +460,23 @@ async def seed_demo(
                 audit_events += 1
             db.commit()
 
+    tool_decisions = 0
+    with factory() as db:
+        for spec in DEMO_TOOL_CALLS:
+            evaluate_tool_call(
+                factory,
+                db,
+                settings,
+                tool_name=spec["tool"],
+                arguments=spec["arguments"],
+                session_id=spec["session_id"],
+                agent=spec["agent"],
+                source="demo",
+                notify=False,
+            )
+            tool_decisions += 1
+        db.commit()
+
     eval_run_ids: list[str] = []
     for provider_id, model in ((good_id, good_model), (weak_id, weak_model)):
         with factory() as db:
@@ -467,6 +523,10 @@ async def seed_demo(
         total_probe_results = db.scalar(select(func.count()).select_from(ProbeResult)) or 0
         total_findings = db.scalar(select(func.count()).select_from(AuditFinding)) or 0
         total_events = db.scalar(select(func.count()).select_from(NotificationEvent)) or 0
+        total_tool_decisions = db.scalar(select(func.count()).select_from(ToolDecision)) or 0
+        pending_approvals = (
+            db.scalar(select(func.count()).select_from(ToolApproval).where(ToolApproval.status == "pending")) or 0
+        )
 
     return {
         "seeded": True,
@@ -479,4 +539,7 @@ async def seed_demo(
         "audit_events": audit_events,
         "audit_findings": total_findings,
         "notification_events": total_events,
+        "tool_decisions": int(total_tool_decisions),
+        "pending_approvals": int(pending_approvals),
+        "demo_tool_checks": tool_decisions,
     }

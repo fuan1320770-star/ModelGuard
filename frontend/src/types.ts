@@ -566,3 +566,97 @@ export interface TraceExportRecord {
   created_at: string;
   sent_at: string | null;
 }
+
+export interface ToolPolicyCondition {
+  field: string;
+  operator: "equals" | "not_equals" | "contains" | "not_contains" | "regex" | "not_regex" | "in" | "not_in";
+  value: unknown;
+}
+
+export interface ToolPolicy {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  priority: number;
+  action: "allow" | "deny" | "require_approval";
+  tool_pattern: string;
+  conditions: ToolPolicyCondition[];
+  severity: string;
+  reason: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ToolPolicyInput {
+  name: string;
+  description?: string;
+  enabled?: boolean;
+  priority?: number;
+  action?: "allow" | "deny" | "require_approval";
+  tool_pattern?: string;
+  conditions?: ToolPolicyCondition[];
+  severity?: string;
+  reason?: string;
+}
+
+export interface ToolApproval {
+  id: string;
+  session_id: string | null;
+  agent: string | null;
+  tool_name: string;
+  arguments: Record<string, unknown>;
+  policy_id: string | null;
+  policy_name: string | null;
+  severity: string;
+  reason: string;
+  status: string;
+  trace_id: string | null;
+  decision_id: string | null;
+  requested_at: string;
+  expires_at: string | null;
+  decided_at: string | null;
+  decided_by: string | null;
+  decision_note: string | null;
+}
+
+export interface ToolDecision {
+  id: string;
+  session_id: string | null;
+  agent: string | null;
+  tool_name: string;
+  arguments: Record<string, unknown>;
+  decision: string;
+  reason: string;
+  severity: string;
+  policy_id: string | null;
+  policy_name: string | null;
+  approval_id: string | null;
+  approval_status: string | null;
+  trace_id: string | null;
+  source: string;
+  call_id: string | null;
+  created_at: string;
+}
+
+export interface ToolGateOverview {
+  enabled: boolean;
+  default_action: string;
+  approval_ttl_minutes: number;
+  policies: { total: number; enabled: number };
+  decisions: { total: number; today: number; allow: number; deny: number; require_approval: number };
+  approvals: { pending: number; approved: number; denied: number; expired: number };
+  recent_decisions: ToolDecision[];
+  pending_approvals: ToolApproval[];
+}
+
+export interface ToolCheckResult {
+  decision_id: string;
+  decision: string;
+  allowed: boolean;
+  requires_approval: boolean;
+  reason: string;
+  severity: string;
+  policy: { id: string | null; name: string | null } | null;
+  approval: ToolApproval | null;
+}

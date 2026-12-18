@@ -4752,3 +4752,90 @@ a.signal-row:hover {
     grid-template-columns: 1fr;
   }
 }
+
+/* Tool governance */
+.tool-gate-actions {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.tool-args {
+  margin: 6px 0 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-soft);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-width: 420px;
+  max-height: 140px;
+  overflow: auto;
+}
+
+.policy-tool-pattern {
+  display: inline-block;
+  max-width: 260px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text-soft);
+  word-break: break-all;
+}
+
+.tool-check-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 12px 0;
+}
+
+.tool-check-result {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  margin-bottom: 12px;
+}
+
+.tool-result-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tool-result-reason {
+  color: var(--text-soft);
+  font-size: 13px;
+}
+
+.tool-approval-note,
+.tool-filter {
+  width: 100%;
+  min-width: 150px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.tool-filter {
+  width: auto;
+  min-width: 170px;
+}
+
+@media (max-width: 720px) {
+  .tool-args {
+    max-width: 100%;
+  }
+}

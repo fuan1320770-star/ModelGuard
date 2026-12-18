@@ -1,0 +1,247 @@
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..config import Settings
+from ..gateway import authorize_request
+from ..ids import new_id
+from ..models import ToolApproval, ToolDecision, ToolPolicy
+from ..schemas import ToolApprovalActionIn, ToolCheckIn, ToolPolicyIn, ToolPolicyUpdate
+from ..serializers import tool_approval_public, tool_decision_public, tool_policy_public
+from ..services.notifications import kick_dispatchers
+from ..services.tool_policy import (
+    ApprovalConflict,
+    ApprovalNotFound,
+    decide_tool_approval,
+    evaluate_tool_call,
+    expire_overdue_approvals,
+    tool_gate_overview,
+    validate_conditions,
+)
+from .deps import get_db, get_runtime_settings
+
+router = APIRouter(prefix="/api/tool-gate", tags=["tool-gate"])
+approvals_router = APIRouter(prefix="/api/tool-approvals", tags=["tool-approvals"])
+
+
+def _authorize_if_present(request: Request, db: Session, settings: Settings) -> None:
+    """Console checks are localhost-only; agent / CLI checks authenticate with a gateway key."""
+    if (request.headers.get("authorization") or "").strip() or (request.headers.get("x-api-key") or "").strip():
+        authorize_request(request, db, settings)
+
+
+def _approval_status_map(db: Session, rows: list[ToolDecision]) -> dict[str, str]:
+    ids = {row.approval_id for row in rows if row.approval_id}
+    if not ids:
+        return {}
+    return {
+        approval.id: approval.status for approval in db.scalars(select(ToolApproval).where(ToolApproval.id.in_(ids)))
+    }
+
+
+@router.get("/policies")
+def list_policies(db: Session = Depends(get_db)):
+    rows = list(db.scalars(select(ToolPolicy).order_by(ToolPolicy.priority.desc(), ToolPolicy.created_at.asc())))
+    return {"items": [tool_policy_public(policy) for policy in rows]}
+
+
+@router.post("/policies", status_code=201)
+def create_policy(payload: ToolPolicyIn, db: Session = Depends(get_db)):
+    data = payload.model_dump()
+    try:
+        validate_conditions(data["conditions"])
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    policy = ToolPolicy(id=new_id("tpl"), **data)
+    db.add(policy)
+    db.commit()
+    db.refresh(policy)
+    return tool_policy_public(policy)
+
+
+@router.put("/policies/{policy_id}")
+def update_policy(policy_id: str, payload: ToolPolicyUpdate, db: Session = Depends(get_db)):
+    policy = db.get(ToolPolicy, policy_id)
+    if not policy:
+        raise HTTPException(status_code=404, detail="Tool policy not found")
+    data = payload.model_dump(exclude_unset=True)
+    if data.get("conditions") is not None:
+        try:
+            validate_conditions(data["conditions"])
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    for key, value in data.items():
+        if value is None:
+            continue
+        setattr(policy, key, value)
+    db.commit()
+    db.refresh(policy)
+    return tool_policy_public(policy)
+
+
+@router.delete("/policies/{policy_id}")
+def delete_policy(policy_id: str, db: Session = Depends(get_db)):
+    policy = db.get(ToolPolicy, policy_id)
+    if not policy:
+        raise HTTPException(status_code=404, detail="Tool policy not found")
+    db.delete(policy)
+    db.commit()
+    return {"deleted": policy_id}
+
+
+@router.post("/check")
+def check_tool_call(
+    payload: ToolCheckIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_runtime_settings),
+):
+    _authorize_if_present(request, db, settings)
+    tool_name = payload.tool.strip()
+    if not tool_name:
+        raise HTTPException(status_code=422, detail="Field 'tool' must not be blank")
+    result = evaluate_tool_call(
+        request.app.state.session_factory,
+        db,
+        settings,
+        tool_name=tool_name,
+        arguments=payload.arguments,
+        session_id=payload.session_id,
+        agent=payload.agent,
+        trace_id=payload.trace_id,
+        source="check",
+        call_id=payload.call_id,
+    )
+    db.commit()
+    if result.event_published:
+        kick_dispatchers()
+    approval = db.get(ToolApproval, result.approval_id) if result.approval_id else None
+    return {
+        "decision_id": result.decision_id,
+        "decision": result.decision,
+        "allowed": result.decision == "allow",
+        "requires_approval": result.decision == "require_approval",
+        "reason": result.reason,
+        "severity": result.severity,
+        "policy": {"id": result.policy_id, "name": result.policy_name} if result.policy_id else None,
+        "approval": tool_approval_public(approval) if approval else None,
+    }
+
+
+@router.get("/decisions")
+def list_decisions(
+    decision: str | None = None,
+    session_id: str | None = None,
+    tool: str | None = None,
+    source: str | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    db: Session = Depends(get_db),
+):
+    if expire_overdue_approvals(db):
+        db.commit()
+    query = select(ToolDecision).order_by(ToolDecision.created_at.desc()).limit(limit)
+    if decision:
+        query = query.where(ToolDecision.decision == decision)
+    if session_id:
+        query = query.where(ToolDecision.session_id == session_id)
+    if tool:
+        query = query.where(ToolDecision.tool_name == tool)
+    if source:
+        query = query.where(ToolDecision.source == source)
+    rows = list(db.scalars(query))
+    status_map = _approval_status_map(db, rows)
+    return {"items": [tool_decision_public(row, approval_status=status_map.get(row.approval_id)) for row in rows]}
+
+
+@router.get("/overview")
+def overview(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_runtime_settings),
+):
+    stats = tool_gate_overview(db, settings)
+    recent = list(db.scalars(select(ToolDecision).order_by(ToolDecision.created_at.desc()).limit(10)))
+    status_map = _approval_status_map(db, recent)
+    pending = list(
+        db.scalars(
+            select(ToolApproval)
+            .where(ToolApproval.status == "pending")
+            .order_by(ToolApproval.requested_at.desc())
+            .limit(10)
+        )
+    )
+    return {
+        **stats,
+        "recent_decisions": [
+            tool_decision_public(row, approval_status=status_map.get(row.approval_id)) for row in recent
+        ],
+        "pending_approvals": [tool_approval_public(row) for row in pending],
+    }
+
+
+@approvals_router.get("")
+def list_approvals(
+    status: str | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    db: Session = Depends(get_db),
+):
+    if expire_overdue_approvals(db):
+        db.commit()
+    query = select(ToolApproval).order_by(ToolApproval.requested_at.desc()).limit(limit)
+    if status:
+        query = query.where(ToolApproval.status == status)
+    rows = list(db.scalars(query))
+    return {"items": [tool_approval_public(row) for row in rows]}
+
+
+@approvals_router.get("/{approval_id}")
+def get_approval(approval_id: str, db: Session = Depends(get_db)):
+    if expire_overdue_approvals(db):
+        db.commit()
+    approval = db.get(ToolApproval, approval_id)
+    if not approval:
+        raise HTTPException(status_code=404, detail="Tool approval not found")
+    return tool_approval_public(approval)
+
+
+def _decide(
+    approval_id: str,
+    payload: ToolApprovalActionIn | None,
+    *,
+    approve: bool,
+    db: Session,
+) -> dict[str, Any]:
+    try:
+        approval = decide_tool_approval(
+            db,
+            approval_id,
+            approve=approve,
+            decided_by=payload.decided_by if payload else None,
+            note=payload.note if payload else None,
+        )
+    except ApprovalNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ApprovalConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return tool_approval_public(approval)
+
+
+@approvals_router.post("/{approval_id}/approve")
+def approve_tool_call(
+    approval_id: str,
+    payload: ToolApprovalActionIn | None = None,
+    db: Session = Depends(get_db),
+):
+    return _decide(approval_id, payload, approve=True, db=db)
+
+
+@approvals_router.post("/{approval_id}/deny")
+def deny_tool_call(
+    approval_id: str,
+    payload: ToolApprovalActionIn | None = None,
+    db: Session = Depends(get_db),
+):
+    return _decide(approval_id, payload, approve=False, db=db)

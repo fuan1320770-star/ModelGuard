@@ -14,6 +14,7 @@ from . import (
     probe_runs,
     providers,
     system,
+    tool_gate,
     traces,
 )
 
@@ -27,6 +28,8 @@ api_router.include_router(datasets.router)
 api_router.include_router(eval_runs.router)
 api_router.include_router(probe_runs.router)
 api_router.include_router(audit.router)
+api_router.include_router(tool_gate.router)
+api_router.include_router(tool_gate.approvals_router)
 api_router.include_router(notifications.router)
 api_router.include_router(integrations.router)
 api_router.include_router(demo.router)

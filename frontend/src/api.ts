@@ -23,6 +23,12 @@ import type {
   Provider,
   SessionDetail,
   SystemInfo,
+  ToolApproval,
+  ToolCheckResult,
+  ToolDecision,
+  ToolGateOverview,
+  ToolPolicy,
+  ToolPolicyInput,
   TraceBundle,
   TraceSummary,
 } from "./types";
@@ -203,6 +209,40 @@ export const api = {
       body: text,
     });
   },
+
+  toolGateOverview: () => http<ToolGateOverview>("/api/tool-gate/overview"),
+  toolPolicies: () => http<{ items: ToolPolicy[] }>("/api/tool-gate/policies"),
+  createToolPolicy: (payload: ToolPolicyInput) =>
+    http<ToolPolicy>("/api/tool-gate/policies", { method: "POST", body: JSON.stringify(payload) }),
+  updateToolPolicy: (id: string, payload: Partial<ToolPolicyInput>) =>
+    http<ToolPolicy>(`/api/tool-gate/policies/${id}`, { method: "PUT", body: JSON.stringify(payload) }),
+  deleteToolPolicy: (id: string) =>
+    http<{ deleted: string }>(`/api/tool-gate/policies/${id}`, { method: "DELETE" }),
+  checkToolCall: (payload: {
+    tool: string;
+    arguments?: unknown;
+    session_id?: string;
+    agent?: string;
+    trace_id?: string;
+  }) => http<ToolCheckResult>("/api/tool-gate/check", { method: "POST", body: JSON.stringify(payload) }),
+  toolDecisions: (params: Record<string, string | number | undefined> = {}) => {
+    const search = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== "") search.set(key, String(value));
+    });
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    return http<{ items: ToolDecision[] }>(`/api/tool-gate/decisions${suffix}`);
+  },
+  toolApprovals: (status?: string, limit = 100) => {
+    const search = new URLSearchParams({ limit: String(limit) });
+    if (status) search.set("status", status);
+    return http<{ items: ToolApproval[] }>(`/api/tool-approvals?${search.toString()}`);
+  },
+  decideToolApproval: (id: string, approve: boolean, payload: { decided_by?: string; note?: string } = {}) =>
+    http<ToolApproval>(`/api/tool-approvals/${id}/${approve ? "approve" : "deny"}`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 
   seedDemo: (force = false) =>
     http<DemoSeedResult>("/api/demo/seed", { method: "POST", body: JSON.stringify({ force }) }),

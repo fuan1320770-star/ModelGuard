@@ -13,6 +13,9 @@ from .models import (
     ProbeResult,
     ProbeRun,
     Provider,
+    ToolApproval,
+    ToolDecision,
+    ToolPolicy,
     Trace,
     iso,
 )
@@ -215,4 +218,64 @@ def api_key_public(key: ApiKey) -> dict[str, Any]:
         "created_at": iso(key.created_at),
         "last_used_at": iso(key.last_used_at),
         "revoked": key.revoked,
+    }
+
+
+def tool_policy_public(policy: ToolPolicy) -> dict[str, Any]:
+    return {
+        "id": policy.id,
+        "name": policy.name,
+        "description": policy.description,
+        "enabled": policy.enabled,
+        "priority": policy.priority,
+        "action": policy.action,
+        "tool_pattern": policy.tool_pattern,
+        "conditions": policy.conditions or [],
+        "severity": policy.severity,
+        "reason": policy.reason,
+        "created_at": iso(policy.created_at),
+        "updated_at": iso(policy.updated_at),
+    }
+
+
+def tool_approval_public(approval: ToolApproval) -> dict[str, Any]:
+    return {
+        "id": approval.id,
+        "session_id": approval.session_id,
+        "agent": approval.agent,
+        "tool_name": approval.tool_name,
+        "arguments": approval.arguments or {},
+        "policy_id": approval.policy_id,
+        "policy_name": approval.policy_name,
+        "severity": approval.severity,
+        "reason": approval.reason,
+        "status": approval.status,
+        "trace_id": approval.trace_id,
+        "decision_id": approval.decision_id,
+        "requested_at": iso(approval.requested_at),
+        "expires_at": iso(approval.expires_at),
+        "decided_at": iso(approval.decided_at),
+        "decided_by": approval.decided_by,
+        "decision_note": approval.decision_note,
+    }
+
+
+def tool_decision_public(decision: ToolDecision, *, approval_status: str | None = None) -> dict[str, Any]:
+    return {
+        "id": decision.id,
+        "session_id": decision.session_id,
+        "agent": decision.agent,
+        "tool_name": decision.tool_name,
+        "arguments": decision.arguments or {},
+        "decision": decision.decision,
+        "reason": decision.reason,
+        "severity": decision.severity,
+        "policy_id": decision.policy_id,
+        "policy_name": decision.policy_name,
+        "approval_id": decision.approval_id,
+        "approval_status": approval_status,
+        "trace_id": decision.trace_id,
+        "source": decision.source,
+        "call_id": decision.call_id,
+        "created_at": iso(decision.created_at),
     }

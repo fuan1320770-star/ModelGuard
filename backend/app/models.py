@@ -239,6 +239,75 @@ class AuditFinding(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
+class ToolPolicy(Base):
+    """Tool permission policy evaluated by the tool gate before execution."""
+
+    __tablename__ = "tool_policies"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    name: Mapped[str] = mapped_column(String(160))
+    description: Mapped[str] = mapped_column(Text, default="")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    priority: Mapped[int] = mapped_column(Integer, default=0)
+    action: Mapped[str] = mapped_column(String(20), default="deny")  # allow | deny | require_approval
+    tool_pattern: Mapped[str] = mapped_column(String(200), default="*")
+    conditions: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    severity: Mapped[str] = mapped_column(String(20), default="medium")
+    reason: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class ToolApproval(Base):
+    """Human-in-the-loop approval request for a tool call held by policy."""
+
+    __tablename__ = "tool_approvals"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    session_id: Mapped[str | None] = mapped_column(String(120), index=True)
+    agent: Mapped[str | None] = mapped_column(String(120))
+    tool_name: Mapped[str] = mapped_column(String(160), index=True)
+    arguments: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    fingerprint: Mapped[str] = mapped_column(String(64), index=True)
+    policy_id: Mapped[str | None] = mapped_column(String(32))
+    policy_name: Mapped[str | None] = mapped_column(String(160))
+    severity: Mapped[str] = mapped_column(String(20), default="high")
+    reason: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
+    trace_id: Mapped[str | None] = mapped_column(String(32))
+    decision_id: Mapped[str | None] = mapped_column(String(32))
+    requested_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime)
+    decided_by: Mapped[str | None] = mapped_column(String(120))
+    decision_note: Mapped[str | None] = mapped_column(Text)
+
+
+class ToolDecision(Base):
+    """Audit record of every tool-gate decision (check API and gateway tool calls)."""
+
+    __tablename__ = "tool_decisions"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    session_id: Mapped[str | None] = mapped_column(String(120), index=True)
+    agent: Mapped[str | None] = mapped_column(String(120))
+    tool_name: Mapped[str] = mapped_column(String(160), index=True)
+    arguments: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    decision: Mapped[str] = mapped_column(String(20), index=True)  # allow | deny | require_approval
+    reason: Mapped[str] = mapped_column(Text, default="")
+    severity: Mapped[str] = mapped_column(String(20), default="info")
+    policy_id: Mapped[str | None] = mapped_column(String(32))
+    policy_name: Mapped[str | None] = mapped_column(String(160))
+    approval_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    trace_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    source: Mapped[str] = mapped_column(String(30), default="check", index=True)
+    call_id: Mapped[str | None] = mapped_column(String(120))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
 class NotificationSubscription(Base):
     """An event subscription: which events to push and where to push them."""
 

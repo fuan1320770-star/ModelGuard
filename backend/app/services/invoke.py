@@ -15,8 +15,9 @@ from ..ids import new_id
 from ..models import Provider, Trace, utcnow
 from ..security import decrypt_secret
 from . import mock_model
-from .notifications import emit_trace_error
+from .notifications import emit_trace_error, kick_dispatchers
 from .telemetry_export import enqueue_trace_export, kick_exporters
+from .tool_policy import evaluate_gateway_tool_calls
 
 
 class ProviderNotFound(LookupError):
@@ -187,12 +188,14 @@ def finalize_trace(
     error: str | None = None,
     response_message: dict[str, Any] | None = None,
     settings: Settings | None = None,
+    notify_events: bool = True,
 ) -> None:
     prompt_tokens = int(usage.get("prompt_tokens") or 0)
     completion_tokens = int(usage.get("completion_tokens") or 0)
     total_tokens = int(usage.get("total_tokens") or (prompt_tokens + completion_tokens))
     error_event: dict[str, Any] | None = None
     export_enqueued = False
+    tool_gate_events = False
     with session_factory() as db:
         trace = db.get(Trace, trace_id)
         if not trace:
@@ -214,6 +217,22 @@ def finalize_trace(
             "tool_calls": tool_calls or None,
         }
         trace.error = error
+        if settings is not None and tool_calls and settings.tool_gate_enabled and trace.source == "gateway":
+            gate_summary = evaluate_gateway_tool_calls(
+                session_factory,
+                db,
+                settings,
+                trace=trace,
+                tool_calls=tool_calls,
+                notify=notify_events,
+            )
+            if gate_summary:
+                metadata = dict(trace.metadata_json or {})
+                metadata["tool_gate"] = gate_summary
+                trace.metadata_json = metadata
+                tool_gate_events = notify_events and (
+                    gate_summary["blocked"] > 0 or gate_summary["pending_approvals"] > 0
+                )
         if settings is not None:
             export_enqueued = enqueue_trace_export(db, settings, trace) is not None
         db.commit()
@@ -230,6 +249,8 @@ def finalize_trace(
 
     if export_enqueued:
         kick_exporters()
+    if tool_gate_events:
+        kick_dispatchers()
 
     if settings is not None and error_event is not None:
         emit_trace_error(
@@ -259,6 +280,7 @@ async def invoke_chat(
     source_meta: dict[str, Any] | None = None,
     client: str | None = None,
     created_at=None,
+    notify: bool = True,
 ) -> Invocation:
     """Non-streaming invocation. Always records a trace, including failures."""
     requested_model = requested_model or payload.get("model") or upstream_model
@@ -337,6 +359,7 @@ async def invoke_chat(
         error=error,
         response_message=(body.get("choices") or [{}])[0].get("message") if body.get("choices") else None,
         settings=settings,
+        notify_events=notify,
     )
     return Invocation(
         status_code=status_code,

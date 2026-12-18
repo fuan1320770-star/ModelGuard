@@ -9,6 +9,7 @@ from .config import Settings
 from .ids import new_api_key, new_id
 from .models import ApiKey, EvalDataset, EvalRun, ProbeRun, Provider, Trace, Workspace, utcnow
 from .security import api_key_prefix, hash_api_key
+from .services.tool_policy import seed_default_tool_policies
 
 DEFAULT_DATASETS = [
     {
@@ -163,11 +164,13 @@ def bootstrap(engine, factory: sessionmaker[Session], settings: Settings) -> dic
         ensure_workspace(db)
         providers = ensure_providers(db)
         datasets = ensure_datasets(db)
+        policies = seed_default_tool_policies(db)
         key = ensure_bootstrap_key(db, settings)
         mark_stale(db, minutes=settings.stale_run_minutes)
         db.commit()
     return {
         "providers": len(providers),
         "datasets": len(datasets),
+        "tool_policies": len(policies),
         "bootstrap_key_created": bool(key),
     }

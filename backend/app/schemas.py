@@ -110,3 +110,49 @@ class SubscriptionUpdate(BaseModel):
     event_types: list[str] | None = None
     min_severity: Literal["critical", "high", "medium", "low", "info"] | None = None
     enabled: bool | None = None
+
+
+class ToolPolicyCondition(BaseModel):
+    field: str = Field(min_length=1, max_length=120)
+    operator: Literal["equals", "not_equals", "contains", "not_contains", "regex", "not_regex", "in", "not_in"] = (
+        "equals"
+    )
+    value: Any = ""
+
+
+class ToolPolicyIn(BaseModel):
+    name: str = Field(min_length=2, max_length=160)
+    description: str = Field(default="", max_length=2000)
+    enabled: bool = True
+    priority: int = Field(default=0, ge=-1000, le=1000)
+    action: Literal["allow", "deny", "require_approval"] = "deny"
+    tool_pattern: str = Field(default="*", min_length=1, max_length=200)
+    conditions: list[ToolPolicyCondition] = Field(default_factory=list, max_length=20)
+    severity: Literal["info", "low", "medium", "high", "critical"] = "medium"
+    reason: str = Field(default="", max_length=1000)
+
+
+class ToolPolicyUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=160)
+    description: str | None = Field(default=None, max_length=2000)
+    enabled: bool | None = None
+    priority: int | None = Field(default=None, ge=-1000, le=1000)
+    action: Literal["allow", "deny", "require_approval"] | None = None
+    tool_pattern: str | None = Field(default=None, min_length=1, max_length=200)
+    conditions: list[ToolPolicyCondition] | None = Field(default=None, max_length=20)
+    severity: Literal["info", "low", "medium", "high", "critical"] | None = None
+    reason: str | None = Field(default=None, max_length=1000)
+
+
+class ToolCheckIn(BaseModel):
+    tool: str = Field(min_length=1, max_length=160)
+    arguments: Any = None
+    session_id: str | None = Field(default=None, max_length=120)
+    agent: str | None = Field(default=None, max_length=120)
+    trace_id: str | None = Field(default=None, max_length=32)
+    call_id: str | None = Field(default=None, max_length=120)
+
+
+class ToolApprovalActionIn(BaseModel):
+    decided_by: str | None = Field(default=None, max_length=120)
+    note: str | None = Field(default=None, max_length=2000)

@@ -11,6 +11,7 @@ import {
   Moon,
   Plug,
   ShieldAlert,
+  ShieldCheck,
   Sun,
   TerminalSquare,
 } from "lucide-react";
@@ -54,6 +55,7 @@ const NAV = [
   { to: "/evaluations", label: "Evaluations", icon: FlaskConical },
   { to: "/security", label: "Security probes", icon: ShieldAlert },
   { to: "/audit", label: "Runtime audit", icon: TerminalSquare },
+  { to: "/tool-governance", label: "Tool governance", icon: ShieldCheck },
   { to: "/notifications", label: "Feishu alerts", icon: Bell },
   { to: "/integrations", label: "Integrations", icon: Plug },
   { to: "/keys", label: "API keys", icon: KeyRound },

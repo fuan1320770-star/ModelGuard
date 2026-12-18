@@ -93,6 +93,12 @@ class Settings(BaseSettings):
     deepeval_import_enabled: bool = True
     deepeval_import_max_cases: int = 5000
 
+    # Tool permission gate: policy engine, approvals and gateway tool-call checks.
+    tool_gate_enabled: bool = True
+    tool_gate_default_action: str = "allow"  # action when no policy matches: allow | deny
+    tool_gate_approval_ttl_minutes: int = 60
+    tool_gate_gateway_notify: bool = True
+
     @property
     def resolved_database_url(self) -> str:
         if self.database_url:

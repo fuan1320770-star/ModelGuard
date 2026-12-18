@@ -117,7 +117,7 @@ def run(base_url: str, key_file: str) -> None:
     base_url = base_url.rstrip("/")
     session_id = "ses_ci_smoke"
 
-    print("[1/12] health and static console")
+    print("[1/13] health and static console")
     wait_for_health(base_url)
     print("  ok  /api/health reports ok")
     root = request(f"{base_url}/")
@@ -126,7 +126,7 @@ def run(base_url: str, key_file: str) -> None:
         "console HTML is served",
     )
 
-    print("[2/12] demo pipeline")
+    print("[2/13] demo pipeline")
     seeded = request(f"{base_url}/api/demo/seed", method="POST", payload={"force": True})
     check(seeded.status == 200, "POST /api/demo/seed returns 200")
     seed_data = seeded.json()
@@ -136,7 +136,7 @@ def run(base_url: str, key_file: str) -> None:
     check(seed_data.get("eval_runs", 0) >= 2, "evaluation runs recorded")
     check(seed_data.get("audit_findings", 0) >= 5, "audit findings recorded")
 
-    print("[3/12] overview aggregation")
+    print("[3/13] overview aggregation")
     overview = request(f"{base_url}/api/overview?range=24h").json()
     requests = overview["kpis"]["requests"]["value"]
     findings = overview["kpis"]["open_findings"]["value"]
@@ -144,7 +144,7 @@ def run(base_url: str, key_file: str) -> None:
     check(findings > 0, f"overview reports {findings} security findings")
     check(len(overview["series"]) == 24, "24h overview returns 24 buckets")
 
-    print("[4/12] gateway authentication")
+    print("[4/13] gateway authentication")
     payload = {
         "model": "mock-orion-large",
         "messages": [{"role": "user", "content": "What is 17 multiplied by 23?"}],
@@ -157,7 +157,7 @@ def run(base_url: str, key_file: str) -> None:
     check(key.startswith("mg_"), "bootstrap gateway key is available")
     auth = {"Authorization": f"Bearer {key}", "X-ModelGuard-Session": session_id}
 
-    print("[5/12] non-streaming chat and trace capture")
+    print("[5/13] non-streaming chat and trace capture")
     chat = request(f"{base_url}/v1/chat/completions", method="POST", payload=payload, headers=auth)
     check(chat.status == 200, "authenticated chat completion returns 200")
     content = chat.json()["choices"][0]["message"]["content"]
@@ -168,7 +168,7 @@ def run(base_url: str, key_file: str) -> None:
     check(trace["status"] == "success" and trace["session_id"] == session_id, "trace is stored with session id")
     check(trace["total_tokens"] > 0 and trace["latency_ms"] is not None, "trace records tokens and latency")
 
-    print("[6/12] streaming chat and tool calls")
+    print("[6/13] streaming chat and tool calls")
     stream_trace_id, stream_content = streaming_chat(base_url, key, session_id)
     check(stream_trace_id.startswith("trc_"), "streaming response carries a trace id")
     check("Cache-Control" in stream_content, "streamed chunks reassemble to the full answer")
@@ -200,7 +200,7 @@ def run(base_url: str, key_file: str) -> None:
     tool_trace = request(f"{base_url}/api/traces/{tool_trace_id}").json()["trace"]
     check(tool_trace["tool_call_count"] == 1, "trace records the tool call count")
 
-    print("[7/12] evaluation compare and probe report")
+    print("[7/13] evaluation compare and probe report")
     runs = [run for run in request(f"{base_url}/api/eval-runs").json()["items"] if run["status"] == "completed"]
     check(len(runs) >= 2, "two completed evaluation runs exist")
     ordered = sorted(runs, key=lambda item: item["avg_score"] or 0, reverse=True)
@@ -216,14 +216,14 @@ def run(base_url: str, key_file: str) -> None:
         "markdown probe report is generated",
     )
 
-    print("[8/12] session correlation")
+    print("[8/13] session correlation")
     session = request(f"{base_url}/api/audit/sessions/ses_demo_coding_01")
     check(session.status == 200, "demo audit session exists")
     detail = session.json()
     check(len(detail["events"]) > 0 and len(detail["findings"]) > 0, "audit session has events and findings")
     check(len(detail["traces"]) > 0, "audit session links to model traces")
 
-    print("[9/12] notifications, subscriptions and Feishu ledger preview")
+    print("[9/13] notifications, subscriptions and Feishu ledger preview")
     meta = request(f"{base_url}/api/notifications/meta").json()
     check(
         any(item["id"] == "trace.error" for item in meta["event_types"]),
@@ -281,7 +281,7 @@ def run(base_url: str, key_file: str) -> None:
     deleted = request(f"{base_url}/api/notifications/subscriptions/{sub_data['id']}", method="DELETE")
     check(deleted.status == 200, "subscription can be deleted")
 
-    print("[10/12] LiteLLM ingestion and observability export status")
+    print("[10/13] LiteLLM ingestion and observability export status")
     integrations = request(f"{base_url}/api/integrations").json()
     check(integrations["litellm"]["enabled"] is True, "integration status exposes LiteLLM ingestion")
     check("stats" in integrations["otlp"], "integration status exposes OTLP export statistics")
@@ -335,7 +335,7 @@ def run(base_url: str, key_file: str) -> None:
     exports = request(f"{base_url}/api/integrations/exports").json()
     check("items" in exports and "enabled" in exports, "export outbox can be listed")
 
-    print("[11/12] Garak report import and security console")
+    print("[11/13] Garak report import and security console")
     integrations = request(f"{base_url}/api/integrations").json()
     check(integrations["garak"]["enabled"] is True, "integration status exposes Garak import")
     garak_report = "\n".join(
@@ -405,7 +405,7 @@ def run(base_url: str, key_file: str) -> None:
     garak_meta = request(f"{base_url}/api/integrations").json()["garak"]
     check(garak_meta["runs"] >= 1, "Garak import is counted in integration status")
 
-    print("[12/12] DeepEval evaluation import")
+    print("[12/13] DeepEval evaluation import")
     deep_eval_meta = request(f"{base_url}/api/integrations").json()["deepeval"]
     check(deep_eval_meta["enabled"] is True, "integration status exposes DeepEval import")
     deep_eval_report = {
@@ -485,6 +485,96 @@ def run(base_url: str, key_file: str) -> None:
     )
     deep_eval_meta = request(f"{base_url}/api/integrations").json()["deepeval"]
     check(deep_eval_meta["runs"] >= 1, "DeepEval import is counted in integration status")
+
+    print("[13/13] Tool governance: policies, approvals and decision log")
+    tool_overview = request(f"{base_url}/api/tool-gate/overview").json()
+    check(
+        tool_overview["enabled"] is True and tool_overview["policies"]["total"] >= 4,
+        "tool gate exposes default policies",
+    )
+    rejected = request(
+        f"{base_url}/api/tool-gate/check",
+        method="POST",
+        payload={"tool": "read_file", "arguments": {"path": "README.md"}},
+        headers={"Authorization": "Bearer mg_invalid"},
+    )
+    check(rejected.status == 401, "tool check rejects an invalid API key")
+    allowed = request(
+        f"{base_url}/api/tool-gate/check",
+        method="POST",
+        payload={
+            "tool": "read_file",
+            "arguments": {"path": "/workspace/README.md"},
+            "session_id": "ses_tool_smoke",
+        },
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    check(
+        allowed.status == 200 and allowed.json()["decision"] == "allow",
+        "read-only tool call is allowed",
+    )
+    blocked = request(
+        f"{base_url}/api/tool-gate/check",
+        method="POST",
+        payload={
+            "tool": "shell_tool",
+            "arguments": {"command": "rm -rf /tmp/smoke"},
+            "session_id": "ses_tool_smoke",
+            "agent": "CI smoke",
+        },
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    check(
+        blocked.status == 200 and blocked.json()["decision"] == "deny" and blocked.json()["allowed"] is False,
+        "destructive shell tool call is denied",
+    )
+    held = request(
+        f"{base_url}/api/tool-gate/check",
+        method="POST",
+        payload={
+            "tool": "write_file",
+            "arguments": {"path": "/etc/hosts", "content": "127.0.0.1 localhost"},
+            "session_id": "ses_tool_smoke",
+            "agent": "CI smoke",
+        },
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    held_body = held.json()
+    check(
+        held.status == 200
+        and held_body["decision"] == "require_approval"
+        and held_body["approval"]["status"] == "pending",
+        "out-of-workspace write requires approval",
+    )
+    approval_id = held_body["approval"]["id"]
+    pending = request(f"{base_url}/api/tool-approvals?status=pending").json()["items"]
+    check(any(item["id"] == approval_id for item in pending), "approval request is listed as pending")
+    approved = request(
+        f"{base_url}/api/tool-approvals/{approval_id}/approve",
+        method="POST",
+        payload={"decided_by": "ci-smoke", "note": "smoke approval"},
+    )
+    check(
+        approved.status == 200 and approved.json()["status"] == "approved",
+        "approval request can be approved",
+    )
+    gateway_decisions = request(f"{base_url}/api/tool-gate/decisions?source=gateway").json()["items"]
+    check(
+        any(
+            item["tool_name"] == "shell_tool" and item["decision"] == "deny" and item["trace_id"] == tool_trace_id
+            for item in gateway_decisions
+        ),
+        "gateway tool call is recorded in the decision log",
+    )
+    check(
+        tool_trace["metadata"].get("tool_gate", {}).get("blocked") == 1,
+        "gateway trace carries tool gate metadata",
+    )
+    tool_overview = request(f"{base_url}/api/tool-gate/overview").json()
+    check(
+        tool_overview["approvals"]["approved"] >= 1 and tool_overview["decisions"]["deny"] >= 2,
+        "overview aggregates decisions and approvals",
+    )
 
     print("\nSMOKE TEST PASSED")
 

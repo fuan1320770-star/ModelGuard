@@ -62,6 +62,18 @@ EVENT_TYPES: dict[str, dict[str, str]] = {
         "description": "Synthetic event used to verify a subscription channel.",
         "default_severity": "info",
     },
+    "tool.approval.requested": {
+        "label": "Tool approval requested",
+        "label_zh": "工具调用待审批",
+        "description": "An agent requested a tool call that must be approved by a human before execution.",
+        "default_severity": "high",
+    },
+    "tool.call.blocked": {
+        "label": "Tool call blocked",
+        "label_zh": "工具调用被拦截",
+        "description": "A tool call matched a deny policy and must not be executed.",
+        "default_severity": "high",
+    },
 }
 
 EVENT_TYPE_ZH = {key: value["label_zh"] for key, value in EVENT_TYPES.items()}
