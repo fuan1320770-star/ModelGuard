@@ -3,6 +3,7 @@ import type {
   AuditEvent,
   AuditSession,
   CompareResponse,
+  DeepEvalImportResult,
   DemoSeedResult,
   EvalDataset,
   EvalRun,
@@ -189,6 +190,14 @@ export const api = {
   importGarakReport: (text: string, target?: string) => {
     const query = target && target.trim() ? `?target=${encodeURIComponent(target.trim())}` : "";
     return http<GarakImportResult>(`/api/integrations/garak/import${query}`, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: text,
+    });
+  },
+  importDeepEvalReport: (text: string, target?: string) => {
+    const query = target && target.trim() ? `?target=${encodeURIComponent(target.trim())}` : "";
+    return http<DeepEvalImportResult>(`/api/integrations/deepeval/import${query}`, {
       method: "POST",
       headers: { "Content-Type": "text/plain" },
       body: text,

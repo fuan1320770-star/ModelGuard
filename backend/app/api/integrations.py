@@ -9,8 +9,9 @@ from sqlalchemy.orm import Session
 
 from ..config import Settings
 from ..gateway import authorize_request
-from ..models import ProbeRun, TraceExport
-from ..serializers import probe_run_public
+from ..models import EvalDataset, EvalRun, ProbeRun, TraceExport
+from ..serializers import dataset_public, eval_run_public, probe_run_public
+from ..services.deepeval_import import deepeval_status, import_deepeval_report
 from ..services.garak_import import garak_status, import_garak_report
 from ..services.litellm_ingest import ingest_litellm_batch
 from ..services.telemetry_export import (
@@ -54,6 +55,7 @@ def integrations_overview(
 ):
     status = integration_status(db, settings)
     status["garak"] = garak_status(db, settings)
+    status["deepeval"] = deepeval_status(db, settings)
     return status
 
 
@@ -155,3 +157,45 @@ async def import_garak(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     run = db.get(ProbeRun, result["run_id"])
     return {**result, "run": probe_run_public(run) if run else None}
+
+
+@router.post("/deepeval/import")
+async def import_deepeval(
+    request: Request,
+    target: str | None = None,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_runtime_settings),
+):
+    _authorize_if_present(request, db, settings)
+    if not settings.deepeval_import_enabled:
+        raise HTTPException(
+            status_code=503,
+            detail="DeepEval import is disabled (MODELGUARD_DEEPEVAL_IMPORT_ENABLED=false)",
+        )
+    raw_bytes = await request.body()
+    text = raw_bytes.decode("utf-8", "replace").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="DeepEval report body is empty")
+    try:
+        parsed: Any = json.loads(text)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="DeepEval report must be JSON") from exc
+    if isinstance(parsed, dict):
+        target = str(parsed.get("target") or parsed.get("model") or target or "") or None
+
+    try:
+        result = import_deepeval_report(
+            request.app.state.session_factory,
+            settings,
+            parsed,
+            target=target,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    run = db.get(EvalRun, result["run_id"])
+    dataset = db.get(EvalDataset, result["dataset_id"])
+    return {
+        **result,
+        "run": eval_run_public(run, dataset_name=dataset.name if dataset else None) if run else None,
+        "dataset": dataset_public(dataset, with_cases=False) if dataset else None,
+    }

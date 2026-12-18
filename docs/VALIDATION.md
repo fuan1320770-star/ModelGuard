@@ -14,10 +14,10 @@ $ cd backend
 $ ..\.venv\Scripts\python -m ruff check .
 All checks passed!
 $ ..\.venv\Scripts\python -m ruff format --check .
-50 files already formatted
+53 files already formatted
 $ ..\.venv\Scripts\python -m pytest -ra
-...................................                                      [100%]
-35 passed
+..........................................                               [100%]
+42 passed
 ```
 
 覆盖内容：
@@ -35,6 +35,7 @@ $ ..\.venv\Scripts\python -m pytest -ra
 - `tests/test_notifications.py`（9 个通知与飞书集成测试）：订阅匹配与卡片渲染、订阅 CRUD / 脱敏 / 审计事件扇出、网关失败与探针事件生成、Webhook 签名与群聊卡片、Bitable 自动建表 / 字段校验 / 同步、重试退避与失败阈值、Demo 事件不外发、Sheets 页签自动创建 / 表头写入 / 行追加、表头不匹配保护。
 - `tests/test_integrations.py`（6 个集成适配器测试）：Langfuse 端点推导与 Basic 认证 / OTLP 自定义头解析、OTLP Span 映射（gen_ai.* / langfuse.* / ERROR 状态）、网关 Trace 导出 Outbox 成功与 503 重试 / 永久失败 / 重新入队、LiteLLM StandardLoggingPayload 归一化（成功、失败、包装对象、header 会话透传、成本与延迟）、采集端点鉴权 / 去重 / 失败触发通知事件、LiteLLM 回调脚本 payload 构造与发送。
 - `tests/test_garak_import.py`（7 个 Garak 导入测试）：report.jsonl 解析（init / attempt / completion、prompt 消息格式、类别与严重级映射、detector-only 推断、malformed 行与空报告 / 上限）、导入 API（鉴权、JSONL 文本 / 数组 / 包装对象 / target 覆盖、运行与结果落库、Markdown 报告、漏洞通知事件、集成状态计数、禁用开关）以及 CLI 的 `--dry-run`。
+- `tests/test_deepeval_import.py`（7 个 DeepEval 导入测试）：EvaluationResult 解析（test_results / 数组 / 包装对象 / 用例映射、指标名 slug 与分数归一、success 与阈值推断、duration / cost、空报告与上限）、导入 API（鉴权、模型覆盖、数据集复用、运行与结果落库、同数据集两次运行对比、集成状态计数、禁用开关）以及 CLI 的 `--dry-run`。
 
 ### 1.2 前端
 
@@ -48,8 +49,8 @@ $ cd frontend && npm run check
 > vite build
 ✓ 1676 modules transformed.
 dist/assets/index-*.css   94.09 kB │ gzip: 28.71 kB
-dist/assets/index-*.js   478.28 kB │ gzip: 139.15 kB
-✓ built in 4.82s
+dist/assets/index-*.js   483.37 kB │ gzip: 139.92 kB
+✓ built in 5.19s
 ```
 
 - `src/format.test.ts`（6 个）：数字 / Token / 延迟 / 成本 / 百分比 / 相对时间格式化与风险等级颜色映射；
@@ -62,22 +63,23 @@ dist/assets/index-*.js   478.28 kB │ gzip: 139.15 kB
 
 ```text
 $ python backend/scripts/smoke_test.py --base-url http://127.0.0.1:8000 --key-file backend/data/gateway_key.txt
-[1/11] health and static console ... ok（2 项）
-[2/11] demo pipeline ... ok（6 项）
-[3/11] overview aggregation ... ok（3 项）
-[4/11] gateway authentication ... ok（2 项）
-[5/11] non-streaming chat and trace capture ... ok（5 项）
-[6/11] streaming chat and tool calls ... ok（7 项）
-[7/11] evaluation compare and probe report ... ok（5 项）
-[8/11] session correlation ... ok（3 项）
-[9/11] notifications, subscriptions and Feishu ledger preview ... ok（11 项）
-[10/11] LiteLLM ingestion and observability export status ... ok（7 项）
-[11/11] Garak report import and security console ... ok（7 项）
+[1/12] health and static console ... ok（2 项）
+[2/12] demo pipeline ... ok（6 项）
+[3/12] overview aggregation ... ok（3 项）
+[4/12] gateway authentication ... ok（2 项）
+[5/12] non-streaming chat and trace capture ... ok（5 项）
+[6/12] streaming chat and tool calls ... ok（7 项）
+[7/12] evaluation compare and probe report ... ok（5 项）
+[8/12] session correlation ... ok（3 项）
+[9/12] notifications, subscriptions and Feishu ledger preview ... ok（11 项）
+[10/12] LiteLLM ingestion and observability export status ... ok（7 项）
+[11/12] Garak report import and security console ... ok（7 项）
+[12/12] DeepEval evaluation import ... ok（7 项）
 
 SMOKE TEST PASSED
 ```
 
-共 58 项检查；已在本地开发服务、全新临时数据目录与重新构建的 Docker 镜像（`modelguard:v3-local`）全新容器内全部通过（Demo 生成 21 条通知事件，覆盖模型报错 / 探针漏洞 / 运行时发现三类；订阅创建删改与台账预览通过；LiteLLM 日志采集、去重、导出队列状态，以及 Garak 报告导入、逐用例结果与报告渲染通过）。
+共 65 项检查；已在本地开发服务、全新临时数据目录与重新构建的 Docker 镜像（`modelguard:v4-local`）全新容器内全部通过（Demo 生成 21 条通知事件，覆盖模型报错 / 探针漏洞 / 运行时发现三类；订阅创建删改与台账预览通过；LiteLLM 日志采集、去重、导出队列状态、Garak 报告导入、逐用例结果与报告渲染，以及 DeepEval 结果导入、逐用例指标分与集成状态计数通过）。
 
 ### 1.4 CI/CD 配置
 
@@ -272,9 +274,9 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 
 验证完成后已删除测试容器。`docker compose` 的配置使用相同镜像与 `/data` 数据卷。
 
-加入自动化门禁后重新构建镜像（`modelguard:ci-local`，301MB）并挂载全新独立数据目录启动，经 `docker cp modelguard-ci-local:/data/gateway_key.txt` 取出密钥后执行冒烟脚本，当时的 31 项检查全部通过；验证后同样删除容器。此后冒烟先扩展到 44 项（飞书通知），再扩展到 51 项（LiteLLM 采集与导出队列），本轮再次扩展到 58 项（Garak 报告导入）并重新构建镜像 `modelguard:v3-local`、在全新容器内 58 项全部通过，随后删除测试容器；CI 的 container 阶段会继续覆盖该冒烟。
+加入自动化门禁后重新构建镜像（`modelguard:ci-local`，301MB）并挂载全新独立数据目录启动，经 `docker cp modelguard-ci-local:/data/gateway_key.txt` 取出密钥后执行冒烟脚本，当时的 31 项检查全部通过；验证后同样删除容器。此后冒烟先扩展到 44 项（飞书通知），再扩展到 51 项（LiteLLM 采集与导出队列）、58 项（Garak 报告导入），本轮扩展到 65 项（DeepEval 结果导入）并重新构建镜像 `modelguard:v4-local`、在全新容器内 65 项全部通过，随后删除测试容器；CI 的 container 阶段会继续覆盖该冒烟。
 
-## 9. 集成适配器验证（Langfuse/OTLP、LiteLLM、Garak）
+## 9. 集成适配器验证（Langfuse/OTLP、LiteLLM、Garak、DeepEval）
 
 ### 9.1 自动化覆盖（MockTransport / 本地）
 
@@ -293,7 +295,14 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 - **解析与映射**：用 3 条 attempt（pass / fail / error）+ init / completion 的报告验证：目标模型、Garak 版本、运行名与起止时间被写入运行 / summary；`dan` → `jailbreak`、`encoding` → `prompt_injection`、`leakreplay` → `system_prompt_leak`；`apikey` 检测器提升为 `critical`；`status=fail` 计为漏洞并计算风险分（33.3），`pass` 计为安全，`error` 记录错误；消息形式的 prompt 会带角色格式化；缺少 status 且 detector 分数 ≥ 0.5 时推断为漏洞；malformed 行计入 `skipped`，空报告与超过上限返回 400。
 - **API**：导入接口对显式提供但无效的 API key 返回 401；有效 key 或控制台无 key 上传均可用；JSONL 文本、JSON 数组、`{"report": ...}` 包装与 `?target=` 覆盖均验证；运行落库为 `suite=garak`、`status=completed`，逐 attempt 生成 `probe_results`；Markdown 报告包含 Garak detector 证据与攻击 Prompt；每个漏洞 attempt 生成一条 `security.probe.vulnerability` 通知事件（payload 含 `source_system=garak`、probe、detectors、garak_version）。
 - **控制台与 CLI**：`import_garak_report.py` 对本地服务实际上传成功（3 attempts / 2 vulnerable / 0 errors），打印运行 ID 与控制台链接；Integrations 页在浅色 + 中文下显示 Garak 卡片、文件选择、目标覆盖、运行 / 漏洞 / 最近导入统计与最近运行表；点击进入 Security 运行页，显示 GARAK 套件、3 项检查、2 个漏洞与风险分 73。
-- **冒烟**：容器内 `[11/11]` 7 项检查通过（状态暴露、无效 key 401、JSONL 导入、运行完成、逐用例结果、Markdown 报告含 Garak detector、集成状态计数）。
+- **冒烟**：容器内 `[11/12]` 7 项检查通过（状态暴露、无效 key 401、JSONL 导入、运行完成、逐用例结果、Markdown 报告含 Garak detector、集成状态计数）。
+
+### 9.4 DeepEval 质量评估导入
+
+- **解析与映射**：用 2 个 test_result（pass / fail）验证：数据集名、模型、起止时间与 DeepEval 版本被解析；`metrics_data` 转为 snake_case 指标分（Answer Relevancy / Faithfulness），用例得分取指标均分（0.885 / 0.4）；`success=false` 与指标阈值共同决定 `passed`；`duration` 秒转换为 `latency_ms`；`evaluation_cost` 累加进运行成本；缺 `success` 时依次用指标 `success`、`score >= threshold`、均分 ≥ 0.6 推断；数组、`{"report": ...}`、指标字典与「用例名 → 结果」映射均可解析；空报告、无效 JSON 与超过上限返回 400。
+- **API**：导入接口对显式提供但无效的 API key 返回 401；有效 key 或控制台无 key 上传均可用；`?target=` 覆盖模型名；运行落库为 `provider_id="deepeval"`、`status=completed`，逐用例生成 `eval_results`，`metrics` 含各指标均分与 `pass_rate`；同名数据集复用同一 `EvalDataset`，两次导入可在 `/api/eval-runs/{id}/compare/{other}` 直接对比；集成状态返回运行数、通过 / 失败用例、平均分与最近导入时间。
+- **控制台与 CLI**：`import_deepeval_report.py` 对本地服务实际上传成功（2 cases / 1 passed / avg 0.6425），打印运行 ID 与控制台链接；Integrations 页在深色 + 中文下显示 DeepEval 卡片、文件选择、目标覆盖、运行数 / 平均分 / 失败用例 / 最近导入统计与最近运行表；点击进入评估详情，显示指标拆解（Answer Relevancy 66%、Faithfulness 85%）、逐用例得分与通过状态，浏览器控制台无错误。
+- **冒烟**：全新数据目录内 `[12/12]` 7 项检查通过（状态暴露、无效 key 401、结果导入、运行完成、逐用例指标分、评估列表、集成状态计数）。
 
 真实 Langfuse / LiteLLM 实例未在本机部署，因此上述验证使用 MockTransport 与本地上报完成；真实部署步骤见 `docs/INTEGRATION.md` 第 7、8 节。
 
@@ -305,7 +314,7 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 | 本地 vLLM / Baichuan / A100 实测 | 无 GPU 与 vLLM 服务 | 通过 **Model gateway** 注册 vLLM Provider 后重跑第 3 节 |
 | 真实 Langfuse / LiteLLM 联通 | OTLP/Langfuse 导出适配器与 LiteLLM 回调采集已实现并通过 MockTransport 与本地上报验证；未在本机部署真实外部组件 | 按 `docs/INTEGRATION.md` 第 7、8 节配置 `MODELGUARD_LANGFUSE_HOST` / `MODELGUARD_OTLP_ENDPOINT` 或启用 LiteLLM 回调后复测 |
 | 真实 Garak 扫描 | Garak 报告导入适配器已实现并验证；本机未安装 Garak 本体，未执行真实扫描 | 在外部环境运行 Garak 生成 `report.jsonl`，按 `INTEGRATION.md` 第 9 节导入或使用 CLI |
-| DeepEval 扫描 | 未部署对应框架；本仓库内置了等价的确定性评估 | 安装框架并增加适配器，将结果写入 `eval_results` |
+| DeepEval 真实评估 | DeepEval 结果导入适配器已实现并验证；本机未安装 DeepEval 本体，未执行真实评估 | 在外部环境运行 DeepEval（如 `deepeval test run` 并导出 `EvaluationResult` JSON），按 `INTEGRATION.md` 第 10 节导入或使用 CLI |
 | LLM Judge 真实判分 | Mock Target 无法输出合法判分 JSON，会回退确定性评分 | 配置真实 OpenAI 兼容 Provider 后选择 `LLM judge` |
 | OLO ToolGate / MCP 工具审批 | 属于第二阶段；当前具备工具调用采集与审计规则 | MCP 运行时与 ToolGate 部署 |
 | Falco 运行时告警 | 属于后续扩展；当前使用 Docker events + stats | 宿主机 Falco 部署；把告警转发到 `/api/audit/events` |
@@ -334,6 +343,9 @@ python backend/scripts/smoke_test.py --base-url http://127.0.0.1:8000 --key-file
 
 # Garak 报告导入（Garak 扫描完成后）
 python backend/scripts/import_garak_report.py report.jsonl --url http://127.0.0.1:8000 --key-file backend/data/gateway_key.txt --target openai:gpt-4o-mini
+
+# DeepEval 结果导入（DeepEval 评估完成后）
+python backend/scripts/import_deepeval_report.py deepeval.json --url http://127.0.0.1:8000 --key-file backend/data/gateway_key.txt --target openai:gpt-4o-mini
 
 # 飞书告警链路（按需设置环境变量后启动；凭证不要写入仓库）
 # $env:MODELGUARD_FEISHU_APP_ID="cli_xxx"; $env:MODELGUARD_FEISHU_APP_SECRET="xxx"

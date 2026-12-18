@@ -11,6 +11,7 @@
 | LiteLLM | LiteLLM 的 `api_base` 指向 ModelGuard，或把 LiteLLM 配成上游 Provider；或配置回调把 LiteLLM 直连调用上报 ModelGuard（见第 8 节） | 只改配置 / 挂一个回调 |
 | Langfuse / OpenTelemetry | 设置 `MODELGUARD_LANGFUSE_HOST` 或 `MODELGUARD_OTLP_ENDPOINT`，Trace 自动以 OTLP 导出（见第 7 节） | 只改环境变量 |
 | Garak | 扫描完成后导入 `report.jsonl`（API / CLI / 控制台上传，见第 9 节） | 不需要改业务代码 |
+| DeepEval | 评估完成后导入 EvaluationResult JSON（API / CLI / 控制台上传，见第 10 节） | 不需要改业务代码 |
 | OpenHands | 把 LLM `base_url / model / api_key` 指向 ModelGuard | 只改配置；建议附加会话头 |
 | Docker 沙箱 | 容器加标签 `modelguard.session=<id>` + 运行 `docker_collector.py` | 仅启动参数 |
 | 其他沙箱 / 运行时 | `POST /api/audit/events` 上报事件 | 需要少量埋点 |
@@ -393,7 +394,61 @@ python backend/scripts/import_garak_report.py report.jsonl --dry-run
 
 配置项：`MODELGUARD_GARAK_IMPORT_ENABLED`（默认 true）、`MODELGUARD_GARAK_IMPORT_MAX_ENTRIES`（单份报告 attempt 上限，默认 5000，超出返回 400）。
 
-## 10. 验证清单
+## 10. DeepEval 质量评估导入
+
+DeepEval 在外部环境对目标模型跑完质量评估后，会返回 `EvaluationResult`（通常用 `result.model_dump()` 或 `json.dump` 落盘，含 `test_results` 列表）。ModelGuard 把它导入为一次已完成的评估运行（`provider_id="deepeval"`），复用既有的评估列表、分数拆解、逐用例结果与两次运行对比视图。
+
+### 10.1 上传方式
+
+**控制台**：打开 **Integrations → DeepEval quality evaluation import**，选择 JSON 报告（可选填目标模型覆盖名），点击 **Import report**。导入后运行会出现在 Evaluations 列表与 Integrations 页的最近 DeepEval 运行表中，可直接进入评估详情或与其他运行对比。
+
+**HTTP API：**
+
+```http
+POST /api/integrations/deepeval/import
+Authorization: Bearer mg_xxx        # 可选；带 X-API-Key 或 Authorization 时会校验
+Content-Type: application/json
+```
+
+- 请求体可以是 DeepEval `EvaluationResult` JSON 对象、测试结果数组、`{"test_results": [...]}` / `{"results": [...]}` 等包装对象，或 `{"report": "<JSON 文本或对象>", "target": "openai:gpt-4o", "dataset_name": "..."}`。
+- 可用查询参数 `?target=openai:gpt-4o` 覆盖报告中记录的模型名。
+- 响应：`{"run_id", "dataset_id", "dataset_name", "imported", "passed", "failed", "skipped", "avg_score", "model", "metrics", "deepeval_version", "run": {...}, "dataset": {...}}`。
+
+**CLI（stdlib，不依赖额外包）：**
+
+```bash
+python backend/scripts/import_deepeval_report.py deepeval.json \
+  --url http://127.0.0.1:8000 \
+  --key-file backend/data/gateway_key.txt \
+  --target openai:gpt-4o-mini
+
+# 只计数，不上传
+python backend/scripts/import_deepeval_report.py deepeval.json --dry-run
+```
+
+### 10.2 字段映射
+
+| DeepEval 字段 | ModelGuard 映射 |
+| --- | --- |
+| 包装对象 `dataset_name` / `evaluation_name` / `test_run_name` | `EvalDataset.name`（同名数据集复用，默认 `DeepEval import`），便于多次导入之间做对比 |
+| 包装对象 `model` / `target`（或请求 `target` 覆盖） | `EvalRun.model`，`provider_name="deepeval"` |
+| 包装对象 `start_time` / `end_time` | 运行起止时间；`deepeval_version` 通过导入接口响应返回 |
+| `test_results[].input` | `EvalResult.input` / 数据集用例 `input` |
+| `test_results[].expected_output` | `EvalResult.expected` |
+| `test_results[].actual_output` | `EvalResult.output` |
+| `test_results[].name`（无则 `id`，再退化为序号） | `EvalResult.case_id` / `case_name` |
+| `metrics_data[].name` + `score` | `EvalResult.scores`（指标名 slug 化为 snake_case，分数归一到 0–1），用例得分取指标均分 |
+| `test_results[].success` | `EvalResult.passed`；缺省时依次用指标 `success`、`score >= threshold`、均分 ≥ 0.6 推断 |
+| `metrics_data[].evaluation_model` | `EvalRun.judge_model`，同时把 `judge_mode` 记为 `llm`；没有则记为 `heuristic` |
+| `test_results[].duration`（秒） | `EvalResult.latency_ms` |
+| `metrics_data[].evaluation_cost` | 累加进 `EvalRun.cost_usd` |
+| `test_results[].error` | `EvalResult.error`，且该用例计为失败 |
+
+`EvalRun.metrics` 保存每个指标在所有用例上的均分与 `pass_rate`，与内置评估运行的展示口径一致；多次导入同名数据集时用例按 `case_id` 合并，因此可以在评估详情页选择另一条运行直接对比。
+
+配置项：`MODELGUARD_DEEPEVAL_IMPORT_ENABLED`（默认 true）、`MODELGUARD_DEEPEVAL_IMPORT_MAX_CASES`（单份报告测试用例上限，默认 5000，超出返回 400）。
+
+## 11. 验证清单
 
 1. `curl /api/health` 返回 `{"status":"ok"}`。
 2. 不带 key 调用 `/v1/chat/completions` 返回 `401`；带 key 返回 `200` 且响应头有 Trace ID。
@@ -403,7 +458,7 @@ python backend/scripts/import_garak_report.py report.jsonl --dry-run
 6. 上报一条 `file.read /home/agent/.ssh/id_rsa` 后，`GET /api/audit/sessions/{session_id}` 中同时出现事件、发现与该会话的模型 Trace。
 7. 发起一次评估与一次探针后，在 **Security** 下载 Markdown 报告，确认包含 Prompt、响应与证据。
 
-## 11. 常见问题
+## 12. 常见问题
 
 - **404 unknown model**：检查 Provider 名称是否与 `provider/model` 前缀一致、Provider 是否 enabled；或关闭 `MODELGUARD_MOCK_FALLBACK` 后确认是否仍有真实 Provider 可用。
 - **流式没有记录**：确认服务进程没有被强杀；`running` 状态的 Trace 会在重启后按超时标记为 `error`（默认 30 分钟）。

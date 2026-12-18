@@ -2,8 +2,8 @@ import { useEffect, useState, type ChangeEvent } from "react";
 import { Link } from "react-router-dom";
 import { ArrowRight, Copy, Plug, RefreshCw, RotateCcw, Upload } from "lucide-react";
 import { api } from "../api";
-import type { IntegrationStatus, ProbeRun, TraceExportRecord } from "../types";
-import { formatDateTime, relativeTime } from "../format";
+import type { EvalRun, IntegrationStatus, ProbeRun, TraceExportRecord } from "../types";
+import { formatDateTime, formatPercent, relativeTime } from "../format";
 import { PageHeader } from "../components/Layout";
 import { Badge, Notice, StatusBadge } from "../components/Badge";
 import { CodeBlock } from "../components/CodeBlock";
@@ -22,20 +22,26 @@ export function IntegrationsPage() {
   const [garakFile, setGarakFile] = useState<File | null>(null);
   const [garakTarget, setGarakTarget] = useState("");
   const [garakImporting, setGarakImporting] = useState(false);
+  const [deepEvalRuns, setDeepEvalRuns] = useState<EvalRun[]>([]);
+  const [deepEvalFile, setDeepEvalFile] = useState<File | null>(null);
+  const [deepEvalTarget, setDeepEvalTarget] = useState("");
+  const [deepEvalImporting, setDeepEvalImporting] = useState(false);
   const [loading, setLoading] = useState(true);
   const [retrying, setRetrying] = useState(false);
 
   const load = async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const [statusResult, exportsResult, runsResult] = await Promise.all([
+      const [statusResult, exportsResult, runsResult, evalRunsResult] = await Promise.all([
         api.integrations(),
         api.integrationExports(50),
         api.probeRuns(),
+        api.evalRuns(),
       ]);
       setStatus(statusResult);
       setExports(exportsResult.items);
       setGarakRuns(runsResult.items.filter((run) => run.suite === "garak").slice(0, 5));
+      setDeepEvalRuns(evalRunsResult.items.filter((run) => run.provider_id === "deepeval").slice(0, 5));
     } catch (err) {
       toast.push(err instanceof Error ? err.message : t("Failed to load integrations"), "error");
     } finally {
@@ -96,6 +102,36 @@ export function IntegrationsPage() {
     }
   };
 
+  const selectDeepEvalFile = (event: ChangeEvent<HTMLInputElement>) => {
+    setDeepEvalFile(event.target.files?.[0] ?? null);
+  };
+
+  const importDeepEval = async () => {
+    if (!deepEvalFile) {
+      toast.push(t("Choose a DeepEval report file first"), "error");
+      return;
+    }
+    setDeepEvalImporting(true);
+    try {
+      const text = await deepEvalFile.text();
+      const result = await api.importDeepEvalReport(text, deepEvalTarget);
+      toast.push(
+        t("Imported {imported} DeepEval test cases ({passed} passed)", {
+          imported: result.imported,
+          passed: result.passed,
+        }),
+        "success",
+      );
+      setDeepEvalFile(null);
+      setDeepEvalTarget("");
+      await load(true);
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : t("DeepEval import failed"), "error");
+    } finally {
+      setDeepEvalImporting(false);
+    }
+  };
+
   const origin = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:8000";
   const ingestUrl = `${origin}${status?.litellm.ingest_path ?? "/api/integrations/litellm/logs"}`;
 
@@ -134,6 +170,11 @@ litellm_settings:
   }'`;
 
   const garakSnippet = `python backend/scripts/import_garak_report.py report.jsonl \\
+  --url ${origin} \\
+  --key-file backend/data/gateway_key.txt \\
+  --target openai:gpt-4o-mini`;
+
+  const deepEvalSnippet = `python backend/scripts/import_deepeval_report.py deepeval.json \\
   --url ${origin} \\
   --key-file backend/data/gateway_key.txt \\
   --target openai:gpt-4o-mini`;
@@ -390,6 +431,109 @@ litellm_settings:
             ) : (
               <Notice tone="info" title={t("Garak import is off")}>
                 {t("Set MODELGUARD_GARAK_IMPORT_ENABLED=true and restart the service to import Garak reports.")}
+              </Notice>
+            )}
+          </div>
+
+          <div className="card integration-panel">
+            <div className="card-head">
+              <div>
+                <h2>{t("DeepEval quality evaluation import")}</h2>
+                <p className="card-sub">
+                  {t(
+                    "Upload DeepEval's EvaluationResult JSON to turn each test case into an evaluation result with metric score breakdown, pass rate and comparable runs.",
+                  )}
+                </p>
+              </div>
+              <Badge tone={status.deepeval.enabled ? "success" : "muted"} dot>
+                {status.deepeval.enabled ? t("Enabled") : t("Disabled")}
+              </Badge>
+            </div>
+
+            {status.deepeval.enabled ? (
+              <>
+                <div className="garak-import-row">
+                  <label className="field">
+                    <span>{t("DeepEval report (JSON)")}</span>
+                    <input type="file" accept=".json,.jsonl,.txt" onChange={selectDeepEvalFile} />
+                  </label>
+                  <label className="field">
+                    <span>{t("Target model override (optional)")}</span>
+                    <input
+                      value={deepEvalTarget}
+                      onChange={(event) => setDeepEvalTarget(event.target.value)}
+                      placeholder="openai:gpt-4o-mini"
+                    />
+                  </label>
+                  <button
+                    className="btn btn-primary"
+                    onClick={importDeepEval}
+                    disabled={!deepEvalFile || deepEvalImporting}
+                  >
+                    {deepEvalImporting ? <Spinner /> : <Upload size={14} />} {t("Import report")}
+                  </button>
+                </div>
+                <div className="mini-stats">
+                  <div className="mini-stat">
+                    <span className="mini-stat-value">{status.deepeval.runs}</span>
+                    <span className="mini-stat-label">{t("DeepEval runs")}</span>
+                  </div>
+                  <div className="mini-stat">
+                    <span className="mini-stat-value">{formatPercent(status.deepeval.avg_score, 1)}</span>
+                    <span className="mini-stat-label">{t("Average score")}</span>
+                  </div>
+                  <div className="mini-stat">
+                    <span className="mini-stat-value">{status.deepeval.failed_cases}</span>
+                    <span className="mini-stat-label">{t("Failed cases")}</span>
+                  </div>
+                  <div className="mini-stat">
+                    <span className="mini-stat-value">
+                      {status.deepeval.last_import_at ? relativeTime(status.deepeval.last_import_at) : t("Never")}
+                    </span>
+                    <span className="mini-stat-label">{t("Last import")}</span>
+                  </div>
+                </div>
+                {deepEvalRuns.length > 0 && (
+                  <div className="table-wrap">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>{t("Model")}</th>
+                          <th>{t("Dataset")}</th>
+                          <th>{t("Created")}</th>
+                          <th>{t("Cases")}</th>
+                          <th>{t("Average score")}</th>
+                          <th />
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {deepEvalRuns.map((run) => (
+                          <tr key={run.id}>
+                            <td>
+                              <span className="mono">{run.model}</span>
+                            </td>
+                            <td>{run.dataset_name || "—"}</td>
+                            <td className="muted nowrap">{relativeTime(run.created_at)}</td>
+                            <td className="mono">
+                              {run.passed_cases}/{run.total_cases}
+                            </td>
+                            <td className="mono">{formatPercent(run.avg_score, 1)}</td>
+                            <td>
+                              <Link to={`/evaluations/${run.id}`} className="back-link">
+                                {t("View")} <ArrowRight size={13} />
+                              </Link>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                <CodeBlock code={deepEvalSnippet} language="bash" maxHeight={130} />
+              </>
+            ) : (
+              <Notice tone="info" title={t("DeepEval import is off")}>
+                {t("Set MODELGUARD_DEEPEVAL_IMPORT_ENABLED=true and restart the service to import DeepEval reports.")}
               </Notice>
             )}
           </div>

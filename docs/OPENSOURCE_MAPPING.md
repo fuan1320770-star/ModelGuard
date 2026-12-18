@@ -36,8 +36,8 @@
 | --- | --- | --- | --- |
 | 模型调用追踪 | Langfuse / Phoenix / OpenTelemetry | `traces` 表 + `/api/traces` + Traces / Overview 页面；`services/invoke.py` 统一采集 | 在 Trace 落库处增加 OTLP / Langfuse 导出器；或保留 ModelGuard 做关联层、把明细双写到 Langfuse |
 | 模型网关 | LiteLLM | `gateway.py`：`/v1/chat/completions`、`/v1/models`、Provider 路由、流式透传、用量与错误采集 | LiteLLM 放在 ModelGuard 之前（`api_base` 指向本网关），或作为本网关的上游 Provider |
-| 安全探针 | Garak / PyRIT / Promptfoo / DeepTeam | `probe_suites.py` 两套确定性套件（12 个用例）+ `probe_service.py` 检测与报告 | 新增 Garak 适配器：执行 `garak --model_type openai ...` 后把原始尝试与判定映射为 `probe_results` |
-| 质量评估 | DeepEval / RAGAS / Inspect AI | `eval_service.py`：数据集、关键词评分、LLM Judge、多模型对比 | 新增 DeepEval 适配器：把同一 `eval_datasets.cases` 转为 `LLMTestCase`，将指标写回 `eval_results.scores` |
+| 安全探针 | Garak / PyRIT / Promptfoo / DeepTeam | `probe_suites.py` 两套确定性套件（12 个用例）+ `probe_service.py` 检测与报告 + **Garak 导入适配器**（`services/garak_import.py`，`report.jsonl` → `probe_results`） | 在外部环境执行 Garak 扫描，把结果通过 `POST /api/integrations/garak/import` 或 CLI 导入 |
+| 质量评估 | DeepEval / RAGAS / Inspect AI | `eval_service.py`：数据集、关键词评分、LLM Judge、多模型对比 + **DeepEval 导入适配器**（`services/deepeval_import.py`，`test_results` → `eval_results.scores`） | 在外部环境执行 DeepEval 评估，把 `EvaluationResult` 通过 `POST /api/integrations/deepeval/import` 或 CLI 导入 |
 | 工具权限治理 | OLO ToolGate | 网关完整记录 `tool_calls`；探针含工具滥用用例；审计规则检查 `agent.tool_call` 参数 | 在 `POST /api/audit/events` 前或网关上接入 ToolGate 策略；`tool_decision` 事件类型可驱动审批状态 |
 | 沙箱运行时审计 | Falco / cAdvisor / Docker | `docker_collector.py` + `audit_rules.py` + Audit 页面 | 把 Falco 告警以 `source=falco` 写入审计 API；资源部分可接 cAdvisor 指标 |
 | 工具调用链观测 | OpenTelemetry | 网关 Trace 原生包含工具调用；会话关联经 `session_id` | 增加 OTel Span 导出，将 Trace / Eval / Probe 串成父子 Span |
@@ -65,7 +65,7 @@
 | 1 | 本地平台源码调研，找出可复用功能 | 已明确边界：不重复 OpenHands / 沙箱 / 推理；项目独立存在于 `ModelGuard` 仓库 |
 | 2 | LiteLLM + Langfuse 打通模型监督 | 已实现双向接入：Langfuse / OTLP 导出适配器（Outbox + 重试，`gen_ai.*` / `langfuse.*` 属性）与 LiteLLM 日志回调采集（`POST /api/integrations/litellm/logs` + `litellm_callback.py`，含调用 ID 去重与失败通知）；控制台新增 Integrations 页。真实 Langfuse / LiteLLM 实例部署仍待在有环境的机器上验证，配置见 `INTEGRATION.md` 第 7、8 节 |
 | 3 | Garak 安全探针 | 已实现 Garak 报告导入适配器：`POST /api/integrations/garak/import` 与 `backend/scripts/import_garak_report.py` 把 `report.jsonl` 的 attempt 转为已完成探针运行（逐用例 verdict、类别 / 严重级、风险分、Markdown 报告与漏洞通知），控制台 Integrations 页支持上传；Garak 本体仍由外部环境运行 |
-| 4 | DeepEval 质量评估 | 已内置数据集、评分、对比（与 DeepEval 能力目标一致）；DeepEval 本体未部署 |
+| 4 | DeepEval 质量评估 | 已实现 DeepEval 结果导入适配器：`POST /api/integrations/deepeval/import` 与 `backend/scripts/import_deepeval_report.py` 把 `EvaluationResult` 的 `test_results` 转为已完成评估运行（逐用例指标分、通过率、数据集复用与运行对比），控制台 Integrations 页支持上传；DeepEval 本体仍由外部环境运行 |
 | 5 | OLO ToolGate 工具权限治理 | 已具备工具调用采集、工具滥用探针、工具参数审计规则；策略引擎 / 人工审批流尚未实现 |
 | 6 | Falco + 沙箱日志运行时审计 | 已实现 Docker 事件 + 资源统计采集与规则引擎，并以真实容器验证；Falco 作为事件源留待扩展 |
 

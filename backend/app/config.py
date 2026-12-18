@@ -89,6 +89,10 @@ class Settings(BaseSettings):
     garak_import_enabled: bool = True
     garak_import_max_entries: int = 5000
 
+    # DeepEval evaluation-result import (POST /api/integrations/deepeval/import).
+    deepeval_import_enabled: bool = True
+    deepeval_import_max_cases: int = 5000
+
     @property
     def resolved_database_url(self) -> str:
         if self.database_url:

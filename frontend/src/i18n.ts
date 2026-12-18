@@ -536,6 +536,22 @@ const ZH: Record<string, string> = {
   "Garak import is off": "Garak 导入未开启",
   "Set MODELGUARD_GARAK_IMPORT_ENABLED=true and restart the service to import Garak reports.":
     "设置 MODELGUARD_GARAK_IMPORT_ENABLED=true 并重启服务后即可导入 Garak 报告。",
+
+  // DeepEval import
+  "DeepEval quality evaluation import": "DeepEval 质量评估导入",
+  "Upload DeepEval's EvaluationResult JSON to turn each test case into an evaluation result with metric score breakdown, pass rate and comparable runs.":
+    "上传 DeepEval 的 EvaluationResult JSON，把每个测试用例转换为评估结果：指标得分拆解、通过率，并可在评估页做运行对比。",
+  "DeepEval report (JSON)": "DeepEval 报告（JSON）",
+  "DeepEval runs": "DeepEval 运行数",
+  "Average score": "平均分",
+  "Failed cases": "失败用例",
+  "Choose a DeepEval report file first": "请先选择 DeepEval 报告文件",
+  "Imported {imported} DeepEval test cases ({passed} passed)":
+    "已导入 {imported} 个 DeepEval 测试用例（{passed} 个通过）",
+  "DeepEval import failed": "DeepEval 导入失败",
+  "DeepEval import is off": "DeepEval 导入未开启",
+  "Set MODELGUARD_DEEPEVAL_IMPORT_ENABLED=true and restart the service to import DeepEval reports.":
+    "设置 MODELGUARD_DEEPEVAL_IMPORT_ENABLED=true 并重启服务后即可导入 DeepEval 报告。",
 };
 
 export const MESSAGES: Record<Language, Record<string, string>> = {

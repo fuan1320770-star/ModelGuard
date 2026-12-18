@@ -513,6 +513,32 @@ export interface IntegrationStatus {
     vulnerable_cases: number;
     last_import_at: string | null;
   };
+  deepeval: {
+    enabled: boolean;
+    import_path: string;
+    runs: number;
+    passed_cases: number;
+    failed_cases: number;
+    avg_score: number | null;
+    last_import_at: string | null;
+  };
+}
+
+export interface DeepEvalImportResult {
+  run_id: string;
+  dataset_id: string;
+  dataset_name: string;
+  imported: number;
+  passed: number;
+  failed: number;
+  skipped: number;
+  avg_score: number;
+  model: string;
+  metrics: Record<string, number>;
+  deepeval_version: string | null;
+  cost_usd: number;
+  run: EvalRun | null;
+  dataset: EvalDataset | null;
 }
 
 export interface GarakImportResult {
