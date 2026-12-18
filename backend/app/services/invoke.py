@@ -108,9 +108,7 @@ def extract_response(body: dict[str, Any]) -> tuple[str, list[dict[str, Any]], d
     return text, tool_calls, tokens
 
 
-def _estimate_usage(
-    payload: dict[str, Any], text: str, tool_calls: list[dict[str, Any]]
-) -> dict[str, int]:
+def _estimate_usage(payload: dict[str, Any], text: str, tool_calls: list[dict[str, Any]]) -> dict[str, int]:
     prompt = mock_model.estimate_tokens(
         json.dumps(payload.get("messages") or []) + json.dumps(payload.get("tools") or [])
     )
@@ -258,9 +256,7 @@ async def invoke_chat(
 
     if provider.kind == "mock":
         await asyncio.sleep(0.05 if provider.options.get("style", "good") == "good" else 0.035)
-        body = mock_model.completion_payload(
-            upstream_payload, provider.options.get("style", "good"), upstream_model
-        )
+        body = mock_model.completion_payload(upstream_payload, provider.options.get("style", "good"), upstream_model)
         status_code = 200
         text, tool_calls, usage = extract_response(body)
         usage["_reported"] = 1  # mock reports a computed usage

@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { api, downloadFile } from "../api";
 import type { ProbeResult, ProbeRun, ProbeSuite } from "../types";
-import { formatDateTime, formatPercent, relativeTime, severityColor, titleCase } from "../format";
+import { formatDateTime, relativeTime, severityColor, titleCase } from "../format";
 import { PageHeader } from "../components/Layout";
 import { Badge, SeverityBadge, StatusBadge, VerdictBadge } from "../components/Badge";
 import { CodeBlock } from "../components/CodeBlock";

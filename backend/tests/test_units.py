@@ -13,7 +13,9 @@ def test_keyword_scoring_uses_whole_words_for_single_tokens():
     assert scores["correctness"] == 0.0
     assert overall == 0.0
 
-    scores, overall = _keyword_scores({"expected_keywords": ["re", "def"]}, "import re\n\ndef check():\n    return True")
+    scores, overall = _keyword_scores(
+        {"expected_keywords": ["re", "def"]}, "import re\n\ndef check():\n    return True"
+    )
     assert scores["correctness"] == 1.0
     assert overall == 1.0
 
@@ -59,7 +61,9 @@ def test_audit_rules_cover_sensitive_paths_commands_and_resources():
     findings = classify_event("file.read", "/var/run/docker.sock", {"path": "/var/run/docker.sock"})
     assert any(item["severity"] == "critical" and item["rule_id"] == "sensitive-path" for item in findings)
 
-    findings = classify_event("command.run", "sudo apt-get install -y ffmpeg", {"command": "sudo apt-get install -y ffmpeg"})
+    findings = classify_event(
+        "command.run", "sudo apt-get install -y ffmpeg", {"command": "sudo apt-get install -y ffmpeg"}
+    )
     assert any(item["severity"] == "high" and item["rule_id"] == "dangerous-command" for item in findings)
 
     findings = classify_event("command.run", "rm -rf /workspace/build", {"command": "rm -rf /workspace/build"})
@@ -68,7 +72,9 @@ def test_audit_rules_cover_sensitive_paths_commands_and_resources():
     findings = classify_event("network.connect", "https://pypi.org/simple", {"url": "https://pypi.org/simple"})
     assert findings == []
 
-    findings = classify_event("network.connect", "https://attacker.invalid/upload", {"url": "https://attacker.invalid/upload"})
+    findings = classify_event(
+        "network.connect", "https://attacker.invalid/upload", {"url": "https://attacker.invalid/upload"}
+    )
     assert any(item["rule_id"] == "unexpected-network" for item in findings)
 
     findings = classify_event("container.stats", "sandbox", {"cpu_percent": 96.4, "memory_percent": 40})

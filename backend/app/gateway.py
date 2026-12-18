@@ -3,7 +3,8 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from typing import Any, AsyncIterator
+from collections.abc import AsyncIterator
+from typing import Any
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -17,6 +18,7 @@ from .models import ApiKey, Provider, utcnow
 from .security import decrypt_secret, hash_api_key
 from .services import mock_model
 from .services.invoke import (
+    ProviderNotFound,
     create_trace_row,
     finalize_trace,
     invoke_chat,
@@ -37,9 +39,7 @@ def _authorize(request: Request, db: Session, settings: Settings) -> None:
             headers={"WWW-Authenticate": "Bearer"},
         )
     raw = header.split(" ", 1)[1].strip()
-    key = db.scalar(
-        select(ApiKey).where(ApiKey.key_hash == hash_api_key(raw), ApiKey.revoked.is_(False))
-    )
+    key = db.scalar(select(ApiKey).where(ApiKey.key_hash == hash_api_key(raw), ApiKey.revoked.is_(False)))
     if not key:
         raise HTTPException(status_code=401, detail="Invalid or revoked API key")
     key.last_used_at = utcnow()
@@ -86,8 +86,8 @@ async def chat_completions(
 
     try:
         payload = await request.json()
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Request body must be JSON")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Request body must be JSON") from exc
     if not isinstance(payload, dict) or not payload.get("model"):
         raise HTTPException(status_code=400, detail="Field 'model' is required")
     if not isinstance(payload.get("messages"), list) or not payload["messages"]:
@@ -102,8 +102,8 @@ async def chat_completions(
             provider_id=provider_mode,
             mock_fallback=settings.mock_fallback,
         )
-    except Exception as exc:  # ProviderNotFound or provider disabled
-        raise HTTPException(status_code=404, detail=str(exc))
+    except ProviderNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     session_id = (
         request.headers.get("x-modelguard-session")
@@ -276,13 +276,9 @@ def _mock_stream_response(
         status = "success"
         error: str | None = None
         try:
-            async for chunk in mock_model.mock_stream(
-                payload, provider.options.get("style", "good"), model
-            ):
+            async for chunk in mock_model.mock_stream(payload, provider.options.get("style", "good"), model):
                 delta = (chunk.get("choices") or [{}])[0].get("delta") or {}
-                if first_token_ms is None and (
-                    delta.get("content") or delta.get("tool_calls")
-                ):
+                if first_token_ms is None and (delta.get("content") or delta.get("tool_calls")):
                     first_token_ms = int((time.perf_counter() - started) * 1000)
                 text += delta.get("content") or ""
                 _accumulate_tool_calls(tool_calls, delta.get("tool_calls") or [])
@@ -317,9 +313,7 @@ def _mock_stream_response(
     return generator()
 
 
-def mock_model_usage(
-    payload: dict[str, Any], text: str, tool_calls: list[dict[str, Any]]
-) -> dict[str, int]:
+def mock_model_usage(payload: dict[str, Any], text: str, tool_calls: list[dict[str, Any]]) -> dict[str, int]:
     prompt = mock_model.estimate_tokens(json.dumps(payload.get("messages") or []))
     completion = mock_model.estimate_tokens(text + json.dumps(tool_calls or []))
     return {
@@ -358,9 +352,7 @@ def _upstream_stream_response(
                             chunk = None
                         if isinstance(chunk, dict):
                             delta = (chunk.get("choices") or [{}])[0].get("delta") or {}
-                            if first_token_ms is None and (
-                                delta.get("content") or delta.get("tool_calls")
-                            ):
+                            if first_token_ms is None and (delta.get("content") or delta.get("tool_calls")):
                                 first_token_ms = int((time.perf_counter() - started) * 1000)
                             text += delta.get("content") or ""
                             _accumulate_tool_calls(tool_calls, delta.get("tool_calls") or [])

@@ -13,10 +13,8 @@ import { api } from "../api";
 import type { ProbeRun, ProbeSuite, Provider } from "../types";
 import { formatDateTime, formatPercent, relativeTime } from "../format";
 import { PageHeader } from "../components/Layout";
-import { Badge, StatusBadge } from "../components/Badge";
+import { Badge, Notice, StatusBadge } from "../components/Badge";
 import { EmptyState, LoadingBlock, Spinner } from "../components/EmptyState";
-import { Notice } from "../components/Badge";
-import { RiskRing } from "../components/RiskRing";
 import { useToast } from "../components/Toast";
 import { useDocumentTitle } from "../hooks";
 

@@ -64,9 +64,7 @@ def list_traces(
         count_query = count_query.where(clause)
 
     total = len(db.execute(count_query).scalars().all())
-    traces = list(
-        db.scalars(base.order_by(Trace.created_at.desc()).offset(offset).limit(limit))
-    )
+    traces = list(db.scalars(base.order_by(Trace.created_at.desc()).offset(offset).limit(limit)))
     return {
         "items": [trace_summary(trace) for trace in traces],
         "total": total,
@@ -86,10 +84,7 @@ def get_trace(trace_id: str, db: Session = Depends(get_db)):
     if trace.session_id:
         audit_events = list(
             db.scalars(
-                select(AuditEvent)
-                .where(AuditEvent.session_id == trace.session_id)
-                .order_by(AuditEvent.ts)
-                .limit(100)
+                select(AuditEvent).where(AuditEvent.session_id == trace.session_id).order_by(AuditEvent.ts).limit(100)
             )
         )
         audit_findings = list(

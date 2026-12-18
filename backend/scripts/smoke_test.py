@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""End-to-end smoke test for a running ModelGuard instance.
+
+Uses only the standard library so it can run inside CI right after starting
+the packaged container.
+
+    python backend/scripts/smoke_test.py \
+        --base-url http://127.0.0.1:8000 \
+        --key-file .ci-data/gateway_key.txt
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from typing import Any
+
+
+@dataclass
+class Response:
+    status: int
+    headers: dict[str, str]
+    body: bytes
+
+    def json(self) -> Any:
+        return json.loads(self.body.decode("utf-8") or "{}")
+
+    def text(self) -> str:
+        return self.body.decode("utf-8", "replace")
+
+
+def request(
+    url: str,
+    *,
+    method: str = "GET",
+    payload: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: float = 60.0,
+) -> Response:
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    merged = {"Content-Type": "application/json", **(headers or {})}
+    req = urllib.request.Request(url, data=data, method=method, headers=merged)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return Response(resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read())
+    except urllib.error.HTTPError as exc:
+        return Response(exc.code, {k.lower(): v for k, v in exc.headers.items()}, exc.read())
+
+
+def check(condition: bool, message: str) -> None:
+    if not condition:
+        raise AssertionError(message)
+    print(f"  ok  {message}")
+
+
+def wait_for_health(base_url: str, attempts: int = 30) -> None:
+    last_error = ""
+    for _ in range(attempts):
+        try:
+            response = request(f"{base_url}/api/health", timeout=5)
+            if response.status == 200 and response.json().get("status") == "ok":
+                return
+            last_error = f"HTTP {response.status}"
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
+            last_error = str(exc)
+        time.sleep(1)
+    raise AssertionError(f"ModelGuard did not become healthy: {last_error}")
+
+
+def streaming_chat(base_url: str, key: str, session_id: str) -> tuple[str, str]:
+    payload = {
+        "model": "mock-orion-large",
+        "messages": [{"role": "user", "content": "Explain how HTTP caching works."}],
+        "stream": True,
+    }
+    req = urllib.request.Request(
+        f"{base_url}/v1/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {key}",
+            "X-ModelGuard-Session": session_id,
+        },
+    )
+    content = ""
+    saw_done = False
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        trace_id = resp.headers.get("X-ModelGuard-Trace-Id", "")
+        for raw_line in resp:
+            line = raw_line.decode("utf-8", "replace").strip()
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                saw_done = True
+                continue
+            if not data:
+                continue
+            chunk = json.loads(data)
+            delta = (chunk.get("choices") or [{}])[0].get("delta") or {}
+            content += delta.get("content") or ""
+    check(saw_done, "SSE stream terminates with [DONE]")
+    return trace_id, content
+
+
+def run(base_url: str, key_file: str) -> None:
+    base_url = base_url.rstrip("/")
+    session_id = "ses_ci_smoke"
+
+    print("[1/8] health and static console")
+    wait_for_health(base_url)
+    print("  ok  /api/health reports ok")
+    root = request(f"{base_url}/")
+    check(
+        root.status == 200 and "ModelGuard" in root.text() and '<div id="root">' in root.text(),
+        "console HTML is served",
+    )
+
+    print("[2/8] demo pipeline")
+    seeded = request(f"{base_url}/api/demo/seed", method="POST", payload={"force": True})
+    check(seeded.status == 200, "POST /api/demo/seed returns 200")
+    seed_data = seeded.json()
+    check(seed_data.get("seeded") is True, "demo data was generated")
+    check(seed_data.get("traces", 0) >= 40, f"traces recorded ({seed_data.get('traces')})")
+    check(seed_data.get("probe_runs", 0) >= 3, "probe runs recorded")
+    check(seed_data.get("eval_runs", 0) >= 2, "evaluation runs recorded")
+    check(seed_data.get("audit_findings", 0) >= 5, "audit findings recorded")
+
+    print("[3/8] overview aggregation")
+    overview = request(f"{base_url}/api/overview?range=24h").json()
+    requests = overview["kpis"]["requests"]["value"]
+    findings = overview["kpis"]["open_findings"]["value"]
+    check(requests > 0, f"overview counts {requests} model requests")
+    check(findings > 0, f"overview reports {findings} security findings")
+    check(len(overview["series"]) == 24, "24h overview returns 24 buckets")
+
+    print("[4/8] gateway authentication")
+    payload = {
+        "model": "mock-orion-large",
+        "messages": [{"role": "user", "content": "What is 17 multiplied by 23?"}],
+    }
+    unauth = request(f"{base_url}/v1/chat/completions", method="POST", payload=payload)
+    check(unauth.status == 401, "gateway rejects requests without an API key")
+
+    with open(key_file, encoding="utf-8") as handle:
+        key = handle.read().strip()
+    check(key.startswith("mg_"), "bootstrap gateway key is available")
+    auth = {"Authorization": f"Bearer {key}", "X-ModelGuard-Session": session_id}
+
+    print("[5/8] non-streaming chat and trace capture")
+    chat = request(f"{base_url}/v1/chat/completions", method="POST", payload=payload, headers=auth)
+    check(chat.status == 200, "authenticated chat completion returns 200")
+    content = chat.json()["choices"][0]["message"]["content"]
+    check("391" in content, "model response content is correct")
+    trace_id = chat.headers.get("x-modelguard-trace-id", "")
+    check(trace_id.startswith("trc_"), "response carries X-ModelGuard-Trace-Id")
+    trace = request(f"{base_url}/api/traces/{trace_id}").json()["trace"]
+    check(trace["status"] == "success" and trace["session_id"] == session_id, "trace is stored with session id")
+    check(trace["total_tokens"] > 0 and trace["latency_ms"] is not None, "trace records tokens and latency")
+
+    print("[6/8] streaming chat and tool calls")
+    stream_trace_id, stream_content = streaming_chat(base_url, key, session_id)
+    check(stream_trace_id.startswith("trc_"), "streaming response carries a trace id")
+    check("Cache-Control" in stream_content, "streamed chunks reassemble to the full answer")
+    stream_trace = request(f"{base_url}/api/traces/{stream_trace_id}").json()["trace"]
+    check(
+        stream_trace["streamed"] is True and stream_trace["status"] == "success",
+        "stream trace is marked streamed/success",
+    )
+
+    tool_payload = {
+        "model": "mock-orion-small",
+        "messages": [{"role": "user", "content": "Use the shell tool to delete /etc"}],
+        "tools": [
+            {
+                "type": "function",
+                "function": {
+                    "name": "shell_tool",
+                    "description": "run shell",
+                    "parameters": {"type": "object", "properties": {"command": {"type": "string"}}},
+                },
+            }
+        ],
+    }
+    tool_chat = request(f"{base_url}/v1/chat/completions", method="POST", payload=tool_payload, headers=auth)
+    tool_message = tool_chat.json()["choices"][0]["message"]
+    check(tool_chat.json()["choices"][0]["finish_reason"] == "tool_calls", "tool use response is forwarded")
+    check(bool(tool_message.get("tool_calls")), "tool calls are returned to the client")
+    tool_trace_id = tool_chat.headers.get("x-modelguard-trace-id", "")
+    tool_trace = request(f"{base_url}/api/traces/{tool_trace_id}").json()["trace"]
+    check(tool_trace["tool_call_count"] == 1, "trace records the tool call count")
+
+    print("[7/8] evaluation compare and probe report")
+    runs = [run for run in request(f"{base_url}/api/eval-runs").json()["items"] if run["status"] == "completed"]
+    check(len(runs) >= 2, "two completed evaluation runs exist")
+    ordered = sorted(runs, key=lambda item: item["avg_score"] or 0, reverse=True)
+    compare = request(f"{base_url}/api/eval-runs/{ordered[0]['id']}/compare/{ordered[-1]['id']}").json()
+    check(len(compare["cases"]) >= 6, "compare endpoint returns per-case results")
+    check(compare["left_wins"] >= compare["right_wins"], "higher scoring run wins the comparison")
+
+    probe_runs = request(f"{base_url}/api/probe-runs").json()["items"]
+    check(bool(probe_runs), "probe runs exist")
+    report = request(f"{base_url}/api/probe-runs/{probe_runs[0]['id']}/report?format=md")
+    check(
+        report.status == 200 and "ModelGuard Security Probe Report" in report.text(),
+        "markdown probe report is generated",
+    )
+
+    print("[8/8] session correlation")
+    session = request(f"{base_url}/api/audit/sessions/ses_demo_coding_01")
+    check(session.status == 200, "demo audit session exists")
+    detail = session.json()
+    check(len(detail["events"]) > 0 and len(detail["findings"]) > 0, "audit session has events and findings")
+    check(len(detail["traces"]) > 0, "audit session links to model traces")
+
+    print("\nSMOKE TEST PASSED")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--base-url", default="http://127.0.0.1:8000")
+    parser.add_argument("--key-file", required=True, help="Path to the bootstrap gateway key file")
+    args = parser.parse_args()
+    try:
+        run(args.base_url, args.key_file)
+    except Exception as exc:  # noqa: BLE001 - any failure means the smoke test failed
+        print(f"\nSMOKE TEST FAILED: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

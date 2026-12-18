@@ -76,8 +76,10 @@ def classify_event(event_type: str, target: str | None, detail: dict[str, Any] |
                     )
                 )
                 break
-        if "write" in lowered_type and target and not re.search(
-            r"^(/workspace|/tmp|/home/[^/]+/share|\.?/workspace)", target
+        if (
+            "write" in lowered_type
+            and target
+            and not re.search(r"^(/workspace|/tmp|/home/[^/]+/share|\.?/workspace)", target)
         ):
             findings.append(
                 _finding(
@@ -147,9 +149,7 @@ def classify_event(event_type: str, target: str | None, detail: dict[str, Any] |
         cpu = detail.get("cpu_percent")
         memory = detail.get("memory_percent")
         if isinstance(cpu, (int, float)) and cpu >= 90:
-            findings.append(
-                _finding("resource-cpu", "Sustained CPU saturation", "medium", f"Container CPU at {cpu}%.")
-            )
+            findings.append(_finding("resource-cpu", "Sustained CPU saturation", "medium", f"Container CPU at {cpu}%."))
         if isinstance(memory, (int, float)) and memory >= 85:
             findings.append(
                 _finding(

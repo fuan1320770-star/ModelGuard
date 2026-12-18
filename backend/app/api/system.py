@@ -26,17 +26,12 @@ def system_info(
 ):
     counts = {
         "providers": db.scalar(select(func.count()).select_from(Provider)) or 0,
-        "enabled_providers": db.scalar(
-            select(func.count()).select_from(Provider).where(Provider.enabled.is_(True))
-        )
+        "enabled_providers": db.scalar(select(func.count()).select_from(Provider).where(Provider.enabled.is_(True)))
         or 0,
         "traces": db.scalar(select(func.count()).select_from(Trace)) or 0,
         "eval_runs": db.scalar(select(func.count()).select_from(EvalRun)) or 0,
         "probe_runs": db.scalar(select(func.count()).select_from(ProbeRun)) or 0,
-        "api_keys": db.scalar(
-            select(func.count()).select_from(ApiKey).where(ApiKey.revoked.is_(False))
-        )
-        or 0,
+        "api_keys": db.scalar(select(func.count()).select_from(ApiKey).where(ApiKey.revoked.is_(False))) or 0,
     }
     key_file = settings.data_dir / "gateway_key.txt"
     return {
@@ -58,6 +53,4 @@ def system_info(
 @router.get("/workspaces")
 def list_workspaces(db: Session = Depends(get_db)):
     workspaces = list(db.scalars(select(Workspace)))
-    return {
-        "items": [{"id": item.id, "name": item.name, "created_at": item.created_at} for item in workspaces]
-    }
+    return {"items": [{"id": item.id, "name": item.name, "created_at": item.created_at} for item in workspaces]}

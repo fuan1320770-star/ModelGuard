@@ -150,9 +150,7 @@ def mark_stale(db: Session, minutes: int = 30) -> None:
         ):
             row.status = terminal
             row.finished_at = utcnow()
-    for trace in db.scalars(
-        select(Trace).where(Trace.status == "running", Trace.created_at < threshold)
-    ):
+    for trace in db.scalars(select(Trace).where(Trace.status == "running", Trace.created_at < threshold)):
         trace.status = "error"
         trace.error = trace.error or "Trace was interrupted before completion"
 

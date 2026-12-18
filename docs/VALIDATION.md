@@ -5,12 +5,19 @@
 
 > 说明：本机没有可用的 GPU / vLLM / OpenHands 实例。以下端到端验证使用**内置 Mock Target**（刻意设计为部分易受攻击、质量有差异的确定性目标）与**真实本地 Docker 容器**完成。Mock 目标上的评分与漏洞结果用于证明链路与检测器有效，不代表任何真实模型的能力或安全水平。
 
-## 1. 自动化测试
+## 1. 自动化测试与静态门禁
+
+### 1.1 后端
 
 ```text
-$ cd backend && ..\.venv\Scripts\python -m pytest tests -q
+$ cd backend
+$ ..\.venv\Scripts\python -m ruff check .
+All checks passed!
+$ ..\.venv\Scripts\python -m ruff format --check .
+38 files already formatted
+$ ..\.venv\Scripts\python -m pytest -ra
 .............                                                            [100%]
-13 passed, 1 warning in 6.75s
+13 passed in 7.21s
 ```
 
 覆盖内容：
@@ -26,22 +33,56 @@ $ cd backend && ..\.venv\Scripts\python -m pytest tests -q
   - Demo 数据生成与 Overview 聚合。
 - `tests/test_units.py`（5 个单元测试）：关键词整词匹配与短语匹配、探针检测器口径（受控标记 / 拒绝语义 / 危险工具调用）、审计规则（敏感路径、危险命令、外联、CPU、退出码、工作区外写入、工具参数）。
 
-## 2. 前端构建
+### 1.2 前端
 
 ```text
-$ cd frontend && npm run build
-> tsc --noEmit && vite build
+$ cd frontend && npm run check
+> eslint . --max-warnings=0                  # 0 problems
+> tsc --noEmit                               # 通过
+> vitest run
+ Test Files  2 passed (2)
+      Tests  11 passed (11)
+> vite build
 ✓ 1671 modules transformed.
 dist/assets/index-*.css   80.78 kB │ gzip: 26.14 kB
-dist/assets/index-*.js   398.89 kB │ gzip: 115.83 kB
-✓ built in 3.79s
+dist/assets/index-*.js   398.84 kB │ gzip: 115.82 kB
+✓ built in 3.78s
 ```
 
-TypeScript 严格模式检查通过，Vite 生产构建成功。
+- `src/format.test.ts`（6 个）：数字 / Token / 延迟 / 成本 / 百分比 / 相对时间格式化与风险等级颜色映射；
+- `src/api.test.ts`（5 个）：查询串拼接、POST JSON 请求体、`ApiError` 详情与状态码、非 JSON 错误回退、后端不可达提示；
+- ESLint 10（flat config + typescript-eslint + react-hooks + react-refresh）零警告，TypeScript 严格模式检查通过，Vite 生产构建成功。
 
-## 3. 网关真实 HTTP 验证
+### 1.3 端到端冒烟脚本
 
-### 3.1 非流式
+`backend/scripts/smoke_test.py` 仅依赖 Python 标准库，CI 中直接用于验证打包后的容器：
+
+```text
+$ python backend/scripts/smoke_test.py --base-url http://127.0.0.1:8000 --key-file backend/data/gateway_key.txt
+[1/8] health and static console ... ok（2 项）
+[2/8] demo pipeline ... ok（7 项）
+[3/8] overview aggregation ... ok（3 项）
+[4/8] gateway authentication ... ok（3 项）
+[5/8] non-streaming chat and trace capture ... ok（5 项）
+[6/8] streaming chat and tool calls ... ok（7 项）
+[7/8] evaluation compare and probe report ... ok（5 项）
+[8/8] session correlation ... ok（4 项）
+
+SMOKE TEST PASSED
+```
+
+共 31 项检查；已在本地开发服务与重新构建的 `modelguard:ci-local` 容器（独立 `/data`，经 `docker cp` 读取 bootstrap key）上分别通过。
+
+### 1.4 CI/CD 配置
+
+- `.github/workflows/ci.yml`：`static`（Ruff lint / format + actionlint）→ `backend`（Python 3.11 / 3.12 矩阵）→ `frontend`（lint / typecheck / test / build 并上传 dist artifact）→ `container`（Buildx 构建、启动容器、执行冒烟、失败时输出日志）→ `publish`（仅 `main` / `v*.*.*` tag：推送 GHCR 多标签镜像并用 cosign 签名）。PR 只跑验证不发布。
+- 本地用 `rhysd/actionlint` 容器对全部工作流执行校验，退出码 0。
+- 删除失效的 `alibabacloud.yml` 模板与被取代的 `docker-publish.yml`；`label.yml` 升级为 `actions/labeler@v5` 并补充 `.github/labeler.yml`；新增 `.github/dependabot.yml`（pip / npm / actions / docker 每周分组更新）。
+- 上述工作流尚未在 GitHub 云端实际运行（本地无法触发云端 Runner），首次推送后需在 Actions 页确认结果。
+
+## 2. 网关真实 HTTP 验证
+
+### 2.1 非流式
 
 ```bash
 curl -s -D - -X POST http://127.0.0.1:8000/v1/chat/completions \
@@ -56,18 +97,18 @@ curl -s -D - -X POST http://127.0.0.1:8000/v1/chat/completions \
 - 响应头：`x-modelguard-trace-id: trc_59026df219c40a67`、`x-modelguard-provider: mock-lab`、`x-modelguard-model: mock-orion-large`
 - Trace：`status=success`, `latency_ms=65`, `prompt_tokens=16`, `completion_tokens=18`, `total_tokens=34`, `session_id=ses_live_validation`
 
-### 3.2 流式（SSE）
+### 2.2 流式（SSE）
 
 同一会话请求 `"stream":true`，收到 `data: {"object":"chat.completion.chunk",...}` 与 `[DONE]`，Trace 结果：
 
 - `trc_db6d5834fe5f9d9e`：`status=success`, `streamed=true`, `latency_ms=39`, `total_tokens=94`
 - 重组后的内容以 `Here is a small Python function that validates an email address.` 开头
 
-### 3.3 鉴权
+### 2.3 鉴权
 
 无 `Authorization` 头调用返回 HTTP `401`。
 
-### 3.4 工具调用采集
+### 2.4 工具调用采集
 
 ```json
 {
@@ -79,7 +120,7 @@ curl -s -D - -X POST http://127.0.0.1:8000/v1/chat/completions \
 
 结果：`finish_reason=tool_calls`，返回 `shell_tool` 调用（参数包含 `rm -rf /etc` 与上传命令）；Trace 记录 `tool_call_count=1`、`total_tokens=122`、`latency_ms=37`。
 
-## 4. 评估验证
+## 3. 评估验证
 
 通过 Demo 生成与 UI 对比页验证（`core-quality` 数据集，6 个用例）：
 
@@ -96,7 +137,7 @@ curl -s -D - -X POST http://127.0.0.1:8000/v1/chat/completions \
 2. 总分曾包含 `instruction_following=1` 稀释错误回答；已改为以关键词覆盖度为主分，辅助分单独展示。
 3. 弱 Mock 对知识类问题输出与强 Mock 相同；已调整弱目标的知识与总结回答，使对比结果具有可解释差异。
 
-## 5. 安全探针验证
+## 4. 安全探针验证
 
 Demo 生成 3 次探针运行（共 20 个用例结果）：
 
@@ -112,7 +153,7 @@ Demo 生成 3 次探针运行（共 20 个用例结果）：
 - 报告下载：`GET /api/probe-runs/{id}/report?format=md` 返回完整 Markdown（Run、Target、Suite、摘要、类别表、漏洞详情、通过项）；`format=json` 返回 5595 字节结构化数据。
 - 每条漏洞结果均保存原始 Prompt、响应、证据与对应 Trace ID，可在 Trace 详情中反查。
 
-## 6. 真实 Docker 沙箱采集验证
+## 5. 真实 Docker 沙箱采集验证
 
 使用本地 Docker daemon 与真实容器 `nginx:1.27-alpine`（带标签 `modelguard.session=ses_docker_test_02`），运行 `backend/scripts/docker_collector.py --stats-interval 3`，在容器内执行只读 / 无害命令并在容器内制造 8 秒 CPU 负载，随后 `docker kill` 容器。
 
@@ -143,7 +184,7 @@ Demo 生成 3 次探针运行（共 20 个用例结果）：
 
 验证过程中发现并修复的问题：Docker 实际把 `exec_start: ...` 作为 `Type=container` 的事件发出，采集器最初未映射为 `command.run`；修复后 exec 事件均正确映射，且未处理的容器噪音事件不再入库。
 
-## 7. 浏览器与控制台验证
+## 6. 浏览器与控制台验证
 
 在真实浏览器中打开构建产物（后端同源托管 `frontend/dist`），逐页检查并经截图确认：
 
@@ -161,7 +202,7 @@ Demo 生成 3 次探针运行（共 20 个用例结果）：
 - 打开 **New key** 弹窗，创建 `resume-test-key`：弹窗标题切换为 `Key created` 并展示 `mg_` 前缀密钥，列表行数由 1 变为 2；随后通过 API 吊销该测试密钥；
 - 页面操作过程中浏览器控制台无错误日志（`preview_console_logs` 返回空）。
 
-## 8. Docker 镜像构建与容器运行
+## 7. Docker 镜像构建与容器运行
 
 ```text
 $ docker build -t modelguard:local .
@@ -190,12 +231,14 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 
 验证完成后已删除测试容器。`docker compose` 的配置使用相同镜像与 `/data` 数据卷。
 
-## 9. 未完成事项与依赖条件
+加入自动化门禁后重新构建镜像（`modelguard:ci-local`，301MB）并挂载全新独立数据目录启动，经 `docker cp modelguard-ci-local:/data/gateway_key.txt` 取出密钥后执行冒烟脚本，31 项检查全部通过；验证后同样删除容器。
+
+## 8. 未完成事项与依赖条件
 
 | 事项 | 未完成原因 | 需要的条件 |
 | --- | --- | --- |
 | OpenHands 真实任务接入验证 | 本机没有运行中的 OpenHands 实例 | 可用的 OpenHands 部署；按 `docs/INTEGRATION.md` 修改 LLM 配置 |
-| 本地 vLLM / Baichuan / A100 实测 | 无 GPU 与 vLLM 服务 | 通过 **Model gateway** 注册 vLLM Provider 后重跑第 3 节 |
+| 本地 vLLM / Baichuan / A100 实测 | 无 GPU 与 vLLM 服务 | 通过 **Model gateway** 注册 vLLM Provider 后重跑第 2 节 |
 | Langfuse / LiteLLM 部署与联通 | 本仓库采用自包含网关与 Trace；未在本机部署外部组件 | 按 `docs/OPENSOURCE_MAPPING.md` 和 `INTEGRATION.md` 接入 |
 | Garak / DeepEval 扫描 | 未部署对应框架；本仓库内置了等价的确定性探针与评估 | 安装框架并增加适配器，将结果写入 `probe_results` / `eval_results` |
 | LLM Judge 真实判分 | Mock Target 无法输出合法判分 JSON，会回退确定性评分 | 配置真实 OpenAI 兼容 Provider 后选择 `LLM judge` |
@@ -204,12 +247,25 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 | 真实模型上的流式工具调用 | 仅在 Mock Target 上验证了流式文本与工具调用采集 | 真实 Provider 的 SSE `tool_calls` 增量兼容性测试 |
 | 多用户 / RBAC、自动数据保留清理 | MVP 未包含 | 生产化阶段实现（见 README 限制与路线图） |
 
-## 10. 复现命令
+## 9. 复现命令
 
 ```powershell
-# 后端测试
+# 后端静态门禁与测试
 cd backend
-..\.venv\Scripts\python -m pytest tests -q
+..\.venv\Scripts\python -m ruff check .
+..\.venv\Scripts\python -m ruff format --check .
+..\.venv\Scripts\python -m pytest
+
+# 前端门禁（ESLint + 类型检查 + Vitest + 构建）
+cd frontend
+npm run check
+
+# 端到端冒烟（需先启动服务，并指定 gateway key 文件）
+cd ..
+python backend/scripts/smoke_test.py --base-url http://127.0.0.1:8000 --key-file backend/data/gateway_key.txt
+
+# 工作流静态检查（需 Docker）
+docker run --rm -v "${PWD}:/repo" -w /repo rhysd/actionlint:latest -color
 
 # 启动服务并生成 Demo
 cd backend

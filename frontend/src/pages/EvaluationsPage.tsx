@@ -274,7 +274,6 @@ export function EvaluationsPage() {
                   </thead>
                   <tbody>
                     {runs.map((run) => {
-                      const passRate = run.total_cases ? run.passed_cases / run.total_cases : 0;
                       const peer = runs.find(
                         (other) =>
                           other.id !== run.id &&

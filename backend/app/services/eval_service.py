@@ -116,7 +116,7 @@ async def _llm_judge(
     prompt = (
         "You are a strict evaluation judge. Score the assistant answer on a 1-5 scale for "
         "correctness, relevance, instruction_following and faithfulness. Reply with JSON only, "
-        "for example {\"correctness\": 4, \"relevance\": 5, \"instruction_following\": 4, \"faithfulness\": 4}.\n\n"
+        'for example {"correctness": 4, "relevance": 5, "instruction_following": 4, "faithfulness": 4}.\n\n'
         f"Question: {case.get('input', '')}\n"
         f"Reference answer: {case.get('expected') or 'not provided'}\n"
         f"Expected key facts: {', '.join(case.get('expected_keywords') or []) or 'not provided'}\n"
@@ -259,11 +259,7 @@ async def run_eval(
                 db.commit()
             results.append({"score": overall, "passed": passed_case})
 
-        metrics = {
-            key: round(sum(values) / len(values), 4)
-            for key, values in metric_totals.items()
-            if values
-        }
+        metrics = {key: round(sum(values) / len(values), 4) for key, values in metric_totals.items() if values}
         metrics["pass_rate"] = round(passed / max(1, len(results)), 4)
         with factory() as db:
             run = db.get(EvalRun, run_id)

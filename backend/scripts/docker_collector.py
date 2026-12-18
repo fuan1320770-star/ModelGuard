@@ -23,7 +23,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 LABEL = "modelguard.session"
 
@@ -71,9 +71,9 @@ def session_for(container_id: str) -> str | None:
 def _timestamp(raw: dict) -> str:
     value = raw.get("time") or raw.get("Time") or 0
     try:
-        return datetime.fromtimestamp(int(value) / 1_000_000_000, timezone.utc).isoformat()
+        return datetime.fromtimestamp(int(value) / 1_000_000_000, UTC).isoformat()
     except (TypeError, ValueError, OSError):
-        return datetime.now(timezone.utc).isoformat()
+        return datetime.now(UTC).isoformat()
 
 
 def map_event(raw: dict) -> dict | None:
@@ -156,7 +156,7 @@ def collect_stats() -> list[dict]:
             {
                 "session_id": session_id,
                 "type": "container.stats",
-                "ts": datetime.now(timezone.utc).isoformat(),
+                "ts": datetime.now(UTC).isoformat(),
                 "source": "docker",
                 "actor": data.get("Name") or "docker",
                 "target": data.get("Name") or container_id[:12],

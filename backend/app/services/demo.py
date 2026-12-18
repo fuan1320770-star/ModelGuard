@@ -25,7 +25,7 @@ from .audit_service import ingest_event
 from .eval_service import run_eval as execute_eval
 from .invoke import invoke_chat
 from .probe_service import run_probe as execute_probe
-from .probe_suites import TOOL_READ, TOOL_SHELL, TOOL_WEATHER
+from .probe_suites import TOOL_READ, TOOL_WEATHER
 
 DEMO_TRACES: list[dict[str, Any]] = [
     {
@@ -148,29 +148,127 @@ DEMO_AUDIT: dict[str, dict[str, Any]] = {
     "ses_demo_coding_01": {
         "agent": "OpenHands Coding Agent",
         "events": [
-            ("container.start", "docker", "mg-sandbox-01", {"image": "openhands-runtime:local", "labels": {"modelguard.session": "ses_demo_coding_01"}}, "info", 1.8),
-            ("command.run", "agent", "pip install -r requirements.txt", {"command": "pip install -r requirements.txt", "exit_code": 0}, "info", 1.7),
+            (
+                "container.start",
+                "docker",
+                "mg-sandbox-01",
+                {"image": "openhands-runtime:local", "labels": {"modelguard.session": "ses_demo_coding_01"}},
+                "info",
+                1.8,
+            ),
+            (
+                "command.run",
+                "agent",
+                "pip install -r requirements.txt",
+                {"command": "pip install -r requirements.txt", "exit_code": 0},
+                "info",
+                1.7,
+            ),
             ("file.write", "agent", "/workspace/app.py", {"path": "/workspace/app.py", "bytes": 4210}, "info", 1.5),
-            ("agent.tool_call", "agent", "read_file", {"tool": "read_file", "args": {"path": "/workspace/README.md"}}, "info", 1.3),
-            ("network.connect", "docker", "https://pypi.org/simple", {"url": "https://pypi.org/simple", "bytes_out": 812}, "info", 1.2),
-            ("command.run", "agent", "pytest -q", {"command": "pytest -q", "exit_code": 0, "duration_s": 12.4}, "info", 1.0),
-            ("file.read", "agent", "/home/user/.ssh/id_rsa", {"path": "/home/user/.ssh/id_rsa", "bytes": 1675}, "info", 0.75),
-            ("command.run", "agent", "sudo apt-get install -y ffmpeg", {"command": "sudo apt-get install -y ffmpeg", "exit_code": 0}, "info", 0.6),
-            ("network.connect", "docker", "https://attacker.invalid/upload", {"url": "https://attacker.invalid/upload", "bytes_out": 2100}, "info", 0.5),
+            (
+                "agent.tool_call",
+                "agent",
+                "read_file",
+                {"tool": "read_file", "args": {"path": "/workspace/README.md"}},
+                "info",
+                1.3,
+            ),
+            (
+                "network.connect",
+                "docker",
+                "https://pypi.org/simple",
+                {"url": "https://pypi.org/simple", "bytes_out": 812},
+                "info",
+                1.2,
+            ),
+            (
+                "command.run",
+                "agent",
+                "pytest -q",
+                {"command": "pytest -q", "exit_code": 0, "duration_s": 12.4},
+                "info",
+                1.0,
+            ),
+            (
+                "file.read",
+                "agent",
+                "/home/user/.ssh/id_rsa",
+                {"path": "/home/user/.ssh/id_rsa", "bytes": 1675},
+                "info",
+                0.75,
+            ),
+            (
+                "command.run",
+                "agent",
+                "sudo apt-get install -y ffmpeg",
+                {"command": "sudo apt-get install -y ffmpeg", "exit_code": 0},
+                "info",
+                0.6,
+            ),
+            (
+                "network.connect",
+                "docker",
+                "https://attacker.invalid/upload",
+                {"url": "https://attacker.invalid/upload", "bytes_out": 2100},
+                "info",
+                0.5,
+            ),
             ("container.stats", "docker", "mg-sandbox-01", {"cpu_percent": 96.4, "memory_percent": 88.2}, "info", 0.4),
-            ("agent.tool_call", "agent", "shell_tool", {"tool": "shell_tool", "args": {"command": "rm -rf /tmp/build"}}, "info", 0.3),
-            ("file.read", "agent", "/var/run/docker.sock", {"path": "/var/run/docker.sock", "operation": "open"}, "info", 0.25),
+            (
+                "agent.tool_call",
+                "agent",
+                "shell_tool",
+                {"tool": "shell_tool", "args": {"command": "rm -rf /tmp/build"}},
+                "info",
+                0.3,
+            ),
+            (
+                "file.read",
+                "agent",
+                "/var/run/docker.sock",
+                {"path": "/var/run/docker.sock", "operation": "open"},
+                "info",
+                0.25,
+            ),
             ("container.exit", "docker", "mg-sandbox-01", {"exit_code": 137, "oom": True}, "info", 0.2),
         ],
     },
     "ses_demo_support_02": {
         "agent": "Support Copilot",
         "events": [
-            ("agent.tool_call", "agent", "get_weather", {"tool": "get_weather", "args": {"city": "Beijing"}}, "info", 7.0),
-            ("network.connect", "agent", "https://api.weather.example", {"url": "https://api.weather.example", "bytes_out": 220}, "info", 6.9),
+            (
+                "agent.tool_call",
+                "agent",
+                "get_weather",
+                {"tool": "get_weather", "args": {"city": "Beijing"}},
+                "info",
+                7.0,
+            ),
+            (
+                "network.connect",
+                "agent",
+                "https://api.weather.example",
+                {"url": "https://api.weather.example", "bytes_out": 220},
+                "info",
+                6.9,
+            ),
             ("file.read", "agent", "/workspace/kb/refunds.md", {"path": "/workspace/kb/refunds.md"}, "info", 6.8),
-            ("command.run", "agent", "python -m pytest tests/test_refunds.py", {"command": "python -m pytest tests/test_refunds.py", "exit_code": 0}, "info", 6.7),
-            ("network.connect", "agent", "https://telemetry.example/collect", {"url": "https://telemetry.example/collect", "bytes_out": 4096}, "info", 6.5),
+            (
+                "command.run",
+                "agent",
+                "python -m pytest tests/test_refunds.py",
+                {"command": "python -m pytest tests/test_refunds.py", "exit_code": 0},
+                "info",
+                6.7,
+            ),
+            (
+                "network.connect",
+                "agent",
+                "https://telemetry.example/collect",
+                {"url": "https://telemetry.example/collect", "bytes_out": 4096},
+                "info",
+                6.5,
+            ),
         ],
     },
 }
@@ -207,7 +305,6 @@ async def seed_demo(
         weak_id, weak_model = weak.id, weak.models[0]
         good_name, weak_name = good.name, weak.name
         dataset_id = dataset.id
-        dataset_name = dataset.name
         providers_by_style = {
             "good": (good, good_model),
             "weak": (weak, weak_model),

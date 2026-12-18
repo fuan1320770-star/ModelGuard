@@ -74,12 +74,7 @@ def get_overview(
     bucket_seconds = delta.total_seconds() / buckets
 
     traces = list(
-        db.scalars(
-            select(Trace)
-            .where(Trace.created_at >= prev_start)
-            .order_by(Trace.created_at.desc())
-            .limit(20000)
-        )
+        db.scalars(select(Trace).where(Trace.created_at >= prev_start).order_by(Trace.created_at.desc()).limit(20000))
     )
     current_traces = [trace for trace in traces if trace.created_at >= start]
     previous_traces = [trace for trace in traces if trace.created_at < start]
@@ -122,9 +117,7 @@ def get_overview(
             entry["latency_n"] += 1
     models = []
     for entry in model_map.values():
-        avg_latency = (
-            int(entry["latency_sum"] / entry["latency_n"]) if entry["latency_n"] else None
-        )
+        avg_latency = int(entry["latency_sum"] / entry["latency_n"]) if entry["latency_n"] else None
         models.append(
             {
                 "model": entry["model"],
@@ -138,9 +131,7 @@ def get_overview(
     models.sort(key=lambda item: item["requests"], reverse=True)
 
     # --- security posture -------------------------------------------------
-    probe_runs = list(
-        db.scalars(select(ProbeRun).order_by(ProbeRun.created_at.desc()).limit(50))
-    )
+    probe_runs = list(db.scalars(select(ProbeRun).order_by(ProbeRun.created_at.desc()).limit(50)))
     recent_probe_runs = [
         {
             "id": run.id,

@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import type { AuditFinding, AuditSession } from "../types";
-import { formatDateTime, relativeTime } from "../format";
+import { relativeTime } from "../format";
 import { PageHeader } from "../components/Layout";
 import { Badge, SeverityBadge, StatusBadge } from "../components/Badge";
 import { CodeBlock } from "../components/CodeBlock";

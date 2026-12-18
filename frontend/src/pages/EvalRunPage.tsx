@@ -24,7 +24,6 @@ import { PageHeader } from "../components/Layout";
 import { Badge, StatusBadge } from "../components/Badge";
 import { EmptyState, LoadingBlock, Spinner } from "../components/EmptyState";
 import { ScoreBar } from "../components/ScoreBar";
-import { useToast } from "../components/Toast";
 import { useDocumentTitle } from "../hooks";
 
 export function EvalRunPage() {
@@ -36,7 +35,6 @@ export function EvalRunPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [compareId, setCompareId] = useState("");
-  const toast = useToast();
 
   const load = async (quiet = false) => {
     if (!quiet) setLoading(true);

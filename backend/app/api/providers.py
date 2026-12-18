@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import contextlib
+import time
+
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -111,10 +115,12 @@ async def test_provider(
     if not provider:
         raise HTTPException(status_code=404, detail="Provider not found")
     if provider.kind == "mock":
-        return {"ok": True, "latency_ms": 3, "detail": "Built-in mock target is always available", "models": provider.models}
-
-    import httpx
-    import time
+        return {
+            "ok": True,
+            "latency_ms": 3,
+            "detail": "Built-in mock target is always available",
+            "models": provider.models,
+        }
 
     started = time.perf_counter()
     api_key = decrypt_secret(settings, provider.api_key_ciphertext)
@@ -127,10 +133,8 @@ async def test_provider(
         ok = 200 <= response.status_code < 300
         models = []
         if ok:
-            try:
+            with contextlib.suppress(ValueError):
                 models = [item.get("id") for item in response.json().get("data", [])][:50]
-            except ValueError:
-                pass
         return {
             "ok": ok,
             "status_code": response.status_code,

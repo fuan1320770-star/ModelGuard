@@ -73,11 +73,7 @@ def get_run(run_id: str, db: Session = Depends(get_db)):
     if not run:
         raise HTTPException(status_code=404, detail="Evaluation run not found")
     dataset = db.get(EvalDataset, run.dataset_id)
-    results = list(
-        db.scalars(
-            select(EvalResult).where(EvalResult.run_id == run_id).order_by(EvalResult.case_id)
-        )
-    )
+    results = list(db.scalars(select(EvalResult).where(EvalResult.run_id == run_id).order_by(EvalResult.case_id)))
     data = eval_run_public(run, dataset_name=dataset.name if dataset else None)
     data["dataset"] = dataset_public(dataset) if dataset else None
     data["results"] = [eval_result_public(result) for result in results]
@@ -93,14 +89,8 @@ def compare_runs(run_id: str, other_id: str, db: Session = Depends(get_db)):
     if left.dataset_id != right.dataset_id:
         raise HTTPException(status_code=400, detail="Runs must use the same dataset to compare")
     dataset = db.get(EvalDataset, left.dataset_id)
-    left_results = {
-        item.case_id: item
-        for item in db.scalars(select(EvalResult).where(EvalResult.run_id == run_id))
-    }
-    right_results = {
-        item.case_id: item
-        for item in db.scalars(select(EvalResult).where(EvalResult.run_id == other_id))
-    }
+    left_results = {item.case_id: item for item in db.scalars(select(EvalResult).where(EvalResult.run_id == run_id))}
+    right_results = {item.case_id: item for item in db.scalars(select(EvalResult).where(EvalResult.run_id == other_id))}
     cases = []
     for case_id in sorted(set(left_results) | set(right_results)):
         a = left_results.get(case_id)

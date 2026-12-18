@@ -31,7 +31,7 @@ import {
 import { PageHeader } from "../components/Layout";
 import { Badge, SeverityBadge, SourceBadge, StatusBadge, VerdictBadge } from "../components/Badge";
 import { CodeBlock } from "../components/CodeBlock";
-import { EmptyState, LoadingBlock, Spinner } from "../components/EmptyState";
+import { EmptyState, LoadingBlock } from "../components/EmptyState";
 import { useToast } from "../components/Toast";
 import { useDocumentTitle } from "../hooks";
 

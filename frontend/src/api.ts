@@ -33,7 +33,7 @@ async function http<T>(path: string, options: RequestInit = {}): Promise<T> {
   let response: Response;
   try {
     response = await fetch(path, { ...options, headers });
-  } catch (error) {
+  } catch {
     throw new ApiError(`Cannot reach the ModelGuard API at ${path}`, 0);
   }
   if (!response.ok) {

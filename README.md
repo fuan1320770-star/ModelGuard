@@ -1,5 +1,8 @@
 # ModelGuard
 
+[![CI](https://github.com/fuan1320770-star/ModelGuard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fuan1320770-star/ModelGuard/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+
 **LLM Observability & AI Runtime Governance Platform** — 一个可本地独立运行的模型监督与安全治理平台：统一接入 OpenAI 兼容模型，记录每一次 Prompt / Response / 工具调用，自动评估回答质量，执行红队安全探针，并把沙箱运行时事件关联回触发它们的 Agent 会话。
 
 > **English summary**: ModelGuard is a self-hostable LLM observability, evaluation, security probing and runtime-audit platform. It sits in front of any OpenAI-compatible model (vLLM, OpenAI, LiteLLM, mock), records full traces with token/latency/tool-call accounting, runs deterministic red-team suites and evaluation datasets, and correlates sandbox/agent events with model calls through a shared session id. The whole demo runs offline with built-in mock targets and ships with a React console.
@@ -255,19 +258,25 @@ python backend/scripts/docker_collector.py --url http://127.0.0.1:8000 --stats-i
 ## 9. 测试与验证
 
 ```powershell
-# 后端测试（网关鉴权、流式 SSE、Trace、评估对比、探针报告、审计关联、Demo 生成）
+# 后端：Ruff 静态门禁 + 单元 / API 测试
 cd backend
-..\.venv\Scripts\python -m pytest tests -q
+..\.venv\Scripts\python -m ruff check .
+..\.venv\Scripts\python -m ruff format --check .
+..\.venv\Scripts\python -m pytest
 
-# 前端类型检查 + 生产构建
+# 前端：ESLint + TypeScript + Vitest + 生产构建
 cd frontend
-npm run build
+npm run check
+
+# 端到端冒烟（针对已启动的服务或打包后的容器）
+python backend/scripts/smoke_test.py --base-url http://127.0.0.1:8000 --key-file backend/data/gateway_key.txt
 ```
 
 当前验证结果见 [docs/VALIDATION.md](docs/VALIDATION.md)，包含：
 
-- 13 个后端测试全部通过（8 个端到端 API 测试 + 5 个规则 / 评分类单元测试）；
-- 前端 `tsc --noEmit` 与 Vite 构建通过；
+- 后端 13 个 pytest 用例全部通过（8 个端到端 API 测试 + 5 个规则 / 评分类单元测试），Ruff lint 与格式检查通过（38 个文件）；
+- 前端 11 个 Vitest 用例全部通过（格式化工具与 API 客户端），ESLint 0 警告、`tsc --noEmit` 与 Vite 生产构建通过；
+- 端到端冒烟脚本 31 项检查通过（健康检查、前端托管、Demo 生成、Overview 聚合、网关 401 / 非流式 / SSE 流式 / 工具调用、Trace 落库、评估对比、探针报告、会话关联），在本地服务与全新 Docker 容器上均验证；
 - 用 curl 实际验证网关非流式、SSE 流式、401 鉴权与工具调用采集；
 - 真实 Docker 容器 + `docker_collector.py` 跑通容器生命周期、exec 命令与 CPU 统计事件，并产出 critical / high / medium 发现；
 - 浏览器逐页检查 Overview、Traces、Trace 详情、Evaluations、对比页、Security、Probe 详情、Audit、Session 详情、Models、Keys，并验证 Provider 测试与 Key 创建交互；控制台无报错；
@@ -277,11 +286,39 @@ npm run build
 
 ---
 
-## 10. 项目结构
+## 10. CI/CD 与工程化
+
+所有 GitHub Actions 工作流位于 `.github/workflows/`，核心流水线为 [ci.yml](.github/workflows/ci.yml)，在 push `main`、PR、版本 tag（`v*.*.*`）与手动触发时运行：
+
+| 阶段 | 内容 | 门禁 |
+| --- | --- | --- |
+| **Static gates** | Ruff lint、Ruff format check、actionlint 校验全部工作流 | 任何告警即失败 |
+| **Backend tests** | Python 3.11 / 3.12 矩阵运行 pytest | 13 个用例全过 |
+| **Frontend checks** | `npm ci` → ESLint（`--max-warnings=0`）→ `tsc --noEmit` → Vitest → Vite 构建 | 0 警告、11 个用例全过 |
+| **Container** | Buildx 构建镜像 → 启动容器 → 运行 `smoke_test.py` 端到端验证 → 失败时输出容器日志 | 31 项冒烟检查全过 |
+| **Publish** | 仅在 `main` / tag 推送时触发：推送镜像到 `ghcr.io/<owner>/modelguard`（`latest`、分支、语义化版本、`sha-*`），并用 cosign 进行无密钥签名 | 依赖前四个阶段全部通过 |
+
+配套维护：
+
+- [dependabot.yml](.github/dependabot.yml)：每周检查 pip / npm / GitHub Actions / Docker 基础镜像更新，按生态分组提 PR；
+- [label.yml](.github/workflows/label.yml) + [labeler.yml](.github/labeler.yml)：按 `backend` / `frontend` / `ci` / `docs` 路径自动打标签；
+- 已移除仓库初始模板中依赖占位符（`namespace` / `clusterID` / ACK 集群密钥）的 `alibabacloud.yml`，以及被统一流水线取代的旧 `docker-publish.yml`，避免制造持续失败的红色流水线。
+
+首次推送后可在仓库 Actions 页查看运行情况；GHCR 镜像默认继承仓库可见性，若仓库为私有需在 Packages 设置中确认访问权限。
+
+---
+
+## 11. 项目结构
 
 ```
 ModelGuard/
+├─ .github/
+│  ├─ workflows/ci.yml         # 静态门禁 → 测试 → 前端 → 容器冒烟 → GHCR 发布
+│  ├─ workflows/label.yml      # PR 路径自动打标签
+│  ├─ labeler.yml              # 标签规则
+│  └─ dependabot.yml           # 依赖更新
 ├─ backend/
+│  ├─ pyproject.toml           # Ruff / pytest 配置
 │  ├─ app/
 │  │  ├─ main.py               # FastAPI 入口，托管 API + 网关 + 前端静态资源
 │  │  ├─ config.py             # MODELGUARD_* 配置
@@ -299,11 +336,15 @@ ModelGuard/
 │  │     ├─ audit_service.py   # 审计事件入库
 │  │     └─ demo.py            # Demo 数据生成
 │  ├─ scripts/
-│  │  └─ docker_collector.py   # Docker 事件 / 统计采集器（stdlib）
+│  │  ├─ docker_collector.py   # Docker 事件 / 统计采集器（stdlib）
+│  │  └─ smoke_test.py         # 打包后端到端冒烟脚本（stdlib）
 │  ├─ tests/test_api.py        # 端到端 API 测试
+│  ├─ tests/test_units.py      # 规则 / 评分单元测试
 │  └─ requirements*.txt
 ├─ frontend/                   # React 19 + TypeScript + Vite 控制台
-│  └─ src/{pages,components,styles.css}
+│  ├─ eslint.config.js         # ESLint 10 flat config
+│  ├─ vite.config.ts           # Vite + Vitest 配置
+│  └─ src/{pages,components,styles.css,*.test.ts}
 ├─ docs/
 │  ├─ ARCHITECTURE.md
 │  ├─ INTEGRATION.md
@@ -315,7 +356,7 @@ ModelGuard/
 
 ---
 
-## 11. 已知限制与路线图
+## 12. 已知限制与路线图
 
 - 演示默认使用内置 Mock Target；真实 vLLM / OpenAI Provider 的流式、工具调用与多模态兼容性取决于上游实现，尚未在真实 GPU 环境实测。
 - 评分默认是确定性关键词覆盖；LLM Judge 对 Mock 目标会回退到确定性评分，需要接入真实模型后才有意义。

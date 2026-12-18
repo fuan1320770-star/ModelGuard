@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
@@ -25,10 +25,10 @@ def _parse_ts(value: str | None) -> datetime:
         return utcnow()
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        raise HTTPException(status_code=422, detail=f"Invalid timestamp: {value}")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid timestamp: {value}") from exc
     if parsed.tzinfo:
-        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+        parsed = parsed.astimezone(UTC).replace(tzinfo=None)
     return parsed
 
 
@@ -89,27 +89,12 @@ def get_session(session_id: str, db: Session = Depends(get_db)):
     session = db.get(AuditSession, session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Audit session not found")
-    events = list(
-        db.scalars(
-            select(AuditEvent)
-            .where(AuditEvent.session_id == session_id)
-            .order_by(AuditEvent.ts)
-        )
-    )
+    events = list(db.scalars(select(AuditEvent).where(AuditEvent.session_id == session_id).order_by(AuditEvent.ts)))
     findings = list(
-        db.scalars(
-            select(AuditFinding)
-            .where(AuditFinding.session_id == session_id)
-            .order_by(AuditFinding.created_at)
-        )
+        db.scalars(select(AuditFinding).where(AuditFinding.session_id == session_id).order_by(AuditFinding.created_at))
     )
     traces = list(
-        db.scalars(
-            select(Trace)
-            .where(Trace.session_id == session_id)
-            .order_by(Trace.created_at.desc())
-            .limit(100)
-        )
+        db.scalars(select(Trace).where(Trace.session_id == session_id).order_by(Trace.created_at.desc()).limit(100))
     )
     total_tokens = sum(trace.total_tokens for trace in traces)
     return {
@@ -142,9 +127,7 @@ def audit_stats(db: Session = Depends(get_db)):
     events = db.scalar(select(func.count()).select_from(AuditEvent)) or 0
     findings = db.scalar(select(func.count()).select_from(AuditFinding)) or 0
     by_severity = {
-        severity: db.scalar(
-            select(func.count()).select_from(AuditFinding).where(AuditFinding.severity == severity)
-        )
+        severity: db.scalar(select(func.count()).select_from(AuditFinding).where(AuditFinding.severity == severity))
         or 0
         for severity in ("critical", "high", "medium", "low")
     }

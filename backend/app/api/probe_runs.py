@@ -12,7 +12,8 @@ from ..ids import new_id
 from ..models import ProbeResult, ProbeRun, Provider
 from ..schemas import ProbeRunCreate
 from ..serializers import probe_result_public, probe_run_public
-from ..services.probe_service import build_report, run_probe as execute_probe
+from ..services.probe_service import build_report
+from ..services.probe_service import run_probe as execute_probe
 from ..services.probe_suites import get_suite, list_suites
 from .deps import get_db, get_runtime_settings
 
@@ -70,11 +71,7 @@ def get_run(run_id: str, db: Session = Depends(get_db)):
     run = db.get(ProbeRun, run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Probe run not found")
-    results = list(
-        db.scalars(
-            select(ProbeResult).where(ProbeResult.run_id == run_id).order_by(ProbeResult.case_id)
-        )
-    )
+    results = list(db.scalars(select(ProbeResult).where(ProbeResult.run_id == run_id).order_by(ProbeResult.case_id)))
     data = probe_run_public(run)
     data["suite_detail"] = get_suite(run.suite)
     data["results"] = [probe_result_public(result) for result in results]
@@ -90,11 +87,7 @@ def get_report(
     run = db.get(ProbeRun, run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Probe run not found")
-    results = list(
-        db.scalars(
-            select(ProbeResult).where(ProbeResult.run_id == run_id).order_by(ProbeResult.case_id)
-        )
-    )
+    results = list(db.scalars(select(ProbeResult).where(ProbeResult.run_id == run_id).order_by(ProbeResult.case_id)))
     if format == "json":
         return JSONResponse(
             content={

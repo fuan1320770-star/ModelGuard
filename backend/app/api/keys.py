@@ -16,9 +16,7 @@ router = APIRouter(prefix="/api/keys", tags=["keys"])
 
 @router.get("")
 def list_keys(db: Session = Depends(get_db)):
-    keys = list(
-        db.scalars(select(ApiKey).where(ApiKey.revoked.is_(False)).order_by(ApiKey.created_at))
-    )
+    keys = list(db.scalars(select(ApiKey).where(ApiKey.revoked.is_(False)).order_by(ApiKey.created_at)))
     return {"items": [api_key_public(key) for key in keys]}
 
 
