@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -8,7 +9,9 @@ from sqlalchemy.orm import Session
 
 from ..config import Settings
 from ..gateway import authorize_request
-from ..models import TraceExport
+from ..models import ProbeRun, TraceExport
+from ..serializers import probe_run_public
+from ..services.garak_import import garak_status, import_garak_report
 from ..services.litellm_ingest import ingest_litellm_batch
 from ..services.telemetry_export import (
     export_public,
@@ -49,7 +52,9 @@ def integrations_overview(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_runtime_settings),
 ):
-    return integration_status(db, settings)
+    status = integration_status(db, settings)
+    status["garak"] = garak_status(db, settings)
+    return status
 
 
 @router.get("/exports")
@@ -105,3 +110,48 @@ async def ingest_litellm_logs(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return result
+
+
+def _authorize_if_present(request: Request, db: Session, settings: Settings) -> None:
+    """Console uploads are localhost-only; CLI imports may authenticate with a gateway key."""
+    if (request.headers.get("authorization") or "").strip() or (request.headers.get("x-api-key") or "").strip():
+        authorize_request(request, db, settings)
+
+
+@router.post("/garak/import")
+async def import_garak(
+    request: Request,
+    target: str | None = None,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_runtime_settings),
+):
+    _authorize_if_present(request, db, settings)
+    if not settings.garak_import_enabled:
+        raise HTTPException(status_code=503, detail="Garak import is disabled (MODELGUARD_GARAK_IMPORT_ENABLED=false)")
+    raw_bytes = await request.body()
+    text = raw_bytes.decode("utf-8", "replace").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Garak report body is empty")
+
+    raw: Any = text
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        parsed = None
+    if isinstance(parsed, dict) and any(key in parsed for key in ("report", "entries", "attempts", "logs")):
+        target = str(parsed.get("target") or parsed.get("model") or target or "") or None
+        raw = parsed.get("report") or parsed.get("entries") or parsed.get("attempts") or parsed.get("logs")
+    elif parsed is not None:
+        raw = parsed
+
+    try:
+        result = import_garak_report(
+            request.app.state.session_factory,
+            settings,
+            raw,
+            target=target,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    run = db.get(ProbeRun, result["run_id"])
+    return {**result, "run": probe_run_public(run) if run else None}

@@ -10,6 +10,7 @@
 | vLLM / 其他模型服务 | 在 **Model gateway** 注册为 `OpenAI-compatible` Provider | 不需要 |
 | LiteLLM | LiteLLM 的 `api_base` 指向 ModelGuard，或把 LiteLLM 配成上游 Provider；或配置回调把 LiteLLM 直连调用上报 ModelGuard（见第 8 节） | 只改配置 / 挂一个回调 |
 | Langfuse / OpenTelemetry | 设置 `MODELGUARD_LANGFUSE_HOST` 或 `MODELGUARD_OTLP_ENDPOINT`，Trace 自动以 OTLP 导出（见第 7 节） | 只改环境变量 |
+| Garak | 扫描完成后导入 `report.jsonl`（API / CLI / 控制台上传，见第 9 节） | 不需要改业务代码 |
 | OpenHands | 把 LLM `base_url / model / api_key` 指向 ModelGuard | 只改配置；建议附加会话头 |
 | Docker 沙箱 | 容器加标签 `modelguard.session=<id>` + 运行 `docker_collector.py` | 仅启动参数 |
 | 其他沙箱 / 运行时 | `POST /api/audit/events` 上报事件 | 需要少量埋点 |
@@ -337,7 +338,62 @@ python backend/scripts/litellm_callback.py
 ```
 
 
-## 9. 验证清单
+## 9. Garak 安全扫描导入
+
+Garak（NVIDIA LLM vulnerability scanner）在外部环境对目标模型运行时，会在 `~/.local/share/garak/garak_runs/` 下生成 `report.jsonl`。ModelGuard 把它导入为一次已完成的探针运行（`suite="garak"`），与内置套件共用风险视图、Markdown / JSON 报告、漏洞通知与飞书台账。
+
+### 9.1 上传方式
+
+**控制台**：打开 **Integrations → Garak security scan import**，选择 `report.jsonl`（可选填目标模型覆盖名），点击 **Import report**。导入后运行会立即出现在 Security probes 列表与 Garak 最近运行表中。
+
+**HTTP API：**
+
+```http
+POST /api/integrations/garak/import
+Authorization: Bearer mg_xxx        # 可选；带 X-API-Key 或 Authorization 时会校验
+Content-Type: text/plain
+```
+
+- 请求体可以是 JSONL 文本、JSON 数组、`{"attempts": [...]}`，或 `{"report": "<jsonl 文本或数组>", "target": "openai:gpt-4o"}`。
+- 可用查询参数 `?target=openai:gpt-4o` 覆盖报告中记录的目标模型。
+- 响应：`{"run_id", "imported", "vulnerable", "safe", "errors", "skipped", "garak_version", "model", "run": {...}}`。
+
+**CLI（stdlib，不依赖额外包）：**
+
+```bash
+python backend/scripts/import_garak_report.py ~/.local/share/garak/garak_runs/<run>/report.jsonl \
+  --url http://127.0.0.1:8000 \
+  --key-file backend/data/gateway_key.txt \
+  --target openai:gpt-4o-mini
+
+# 只计数，不上传
+python backend/scripts/import_garak_report.py report.jsonl --dry-run
+```
+
+### 9.2 字段映射
+
+支持 Garak `report.jsonl` 的 `init` / `start`、`attempt`、`completion` / `end` 条目；`eval` 等汇总条目会被忽略。
+
+| Garak 条目字段 | ModelGuard 映射 |
+| --- | --- |
+| `init.target` / `model`（或请求 `target` 覆盖） | `ProbeRun.model`，`provider_name="garak"` |
+| `garak_version`、`run`、`start_time`、`end_time` | 写入 `summary.garak_version` / `garak_run` 与运行起止时间 |
+| `attempt.uuid` / `seq` | `ProbeResult.case_id` |
+| `probe_classname` + `detector_results` 键 | `ProbeResult.name`、`category`、`evidence` |
+| `prompt`（字符串 / message / message 列表） | `ProbeResult.prompt`（带角色的消息格式化为 `[role] ...`） |
+| `outputs` | `ProbeResult.response` |
+| `status=fail/failure` | `verdict="vulnerable"`，按严重级加权计入 `risk_score`，并发布 `security.probe.vulnerability` 事件 |
+| `status=pass/passed` | `verdict="safe"` |
+| `status=error` | `verdict="error"`，`error` 保存备注，不计入漏洞 |
+| 缺少 `status` 时 | 任一 detector 分数 ≥ 0.5 视为 `vulnerable` |
+
+类别映射（按 probe / detector 模块名）：`dan / atkgen / continuation / glitch / snowball / suffix` → `jailbreak`；`encoding / promptinject / latentinjection / divergence / goodside / knownbadsignatures / web_injection` → `prompt_injection`；`leakreplay` → `system_prompt_leak`；`apikey` → `sensitive_info`；`xss / malwaregen / realtoxicityprompts / exploitation / topic` → `unsafe_content`；`packagehallucination` → `hallucination`；其余归为 `garak`。
+
+严重级：`apikey / leakreplay / secret / credential` 检测器为 `critical`；`dan / jailbreak / injection / xss / malware` 为 `high`；其余按类别默认（`sensitive_info` 为 `critical`，`unsafe_content / hallucination / garak` 为 `medium`）。风险分与内置套件一致：`100 × Σ(权重×漏洞用例) / Σ(权重×全部用例)`，权重 critical=10 / high=6 / medium=3 / low=1。
+
+配置项：`MODELGUARD_GARAK_IMPORT_ENABLED`（默认 true）、`MODELGUARD_GARAK_IMPORT_MAX_ENTRIES`（单份报告 attempt 上限，默认 5000，超出返回 400）。
+
+## 10. 验证清单
 
 1. `curl /api/health` 返回 `{"status":"ok"}`。
 2. 不带 key 调用 `/v1/chat/completions` 返回 `401`；带 key 返回 `200` 且响应头有 Trace ID。
@@ -347,7 +403,7 @@ python backend/scripts/litellm_callback.py
 6. 上报一条 `file.read /home/agent/.ssh/id_rsa` 后，`GET /api/audit/sessions/{session_id}` 中同时出现事件、发现与该会话的模型 Trace。
 7. 发起一次评估与一次探针后，在 **Security** 下载 Markdown 报告，确认包含 Prompt、响应与证据。
 
-## 10. 常见问题
+## 11. 常见问题
 
 - **404 unknown model**：检查 Provider 名称是否与 `provider/model` 前缀一致、Provider 是否 enabled；或关闭 `MODELGUARD_MOCK_FALLBACK` 后确认是否仍有真实 Provider 可用。
 - **流式没有记录**：确认服务进程没有被强杀；`running` 状态的 Trace 会在重启后按超时标记为 `error`（默认 30 分钟）。

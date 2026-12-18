@@ -4729,3 +4729,26 @@ a.signal-row:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.garak-import-row {
+  display: grid;
+  grid-template-columns: minmax(220px, 2fr) minmax(180px, 1fr) auto;
+  gap: 12px;
+  align-items: end;
+  margin-bottom: 14px;
+}
+
+.garak-import-row .field {
+  margin: 0;
+}
+
+.garak-import-row input[type="file"] {
+  padding: 7px 10px;
+  font-size: 12px;
+}
+
+@media (max-width: 720px) {
+  .garak-import-row {
+    grid-template-columns: 1fr;
+  }
+}

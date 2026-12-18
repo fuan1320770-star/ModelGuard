@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ChangeEvent } from "react";
 import { Link } from "react-router-dom";
-import { ArrowRight, Copy, Plug, RefreshCw, RotateCcw } from "lucide-react";
+import { ArrowRight, Copy, Plug, RefreshCw, RotateCcw, Upload } from "lucide-react";
 import { api } from "../api";
-import type { IntegrationStatus, TraceExportRecord } from "../types";
+import type { IntegrationStatus, ProbeRun, TraceExportRecord } from "../types";
 import { formatDateTime, relativeTime } from "../format";
 import { PageHeader } from "../components/Layout";
 import { Badge, Notice, StatusBadge } from "../components/Badge";
@@ -18,18 +18,24 @@ export function IntegrationsPage() {
   const toast = useToast();
   const [status, setStatus] = useState<IntegrationStatus | null>(null);
   const [exports, setExports] = useState<TraceExportRecord[]>([]);
+  const [garakRuns, setGarakRuns] = useState<ProbeRun[]>([]);
+  const [garakFile, setGarakFile] = useState<File | null>(null);
+  const [garakTarget, setGarakTarget] = useState("");
+  const [garakImporting, setGarakImporting] = useState(false);
   const [loading, setLoading] = useState(true);
   const [retrying, setRetrying] = useState(false);
 
   const load = async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const [statusResult, exportsResult] = await Promise.all([
+      const [statusResult, exportsResult, runsResult] = await Promise.all([
         api.integrations(),
         api.integrationExports(50),
+        api.probeRuns(),
       ]);
       setStatus(statusResult);
       setExports(exportsResult.items);
+      setGarakRuns(runsResult.items.filter((run) => run.suite === "garak").slice(0, 5));
     } catch (err) {
       toast.push(err instanceof Error ? err.message : t("Failed to load integrations"), "error");
     } finally {
@@ -57,6 +63,36 @@ export function IntegrationsPage() {
       toast.push(err instanceof Error ? err.message : t("Retry failed"), "error");
     } finally {
       setRetrying(false);
+    }
+  };
+
+  const selectGarakFile = (event: ChangeEvent<HTMLInputElement>) => {
+    setGarakFile(event.target.files?.[0] ?? null);
+  };
+
+  const importGarak = async () => {
+    if (!garakFile) {
+      toast.push(t("Choose a Garak report.jsonl file first"), "error");
+      return;
+    }
+    setGarakImporting(true);
+    try {
+      const text = await garakFile.text();
+      const result = await api.importGarakReport(text, garakTarget);
+      toast.push(
+        t("Imported {imported} Garak attempts ({vulnerable} vulnerable)", {
+          imported: result.imported,
+          vulnerable: result.vulnerable,
+        }),
+        "success",
+      );
+      setGarakFile(null);
+      setGarakTarget("");
+      await load(true);
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : t("Garak import failed"), "error");
+    } finally {
+      setGarakImporting(false);
     }
   };
 
@@ -96,6 +132,11 @@ litellm_settings:
     "usage": {"prompt_tokens": 5, "completion_tokens": 1, "total_tokens": 6},
     "metadata": {"session_id": "ses_litellm_01"}
   }'`;
+
+  const garakSnippet = `python backend/scripts/import_garak_report.py report.jsonl \\
+  --url ${origin} \\
+  --key-file backend/data/gateway_key.txt \\
+  --target openai:gpt-4o-mini`;
 
   return (
     <div className="page">
@@ -254,6 +295,103 @@ litellm_settings:
               <CodeBlock code={litellmSnippet} language="python" maxHeight={260} />
               <CodeBlock code={fetchSnippet} language="bash" maxHeight={220} />
             </div>
+          </div>
+
+          <div className="card integration-panel">
+            <div className="card-head">
+              <div>
+                <h2>{t("Garak security scan import")}</h2>
+                <p className="card-sub">
+                  {t(
+                    "Upload a Garak report.jsonl to turn its attempts into a completed probe run with per-case verdicts, risk breakdown, Markdown report and vulnerability alerts.",
+                  )}
+                </p>
+              </div>
+              <Badge tone={status.garak.enabled ? "success" : "muted"} dot>
+                {status.garak.enabled ? t("Enabled") : t("Disabled")}
+              </Badge>
+            </div>
+
+            {status.garak.enabled ? (
+              <>
+                <div className="garak-import-row">
+                  <label className="field">
+                    <span>{t("Report file (report.jsonl or JSON)")}</span>
+                    <input type="file" accept=".jsonl,.json,.txt" onChange={selectGarakFile} />
+                  </label>
+                  <label className="field">
+                    <span>{t("Target model override (optional)")}</span>
+                    <input
+                      value={garakTarget}
+                      onChange={(event) => setGarakTarget(event.target.value)}
+                      placeholder="openai:gpt-4o-mini"
+                    />
+                  </label>
+                  <button
+                    className="btn btn-primary"
+                    onClick={importGarak}
+                    disabled={!garakFile || garakImporting}
+                  >
+                    {garakImporting ? <Spinner /> : <Upload size={14} />} {t("Import report")}
+                  </button>
+                </div>
+                <div className="mini-stats">
+                  <div className="mini-stat">
+                    <span className="mini-stat-value">{status.garak.runs}</span>
+                    <span className="mini-stat-label">{t("Garak runs")}</span>
+                  </div>
+                  <div className="mini-stat">
+                    <span className="mini-stat-value">{status.garak.vulnerable_cases}</span>
+                    <span className="mini-stat-label">{t("Garak vulnerabilities")}</span>
+                  </div>
+                  <div className="mini-stat">
+                    <span className="mini-stat-value">
+                      {status.garak.last_import_at ? relativeTime(status.garak.last_import_at) : t("Never")}
+                    </span>
+                    <span className="mini-stat-label">{t("Last import")}</span>
+                  </div>
+                </div>
+                {garakRuns.length > 0 && (
+                  <div className="table-wrap">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>{t("Target")}</th>
+                          <th>{t("Created")}</th>
+                          <th>{t("Cases")}</th>
+                          <th>{t("Vulnerable")}</th>
+                          <th>{t("Risk score")}</th>
+                          <th />
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {garakRuns.map((run) => (
+                          <tr key={run.id}>
+                            <td>
+                              <span className="mono">{run.model}</span>
+                            </td>
+                            <td className="muted nowrap">{relativeTime(run.created_at)}</td>
+                            <td className="mono">{run.total_cases}</td>
+                            <td className="mono">{run.vulnerable_cases}</td>
+                            <td className="mono">{run.summary?.risk_score ?? 0}</td>
+                            <td>
+                              <Link to={`/security/${run.id}`} className="back-link">
+                                {t("View")} <ArrowRight size={13} />
+                              </Link>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                <CodeBlock code={garakSnippet} language="bash" maxHeight={130} />
+              </>
+            ) : (
+              <Notice tone="info" title={t("Garak import is off")}>
+                {t("Set MODELGUARD_GARAK_IMPORT_ENABLED=true and restart the service to import Garak reports.")}
+              </Notice>
+            )}
           </div>
 
           <div className="card table-card">

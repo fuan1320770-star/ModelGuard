@@ -506,6 +506,25 @@ export interface IntegrationStatus {
     traces: number;
     last_ingested_at: string | null;
   };
+  garak: {
+    enabled: boolean;
+    import_path: string;
+    runs: number;
+    vulnerable_cases: number;
+    last_import_at: string | null;
+  };
+}
+
+export interface GarakImportResult {
+  run_id: string;
+  imported: number;
+  vulnerable: number;
+  safe: number;
+  errors: number;
+  skipped: number;
+  garak_version: string | null;
+  model: string;
+  run: ProbeRun | null;
 }
 
 export interface TraceExportRecord {

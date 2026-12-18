@@ -85,6 +85,10 @@ class Settings(BaseSettings):
     litellm_ingest_enabled: bool = True
     litellm_ingest_max_batch: int = 200
 
+    # Garak report import (POST /api/integrations/garak/import).
+    garak_import_enabled: bool = True
+    garak_import_max_entries: int = 5000
+
     @property
     def resolved_database_url(self) -> str:
         if self.database_url:

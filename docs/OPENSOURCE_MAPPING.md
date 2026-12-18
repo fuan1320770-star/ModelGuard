@@ -64,7 +64,7 @@
 | --- | --- | --- |
 | 1 | 本地平台源码调研，找出可复用功能 | 已明确边界：不重复 OpenHands / 沙箱 / 推理；项目独立存在于 `ModelGuard` 仓库 |
 | 2 | LiteLLM + Langfuse 打通模型监督 | 已实现双向接入：Langfuse / OTLP 导出适配器（Outbox + 重试，`gen_ai.*` / `langfuse.*` 属性）与 LiteLLM 日志回调采集（`POST /api/integrations/litellm/logs` + `litellm_callback.py`，含调用 ID 去重与失败通知）；控制台新增 Integrations 页。真实 Langfuse / LiteLLM 实例部署仍待在有环境的机器上验证，配置见 `INTEGRATION.md` 第 7、8 节 |
-| 3 | Garak 安全探针 | 已内置两套探针套件与报告（与 Garak 能力目标一致）；Garak 本体未部署，适配器为下一步 |
+| 3 | Garak 安全探针 | 已实现 Garak 报告导入适配器：`POST /api/integrations/garak/import` 与 `backend/scripts/import_garak_report.py` 把 `report.jsonl` 的 attempt 转为已完成探针运行（逐用例 verdict、类别 / 严重级、风险分、Markdown 报告与漏洞通知），控制台 Integrations 页支持上传；Garak 本体仍由外部环境运行 |
 | 4 | DeepEval 质量评估 | 已内置数据集、评分、对比（与 DeepEval 能力目标一致）；DeepEval 本体未部署 |
 | 5 | OLO ToolGate 工具权限治理 | 已具备工具调用采集、工具滥用探针、工具参数审计规则；策略引擎 / 人工审批流尚未实现 |
 | 6 | Falco + 沙箱日志运行时审计 | 已实现 Docker 事件 + 资源统计采集与规则引擎，并以真实容器验证；Falco 作为事件源留待扩展 |

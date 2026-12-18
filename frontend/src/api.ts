@@ -7,6 +7,7 @@ import type {
   EvalDataset,
   EvalRun,
   EvalRunDetail,
+  GarakImportResult,
   IntegrationStatus,
   NotificationDelivery,
   TraceExportRecord,
@@ -185,6 +186,14 @@ export const api = {
   integrationExports: (limit = 50) =>
     http<{ items: TraceExportRecord[]; enabled: boolean }>(`/api/integrations/exports?limit=${limit}`),
   retryExports: () => http<{ requeued: number }>("/api/integrations/exports/retry", { method: "POST" }),
+  importGarakReport: (text: string, target?: string) => {
+    const query = target && target.trim() ? `?target=${encodeURIComponent(target.trim())}` : "";
+    return http<GarakImportResult>(`/api/integrations/garak/import${query}`, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: text,
+    });
+  },
 
   seedDemo: (force = false) =>
     http<DemoSeedResult>("/api/demo/seed", { method: "POST", body: JSON.stringify({ force }) }),

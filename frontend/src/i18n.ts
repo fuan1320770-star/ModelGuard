@@ -517,6 +517,25 @@ const ZH: Record<string, string> = {
   "Traces will appear here as soon as model traffic is recorded.": "记录到模型流量后会立即出现在这里。",
   "Configure Langfuse or an OTLP endpoint to start exporting traces.":
     "配置 Langfuse 或 OTLP 端点后即可开始导出调用。",
+
+  // Garak import
+  "Garak security scan import": "Garak 安全扫描导入",
+  "Upload a Garak report.jsonl to turn its attempts into a completed probe run with per-case verdicts, risk breakdown, Markdown report and vulnerability alerts.":
+    "上传 Garak 的 report.jsonl，把每次探测转换为已完成的探针运行：逐用例结论、风险分布、Markdown 报告与漏洞告警。",
+  "Report file (report.jsonl or JSON)": "报告文件（report.jsonl 或 JSON）",
+  "Target model override (optional)": "目标模型覆盖（可选）",
+  "Import report": "导入报告",
+  "Garak runs": "Garak 运行数",
+  "Garak vulnerabilities": "Garak 漏洞用例",
+  "Last import": "最近导入",
+  Cases: "用例数",
+  "Choose a Garak report.jsonl file first": "请先选择 Garak 报告文件",
+  "Imported {imported} Garak attempts ({vulnerable} vulnerable)":
+    "已导入 {imported} 条 Garak 探测（{vulnerable} 条存在漏洞）",
+  "Garak import failed": "Garak 导入失败",
+  "Garak import is off": "Garak 导入未开启",
+  "Set MODELGUARD_GARAK_IMPORT_ENABLED=true and restart the service to import Garak reports.":
+    "设置 MODELGUARD_GARAK_IMPORT_ENABLED=true 并重启服务后即可导入 Garak 报告。",
 };
 
 export const MESSAGES: Record<Language, Record<string, string>> = {
