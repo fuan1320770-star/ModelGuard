@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..config import Settings
@@ -25,6 +26,7 @@ def ingest_event(
     severity: str = "info",
     agent: str | None = None,
     status: str | None = None,
+    idempotency_key: str | None = None,
     settings: Settings | None = None,
     factory: sessionmaker[Session] | None = None,
     notify: bool = True,
@@ -35,6 +37,15 @@ def ingest_event(
     detail = detail or {}
     resolved_execution_id = execution_id or _detail_ref(detail, "execution_id")
     resolved_call_id = tool_call_id or _detail_ref(detail, "tool_call_id") or _detail_ref(detail, "call_id")
+    clean_idem = (idempotency_key or "").strip()[:160] or None
+    if clean_idem:
+        existing_event = db.scalar(
+            select(AuditEvent)
+            .where(AuditEvent.session_id == session_id, AuditEvent.idempotency_key == clean_idem)
+            .limit(1)
+        )
+        if existing_event:
+            return existing_event, []
     session = db.get(AuditSession, session_id)
     if not session:
         session = AuditSession(
@@ -69,6 +80,7 @@ def ingest_event(
         severity=final_severity,
         execution_id=resolved_execution_id,
         tool_call_id=resolved_call_id,
+        idempotency_key=clean_idem,
     )
     db.add(event)
     db.flush()
@@ -93,8 +105,8 @@ def ingest_event(
         and factory is not None
         and apply_kill_switch
         and final_severity == "critical"
-        and source != "sandbox"
-        and event_type != "sandbox.inventory"
+        and source not in {"sandbox", "tool_gate"}
+        and event_type not in {"sandbox.inventory", "tool.governance_anomaly"}
     ):
         db.flush()
         maybe_trigger_kill_switch(
@@ -142,6 +154,24 @@ def ingest_event(
 
     session.event_count += 1
     session.finding_count += len(findings)
+
+    if (
+        settings is not None
+        and settings.session_auto_quarantine_on_critical
+        and not session.quarantined
+        and any(record.severity == "critical" for record in findings)
+    ):
+        from .governance_service import quarantine_session
+
+        crit = next(record for record in findings if record.severity == "critical")
+        quarantine_session(
+            db,
+            session_id,
+            reason=f"Auto-quarantined on critical finding '{crit.rule_id}': {crit.title}",
+            settings=settings,
+            agent=agent or session.agent,
+        )
+
     return event, findings
 
 

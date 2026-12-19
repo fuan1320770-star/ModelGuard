@@ -566,7 +566,7 @@ def test_admission_gate_kill_switch_and_session_control(tmp_path: Path, monkeypa
 
     monkeypatch.setattr(session_control, "run_docker_command", fake_docker)
 
-    app = create_app(make_settings(tmp_path))
+    app = create_app(make_settings(tmp_path, kill_switch_docker_enabled=True))
     with TestClient(app) as client:
         auth = _auth(client)
         snapshot = client.post(

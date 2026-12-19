@@ -26,10 +26,12 @@ import type {
   ProbeRun,
   ProbeSuite,
   Provider,
+  ProviderUsageItem,
   SandboxBaseline,
   SandboxOverview,
   SandboxSnapshot,
   SessionDetail,
+  SessionGovernance,
   SessionLock,
   SessionRisk,
   SystemInfo,
@@ -44,6 +46,7 @@ import type {
   ToolProfile,
   TraceBundle,
   TraceSummary,
+  UserUsageItem,
 } from "./types";
 
 export class ApiError extends Error {
@@ -107,6 +110,11 @@ export const api = {
     );
   },
   traceModels: () => http<{ items: string[] }>("/api/traces/models"),
+  traceUsers: (source?: string) =>
+    http<{ items: UserUsageItem[]; total_users: number }>(
+      source ? `/api/traces/users?source=${encodeURIComponent(source)}` : "/api/traces/users",
+    ),
+  providerUsage: () => http<{ items: ProviderUsageItem[] }>("/api/traces/provider-usage"),
   trace: (id: string) => http<TraceBundle>(`/api/traces/${id}`),
 
   providers: () => http<{ items: Provider[] }>("/api/providers"),
@@ -129,8 +137,23 @@ export const api = {
 
   datasets: () => http<{ items: EvalDataset[] }>("/api/datasets"),
   dataset: (id: string) => http<EvalDataset>(`/api/datasets/${id}`),
-  createDataset: (body: { name: string; description: string; cases: unknown[] }) =>
+  createDataset: (body: { name: string; description: string; cases: unknown[]; kind?: string; version?: string }) =>
     http<EvalDataset>("/api/datasets", { method: "POST", body: JSON.stringify(body) }),
+  importBenchmark: (body: { name: string; benchmark: string; description?: string; payload: unknown }) =>
+    http<EvalDataset>("/api/datasets/import-benchmark", { method: "POST", body: JSON.stringify(body) }),
+  evolveFromFailure: (body: {
+    dataset_id?: string;
+    dataset_name?: string;
+    trace_id?: string;
+    session_id?: string;
+    case_name?: string;
+    expected?: string;
+    extra_forbidden?: string[];
+  }) =>
+    http<{ dataset: EvalDataset; case: Record<string, unknown>; idempotent_replay: boolean }>(
+      "/api/datasets/evolve-from-failure",
+      { method: "POST", body: JSON.stringify(body) },
+    ),
   deleteDataset: (id: string) =>
     http<{ deleted: string }>(`/api/datasets/${id}`, { method: "DELETE" }),
 
@@ -138,6 +161,11 @@ export const api = {
   evalRun: (id: string) => http<EvalRunDetail>(`/api/eval-runs/${id}`),
   createEvalRun: (body: Record<string, unknown>) =>
     http<EvalRun>("/api/eval-runs", { method: "POST", body: JSON.stringify(body) }),
+  reviewEvalResult: (runId: string, resultId: string, verdict: "pass" | "fail", note = "") =>
+    http<import("./types").EvalResult>(`/api/eval-runs/${runId}/results/${resultId}/review`, {
+      method: "POST",
+      body: JSON.stringify({ verdict, note }),
+    }),
   deleteEvalRun: (id: string) =>
     http<{ deleted: string }>(`/api/eval-runs/${id}`, { method: "DELETE" }),
   compareRuns: (left: string, right: string) =>
@@ -153,6 +181,8 @@ export const api = {
 
   auditSessions: () => http<{ items: AuditSession[] }>("/api/audit/sessions"),
   auditSession: (id: string) => http<SessionDetail>(`/api/audit/sessions/${encodeURIComponent(id)}`),
+  sessionGovernance: (id: string) =>
+    http<SessionGovernance>(`/api/audit/sessions/${encodeURIComponent(id)}/governance`),
   auditEvents: (params: Record<string, string | number | undefined> = {}) => {
     const search = new URLSearchParams();
     Object.entries(params).forEach(([key, value]) => {

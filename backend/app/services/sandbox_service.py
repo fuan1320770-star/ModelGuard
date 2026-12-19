@@ -302,7 +302,7 @@ def _normalize_container(raw: dict[str, Any], *, max_env: int = 200, max_mounts:
         network_mode = raw.get("network_mode") or "default"
         read_only_rootfs = bool(raw.get("read_only_rootfs"))
         working_dir = raw.get("working_dir") or ""
-        capabilities = raw.get("capabilities") or []
+        capabilities = raw.get("capabilities") or raw.get("cap_add") or []
         cap_drop = raw.get("cap_drop") or []
         env_raw = raw.get("env") or []
         mounts_raw = raw.get("mounts") or []
@@ -354,10 +354,10 @@ def build_inventory(
         inventory_payload = payload["inventory"]
         raw_container = (
             inventory_payload.get("container")
-            if isinstance(inventory_payload.get("container"), (dict, list))
+            if isinstance(inventory_payload.get("container"), dict | list)
             else inventory_payload
         )
-    elif isinstance(payload.get("container"), (dict, list)):
+    elif isinstance(payload.get("container"), dict | list):
         raw_container = payload["container"]
     if isinstance(raw_container, list):
         if not raw_container:

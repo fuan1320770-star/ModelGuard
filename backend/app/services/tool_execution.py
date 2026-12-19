@@ -7,7 +7,8 @@ ToolGate decision:
 - arguments must hash-match the decision (and approved request) after path
   normalization, so TOCTOU edits between check and execution are detected;
 - approval-gated calls require a claimed, single-use execution token issued by
-  ``POST /api/tool-approvals/{id}/claim``;
+  ``POST /api/tool-approvals/{id}/claim`` (or the approval token returned when an
+  approval is granted) and consumed exactly once;
 - sessions revoked by the admission gate or kill switch cannot execute;
 - executions without a decision, after a deny, with tampered arguments or with
   an invalid/reused token are recorded as ``policy_bypassed`` findings.
@@ -19,6 +20,7 @@ Phases: ``authorize`` verifies before execution and returns ``authorized``;
 from __future__ import annotations
 
 import hashlib
+import hmac
 import secrets
 from datetime import UTC, datetime
 from typing import Any
@@ -36,13 +38,15 @@ from .session_control import active_session_lock
 from .tool_policy import (
     ApprovalConflict,
     ApprovalNotFound,
+    approval_fingerprint,
     canonical_arguments_hash,
     expire_overdue_approvals,
     normalize_arguments,
     normalize_tool_arguments,
 )
 
-EXECUTION_STATUSES = {"started", "succeeded", "failed", "rejected", "blocked", "cancelled"}
+EXECUTION_STATUSES = {"started", "succeeded", "failed", "rejected", "blocked", "cancelled", "timeout"}
+RELIABLE_EXECUTED_STATUSES = {"succeeded", "failed", "timeout"}
 BYPASS_VERIFICATIONS = {
     "unapproved",
     "mismatch",
@@ -66,6 +70,18 @@ REJECT_VERIFICATIONS = {
     "approval_expired",
     "session_revoked",
     "denied",
+}
+VIOLATION_TO_ANOMALY = {
+    "execution_without_decision": "policy_bypassed:missing_decision",
+    "denied_policy_executed": "policy_bypassed:executed_after_deny",
+    "approval_missing": "policy_bypassed:unapproved_execution",
+    "approval_not_approved": "policy_bypassed:unapproved_execution",
+    "approval_arguments_mismatch": "argument_mismatch:tampered_after_approval",
+    "decision_approval_mismatch": "argument_mismatch:tampered_after_approval",
+    "arguments_changed_after_check": "argument_mismatch:tampered_after_decision",
+    "arguments_changed_after_authorize": "argument_mismatch:tampered_after_decision",
+    "execution_token_reused": "approval_replay:already_consumed",
+    "duplicate_execution": "duplicate_execution:same_call_id",
 }
 
 
@@ -110,7 +126,7 @@ def claim_approval_token(
         raise ApprovalNotFound("Tool approval not found")
     if approval.status != "approved":
         raise ApprovalNotApproved(f"Approval is not approved (status={approval.status})")
-    if approval.execution_token_used_at is not None:
+    if approval.execution_token_used_at is not None or approval.consumed_at is not None:
         raise ApprovalConflict("Execution token has already been used")
     if approval.execution_token_hash:
         raise ApprovalConflict("Execution token has already been claimed")
@@ -175,7 +191,7 @@ def _resolve_decision(
                 ToolDecision.tool_name == tool_name[:160],
             )
             .order_by(ToolDecision.created_at.desc())
-            .limit(5)
+            .limit(1)
         )
         if match is not None:
             return match
@@ -216,6 +232,14 @@ def _find_started_execution(
             query = query.where(ToolExecution.approval_id == approval_id)
         return db.scalar(query.order_by(ToolExecution.created_at.desc()).limit(1))
     return None
+
+
+def _token_matches(approval: ToolApproval, execution_token: str) -> bool:
+    if approval.execution_token_hash:
+        return hmac.compare_digest(approval.execution_token_hash, token_hash(execution_token))
+    if approval.execution_token:
+        return hmac.compare_digest(approval.execution_token, execution_token)
+    return False
 
 
 def _verify(
@@ -332,7 +356,7 @@ def _verify(
                     f"Approval {approval.id} requires a single-use execution token.",
                     "high",
                 )
-            elif approval.execution_token_hash != token_hash(execution_token):
+            elif not _token_matches(approval, execution_token):
                 verification = "token_invalid"
                 add(
                     "execution_token_invalid",
@@ -372,7 +396,7 @@ def _verify(
                 select(ToolExecution).where(
                     ToolExecution.tool_call_id == call_id,
                     ToolExecution.executed.is_(True),
-                    ToolExecution.status.in_(["started", "succeeded", "failed"]),
+                    ToolExecution.status.in_(["started", "succeeded", "failed", "timeout"]),
                 )
             )
         )
@@ -395,6 +419,41 @@ def _verify(
     }
 
 
+def _anomaly_codes(violations: list[dict[str, Any]]) -> list[str]:
+    codes: list[str] = []
+    for item in violations:
+        mapped = VIOLATION_TO_ANOMALY.get(str(item.get("code") or ""))
+        if mapped and mapped not in codes:
+            codes.append(mapped)
+    return codes
+
+
+def _response_for_row(
+    row: ToolExecution,
+    *,
+    phase: str,
+    idempotent_replay: bool,
+) -> dict[str, Any]:
+    verified = row.verification in {"verified", "observed"} and not row.bypassed
+    return {
+        "execution_id": row.id,
+        "execution": tool_execution_public(row),
+        "authorized": row.executed and not row.bypassed,
+        "verified": verified,
+        "policy_bypassed": row.bypassed,
+        "verification": row.verification,
+        "violations": row.violations or [],
+        "anomalies": [],
+        "idempotent_replay": idempotent_replay,
+        "decision_id": row.decision_id,
+        "approval_id": row.approval_id,
+        "session_id": row.session_id,
+        "redactions": row.redacted_count,
+        "redaction_kinds": [],
+        "phase": phase,
+    }
+
+
 def report_tool_execution(
     factory: sessionmaker[Session],
     db: Session,
@@ -409,6 +468,7 @@ def report_tool_execution(
     decision_id: str | None = None,
     approval_id: str | None = None,
     execution_token: str | None = None,
+    idempotency_key: str | None = None,
     status: str = "succeeded",
     exit_code: int | None = None,
     duration_ms: int | None = None,
@@ -422,11 +482,17 @@ def report_tool_execution(
     notify: bool = True,
 ) -> dict[str, Any]:
     tool_name = tool_name.strip()
+    clean_idem = (idempotency_key or "").strip()[:160] or None
+    if clean_idem:
+        existing_idem = db.scalar(select(ToolExecution).where(ToolExecution.idempotency_key == clean_idem).limit(1))
+        if existing_idem is not None:
+            return _response_for_row(existing_idem, phase=phase, idempotent_replay=True)
+
     raw_args = normalize_arguments(arguments)
     normalized = normalize_tool_arguments(raw_args, enabled=settings.tool_gate_path_normalization)
     args_hash = canonical_arguments_hash(tool_name, normalized)
     clean_status = (status or "succeeded").strip().lower()
-    if clean_status == "completed":
+    if clean_status in {"completed", "executed", "success"}:
         clean_status = "succeeded"
     if clean_status not in EXECUTION_STATUSES:
         clean_status = "succeeded"
@@ -523,6 +589,12 @@ def report_tool_execution(
         agent or (decision_row.agent if decision_row else None) or (approved_row.agent if approved_row else None)
     )
     resolved_call_id = call_id
+    fingerprint = approval_fingerprint(
+        tool_name,
+        normalized,
+        session_id=resolved_session,
+        agent=resolved_agent,
+    )
 
     summary_result = redact_text(result_summary or "")
     output_result = redact_text((output or "")[:4000])
@@ -534,6 +606,7 @@ def report_tool_execution(
     output_kinds = output_result.kinds
     error_kinds = error_result.kinds
     redaction_kinds = sorted(set(summary_kinds + output_kinds + error_kinds))
+    redaction_count = len(summary_kinds + output_kinds + error_kinds)
 
     if used_existing and existing is not None:
         row = existing
@@ -543,14 +616,17 @@ def report_tool_execution(
         row.duration_ms = duration_ms
         row.result_summary = redacted_summary[:2000]
         row.output_preview = redacted_output[:2000]
+        row.redacted_count = redaction_count
         row.error = redacted_error[:2000] or None
         row.verification = resolved_verification
         row.bypassed = bypassed
         row.violations = violations
         row.finished_at = _parse_ts(finished_at) or now
         row.arguments_hash = args_hash
+        row.arguments_fingerprint = fingerprint
         if violations:
             row.tool_call_id = resolved_call_id or row.tool_call_id
+            row.call_id = resolved_call_id or row.call_id
     else:
         row = ToolExecution(
             id=new_id("tex"),
@@ -561,10 +637,13 @@ def report_tool_execution(
             or (decision_row.approval_id if decision_row else None),
             trace_id=trace_id or (decision_row.trace_id if decision_row else None),
             tool_call_id=call_id,
+            call_id=call_id,
+            idempotency_key=clean_idem,
             tool_name=tool_name[:160],
             arguments=normalized,
             raw_arguments=raw_args,
             arguments_hash=args_hash,
+            arguments_fingerprint=fingerprint,
             status=clean_status
             if phase != "authorize" or verification["verification"] in {"verified", "observed"}
             else "rejected",
@@ -575,6 +654,7 @@ def report_tool_execution(
             duration_ms=duration_ms,
             result_summary=redacted_summary[:2000],
             output_preview=redacted_output[:2000],
+            redacted_count=redaction_count,
             error=redacted_error[:2000] or None,
             verification=resolved_verification,
             bypassed=bypassed,
@@ -582,6 +662,7 @@ def report_tool_execution(
             source=(source or "hook")[:30],
             started_at=_parse_ts(started_at) or now,
             finished_at=_parse_ts(finished_at) or (now if phase != "authorize" else None),
+            executed_at=now,
             created_at=now,
         )
         db.add(row)
@@ -591,7 +672,18 @@ def report_tool_execution(
         row.executed = False
     if verification.get("token_to_consume") and approved_row is not None:
         approved_row.execution_token_used_at = now
+        approved_row.consumed_at = approved_row.consumed_at or now
+        if approved_row.consumed_by_execution_id is None:
+            approved_row.consumed_by_execution_id = row.id
     db.flush()
+
+    anomalies = _anomaly_codes(violations)
+    if (
+        approved_row is not None
+        and approved_row.consumed_by_execution_id not in (None, row.id)
+        and "approval_replay:already_consumed" not in anomalies
+    ):
+        anomalies.append("approval_replay:already_consumed")
 
     if bypassed and resolved_session:
         event_payload = {
@@ -626,6 +718,35 @@ def report_tool_execution(
             db=db,
         )
 
+    if anomalies and resolved_session:
+        from .audit_service import ingest_event
+
+        ingest_event(
+            db,
+            session_id=resolved_session,
+            event_type="tool.governance_anomaly",
+            ts=now,
+            source="tool_gate",
+            actor=resolved_agent or "agent",
+            target=tool_name,
+            detail={
+                "execution_id": row.id,
+                "decision_id": row.decision_id,
+                "approval_id": row.approval_id,
+                "call_id": row.call_id,
+                "anomalies": anomalies,
+                "status": row.status,
+                "exit_code": exit_code,
+            },
+            severity="critical"
+            if any(a.startswith(("policy_bypassed", "argument_mismatch")) for a in anomalies)
+            else "high",
+            agent=resolved_agent,
+            settings=settings,
+            factory=factory,
+            notify=notify,
+        )
+
     authorized = phase != "authorize" or (resolved_verification in {"verified", "observed"} and not bypassed)
     verified = resolved_verification in {"verified", "observed"} and not bypassed
     return {
@@ -636,10 +757,12 @@ def report_tool_execution(
         "policy_bypassed": bypassed,
         "verification": resolved_verification,
         "violations": violations,
+        "anomalies": anomalies,
+        "idempotent_replay": False,
         "decision_id": row.decision_id,
         "approval_id": row.approval_id,
         "session_id": row.session_id,
-        "redactions": len(summary_kinds + output_kinds + error_kinds),
+        "redactions": redaction_count,
         "redaction_kinds": redaction_kinds,
         "phase": phase,
     }

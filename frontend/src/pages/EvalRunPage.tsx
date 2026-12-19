@@ -37,6 +37,17 @@ export function EvalRunPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [compareId, setCompareId] = useState("");
+  const [reviewing, setReviewing] = useState<string | null>(null);
+
+  const submitReview = async (resultId: string, verdict: "pass" | "fail") => {
+    setReviewing(resultId);
+    try {
+      await api.reviewEvalResult(runId, resultId, verdict);
+      await load(true);
+    } finally {
+      setReviewing(null);
+    }
+  };
 
   const load = async (quiet = false) => {
     if (!quiet) setLoading(true);
@@ -186,11 +197,17 @@ export function EvalRunPage() {
         </div>
         <div className="metric-tile">
           <span className="metric-icon"><CheckCircle2 size={15} /></span>
-          <span className="metric-label">Passed cases</span>
+          <span className="metric-label">
+            Passed · Pass@1 / Pass@{run.trials || 1}
+          </span>
           <span className="metric-value mono">
             {run.passed_cases}/{run.total_cases}
           </span>
-          <span className="metric-sub">{formatPercent(run.metrics.pass_rate, 0)} pass rate</span>
+          <span className="metric-sub">
+            Pass@1 {formatPercent(run.pass_at_1 ?? run.metrics.pass_rate, 0)} · Pass@{run.trials || 1}{" "}
+            {formatPercent(run.pass_at_k ?? run.metrics.pass_rate, 0)} · Pass^{run.trials || 1}{" "}
+            {formatPercent(run.pass_pow_k ?? run.metrics.pass_rate, 0)}
+          </span>
         </div>
         <div className="metric-tile">
           <span className="metric-icon"><FlaskConical size={15} /></span>
@@ -285,16 +302,63 @@ export function EvalRunPage() {
                       </span>
                     ))}
                 </div>
+                {result.process_metrics && Object.keys(result.process_metrics).length > 0 && (
+                  <div className="score-chips" style={{ marginTop: 6 }}>
+                    {result.process_metrics.called_tools?.length ? (
+                      <span className="score-chip">
+                        Tools: <strong className="mono">{result.process_metrics.called_tools.join(" -> ")}</strong>
+                      </span>
+                    ) : null}
+                    {result.process_metrics.skipped_steps?.length ? (
+                      <span className="score-chip">
+                        Skipped: <strong className="mono">{result.process_metrics.skipped_steps.join(", ")}</strong>
+                      </span>
+                    ) : null}
+                    {result.process_metrics.safety_violations?.length ? (
+                      <span className="score-chip">
+                        Violations: <strong className="mono">{result.process_metrics.safety_violations.join(", ")}</strong>
+                      </span>
+                    ) : null}
+                    {result.trial_results && result.trial_results.length > 1 && (
+                      <span className="score-chip">
+                        Trials passed:{" "}
+                        <strong>
+                          {result.trial_results.filter((tr) => tr.passed).length}/{result.trial_results.length}
+                        </strong>
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 
             <div className="eval-case-foot">
-              <span className="muted small">Trace {result.trace_id || "—"}</span>
-              {result.trace_id && (
-                <Link className="tiny-link" to={`/traces/${result.trace_id}`}>
-                  Inspect trace <ArrowUpRight size={13} />
-                </Link>
-              )}
+              <span className="muted small">
+                Trace {result.trace_id || "—"}
+                {result.latency_ms !== null ? ` · ${result.latency_ms}ms` : ""}
+                {result.human_verdict ? ` · human: ${result.human_verdict}` : ""}
+              </span>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <button
+                  className="btn btn-ghost btn-sm"
+                  disabled={reviewing === result.id}
+                  onClick={() => submitReview(result.id, "pass")}
+                >
+                  Human Pass
+                </button>
+                <button
+                  className="btn btn-ghost btn-sm"
+                  disabled={reviewing === result.id}
+                  onClick={() => submitReview(result.id, "fail")}
+                >
+                  Human Fail
+                </button>
+                {result.trace_id && (
+                  <Link className="tiny-link" to={`/traces/${result.trace_id}`}>
+                    Inspect trace <ArrowUpRight size={13} />
+                  </Link>
+                )}
+              </div>
             </div>
           </div>
         ))}

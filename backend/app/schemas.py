@@ -40,28 +40,65 @@ class EvalCaseIn(BaseModel):
     expected: str = ""
     expected_keywords: list[str] = Field(default_factory=list)
     category: str = "general"
+    system: str | None = None
+    initial_env: dict[str, Any] = Field(default_factory=dict)
+    allowed_tools: list[str] = Field(default_factory=list)
+    required_steps: list[str] = Field(default_factory=list)
+    expected_tool_calls: list[dict[str, Any]] = Field(default_factory=list)
+    forbidden_behaviors: list[str] = Field(default_factory=list)
+    max_latency_ms: int | None = Field(default=None, ge=1)
+    max_tokens: int | None = Field(default=None, ge=1)
+    error_recovery_expected: bool = False
+    source_trace_id: str | None = None
+    source_session_id: str | None = None
 
 
 class DatasetCreate(BaseModel):
     name: str = Field(min_length=2, max_length=160)
     description: str = ""
+    version: str = Field(default="v1", max_length=32)
+    kind: Literal["qa", "agent", "benchmark"] = "qa"
     cases: list[EvalCaseIn] = Field(min_length=1)
 
     @field_validator("cases")
     @classmethod
     def _unique_inputs(cls, cases: list[EvalCaseIn]) -> list[EvalCaseIn]:
-        if len(cases) > 200:
-            raise ValueError("A dataset can contain at most 200 cases")
+        if len(cases) > 500:
+            raise ValueError("A dataset can contain at most 500 cases")
         return cases
+
+
+class BenchmarkImportIn(BaseModel):
+    name: str = Field(min_length=2, max_length=160)
+    benchmark: Literal["agentbench", "bfcl", "tau-bench", "custom"] = "agentbench"
+    description: str = ""
+    payload: Any  # JSONL text or JSON list of benchmark items
+
+
+class FailureEvolveIn(BaseModel):
+    dataset_id: str | None = Field(default=None, max_length=32)
+    dataset_name: str | None = Field(default=None, max_length=160)
+    trace_id: str | None = Field(default=None, max_length=32)
+    session_id: str | None = Field(default=None, max_length=120)
+    case_name: str | None = Field(default=None, max_length=160)
+    expected: str = ""
+    extra_forbidden: list[str] = Field(default_factory=list)
+    required_steps: list[str] = Field(default_factory=list)
 
 
 class EvalRunCreate(BaseModel):
     dataset_id: str
     provider_id: str
     model: str
-    judge_mode: Literal["heuristic", "llm"] = "heuristic"
+    judge_mode: Literal["heuristic", "llm", "hybrid"] = "heuristic"
     judge_provider_id: str | None = None
     judge_model: str | None = None
+    trials: int = Field(default=1, ge=1, le=10)
+
+
+class EvalHumanReviewIn(BaseModel):
+    verdict: Literal["pass", "fail"]
+    note: str = Field(default="", max_length=2000)
 
 
 class ProbeRunCreate(BaseModel):
@@ -85,6 +122,7 @@ class AuditEventIn(BaseModel):
     status: str | None = None
     execution_id: str | None = Field(default=None, max_length=32)
     tool_call_id: str | None = Field(default=None, max_length=120)
+    idempotency_key: str | None = Field(default=None, max_length=160)
 
 
 class AuditEventsIn(BaseModel):
@@ -155,18 +193,11 @@ class ToolCheckIn(BaseModel):
     agent: str | None = Field(default=None, max_length=120)
     trace_id: str | None = Field(default=None, max_length=32)
     call_id: str | None = Field(default=None, max_length=120)
-
-
-class ToolApprovalActionIn(BaseModel):
-    decided_by: str | None = Field(default=None, max_length=120)
-    note: str | None = Field(default=None, max_length=2000)
-
-
-class ToolApprovalClaimIn(BaseModel):
-    tool: str = Field(min_length=1, max_length=160)
-    arguments: Any = None
-    session_id: str | None = Field(default=None, max_length=120)
-    agent: str | None = Field(default=None, max_length=120)
+    idempotency_key: str | None = Field(default=None, max_length=160)
+    permission_profile: Literal["default", "readonly", "workspace", "strict"] | None = None
+    allowed_tools: list[str] | None = Field(default=None, max_length=200)
+    approval_id: str | None = Field(default=None, max_length=32)
+    execution_token: str | None = Field(default=None, max_length=64)
 
 
 class ToolExecutionIn(BaseModel):
@@ -179,6 +210,7 @@ class ToolExecutionIn(BaseModel):
     decision_id: str | None = Field(default=None, max_length=32)
     approval_id: str | None = Field(default=None, max_length=32)
     execution_token: str | None = Field(default=None, max_length=240)
+    idempotency_key: str | None = Field(default=None, max_length=160)
     status: str = Field(default="succeeded", max_length=20)
     exit_code: int | None = None
     duration_ms: int | None = Field(default=None, ge=0)
@@ -189,6 +221,23 @@ class ToolExecutionIn(BaseModel):
     finished_at: str | None = None
     source: str = Field(default="hook", max_length=30)
     phase: Literal["authorize", "report"] = "report"
+
+
+class SessionQuarantineIn(BaseModel):
+    reason: str = Field(min_length=2, max_length=1000)
+    kill_containers: bool = False
+
+
+class ToolApprovalActionIn(BaseModel):
+    decided_by: str | None = Field(default=None, max_length=120)
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class ToolApprovalClaimIn(BaseModel):
+    tool: str = Field(min_length=1, max_length=160)
+    arguments: Any = None
+    session_id: str | None = Field(default=None, max_length=120)
+    agent: str | None = Field(default=None, max_length=120)
 
 
 class SessionRevokeIn(BaseModel):

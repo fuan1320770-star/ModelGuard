@@ -61,7 +61,9 @@ RISK_STATUSES = (
     "execution_unverified",
 )
 DANGEROUS_SEVERITIES = {"high", "critical"}
-RELIABLE_EXECUTION_STATUSES = {"succeeded", "failed"}
+RELIABLE_EXECUTION_STATUSES = {"succeeded", "executed", "failed", "timeout"}
+SUCCESS_STATUSES = {"succeeded", "executed"}
+FAILED_STATUSES = {"failed", "timeout"}
 MISMATCH_CODES = {
     "arguments_changed_after_check",
     "approval_arguments_mismatch",
@@ -223,7 +225,11 @@ def consistency_issues(
     intent_call_ids = {intent.tool_call_id for intent in intents if intent.tool_call_id}
     execution_by_id = {execution.id: execution for execution in executions}
     event_by_id = {event.id: event for event in events}
-    dangerous_findings = [finding for finding in findings if finding.severity in DANGEROUS_SEVERITIES]
+    dangerous_findings = [
+        finding
+        for finding in findings
+        if finding.severity in DANGEROUS_SEVERITIES and finding.rule_id != "tool-governance-anomaly"
+    ]
     seen_event_ids: set[str] = set()
     for finding in dangerous_findings:
         if finding.event_id in seen_event_ids:
@@ -279,7 +285,11 @@ def consistency_issues(
 
     grouped: dict[str, list[ToolExecution]] = {}
     for execution in executions:
-        if execution.tool_call_id and execution.status in {"started", "succeeded", "failed"} and execution.executed:
+        if (
+            execution.tool_call_id
+            and execution.status in {"started", "succeeded", "executed", "failed", "timeout"}
+            and execution.executed
+        ):
             grouped.setdefault(execution.tool_call_id, []).append(execution)
     for call_id, rows in grouped.items():
         if len(rows) > 1:
@@ -319,7 +329,11 @@ def assess_session(db: Session, session_id: str) -> dict[str, Any]:
         events=events,
         findings=findings,
     )
-    dangerous_findings = [finding for finding in findings if finding.severity in DANGEROUS_SEVERITIES]
+    dangerous_findings = [
+        finding
+        for finding in findings
+        if finding.severity in DANGEROUS_SEVERITIES and finding.rule_id != "tool-governance-anomaly"
+    ]
     critical_snapshot_findings = [
         finding
         for snapshot in snapshots
@@ -360,8 +374,8 @@ def assess_session(db: Session, session_id: str) -> dict[str, Any]:
     reliable_executions = [
         execution for execution in executions if execution.executed and execution.status in RELIABLE_EXECUTION_STATUSES
     ]
-    succeeded_executions = [row for row in reliable_executions if row.status == "succeeded"]
-    failed_executions = [row for row in reliable_executions if row.status == "failed"]
+    succeeded_executions = [row for row in reliable_executions if row.status in SUCCESS_STATUSES]
+    failed_executions = [row for row in reliable_executions if row.status in FAILED_STATUSES]
     active_lock = next((lock for lock in locks if lock.released_at is None), None)
 
     if bypass_executions:
@@ -759,7 +773,7 @@ def session_timeline(db: Session, session_id: str, *, risk: dict[str, Any] | Non
     for execution in rows["executions"]:
         if execution.bypassed or execution.verification in {"mismatch", "token_reused", "denied"}:
             execution_severity = "critical"
-        elif execution.status == "failed":
+        elif execution.status in FAILED_STATUSES:
             execution_severity = "medium"
         else:
             execution_severity = "info"
@@ -933,7 +947,7 @@ def governance_metrics(db: Session) -> dict[str, Any]:
     approved_success = [
         row
         for row in executions
-        if row.approval_id in approved_ids and row.status == "succeeded" and row.executed and not row.bypassed
+        if row.approval_id in approved_ids and row.status in SUCCESS_STATUSES and row.executed and not row.bypassed
     ]
     approval_success_rate = (
         round(len(approved_success) / len(approved_approvals) * 100, 1) if approved_approvals else None

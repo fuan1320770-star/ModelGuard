@@ -6,8 +6,9 @@ from sqlalchemy.orm import Session
 
 from ..ids import new_id
 from ..models import EvalDataset, EvalRun
-from ..schemas import DatasetCreate
+from ..schemas import BenchmarkImportIn, DatasetCreate, FailureEvolveIn
 from ..serializers import dataset_public
+from ..services.eval_service import evolve_dataset_from_failure, parse_benchmark_items
 from .deps import get_db
 
 router = APIRouter(prefix="/api/datasets", tags=["datasets"])
@@ -30,11 +31,58 @@ def create_dataset(payload: DatasetCreate, db: Session = Depends(get_db)):
         id=new_id("evd"),
         name=payload.name,
         description=payload.description,
+        version=payload.version,
+        kind=payload.kind,
         cases=normalized,
     )
     db.add(dataset)
     db.commit()
     return dataset_public(dataset)
+
+
+@router.post("/import-benchmark", status_code=201)
+def import_benchmark(payload: BenchmarkImportIn, db: Session = Depends(get_db)):
+    try:
+        cases = parse_benchmark_items(payload.benchmark, payload.payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    dataset = EvalDataset(
+        id=new_id("evd"),
+        name=payload.name,
+        description=payload.description or f"Imported {payload.benchmark} benchmark ({len(cases)} cases).",
+        version="v1",
+        kind="benchmark",
+        cases=cases,
+    )
+    db.add(dataset)
+    db.commit()
+    return dataset_public(dataset)
+
+
+@router.post("/evolve-from-failure", status_code=201)
+def evolve_from_failure(payload: FailureEvolveIn, db: Session = Depends(get_db)):
+    try:
+        dataset, case, duplicate = evolve_dataset_from_failure(
+            db,
+            dataset_id=payload.dataset_id,
+            dataset_name=payload.dataset_name,
+            trace_id=payload.trace_id,
+            session_id=payload.session_id,
+            case_name=payload.case_name,
+            expected=payload.expected,
+            extra_forbidden=payload.extra_forbidden,
+            required_steps=payload.required_steps,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    db.commit()
+    return {
+        "dataset": dataset_public(dataset),
+        "case": case,
+        "idempotent_replay": duplicate,
+    }
 
 
 @router.get("/{dataset_id}")

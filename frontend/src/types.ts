@@ -22,6 +22,8 @@ export interface ModelStat {
 export interface TraceSummary {
   id: string;
   session_id: string | null;
+  user_id?: string | null;
+  api_key_name?: string | null;
   provider_id: string | null;
   provider_name: string | null;
   model: string;
@@ -34,6 +36,7 @@ export interface TraceSummary {
   cost_usd: number;
   tool_call_count: number;
   created_at: string;
+  input_preview?: string;
   preview: string;
 }
 
@@ -302,6 +305,37 @@ export interface AuditSession {
   finding_count: number;
   started_at: string;
   last_event_at: string;
+}
+
+export interface SessionGovernance {
+  session_id: string;
+  quarantined: boolean;
+  quarantine_reason: string | null;
+  overall_status: string;
+  counts: {
+    traces: number;
+    decisions: number;
+    approvals: number;
+    executions: number;
+    audit_events: number;
+    findings: number;
+    sandbox_snapshots: number;
+    anomalies: number;
+    by_closed_loop_status: Record<string, number>;
+  };
+  calls: Array<{
+    call_id: string | null;
+    trace_id: string | null;
+    tool_name: string;
+    decision_id: string | null;
+    decision: string | null;
+    approval_status: string | null;
+    execution_status: string | null;
+    exit_code: number | null;
+    closed_loop_status: string;
+  }>;
+  anomalies: Array<{ type: string; message: string; trace_id?: string; call_id?: string }>;
+  findings: AuditFinding[];
 }
 
 export interface SessionDetail {
@@ -656,10 +690,58 @@ export interface ApiKey {
   key?: string;
 }
 
+export interface UserUsageItem {
+  user_id: string;
+  api_key_names: string[];
+  requests: number;
+  error_count: number;
+  error_rate: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  cost_usd: number;
+  avg_latency_ms: number | null;
+  last_seen: string | null;
+  models: Array<{
+    model: string;
+    provider_name: string | null;
+    requests: number;
+    total_tokens: number;
+    cost_usd: number;
+  }>;
+  sessions: Array<{
+    session_id: string;
+    requests: number;
+    total_tokens: number;
+    cost_usd: number;
+    error_count: number;
+    models: string[];
+    last_seen: string | null;
+  }>;
+}
+
+export interface ProviderUsageItem {
+  provider_id: string | null;
+  provider_name: string;
+  requests: number;
+  error_count: number;
+  error_rate: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  cost_usd: number;
+  unique_users: number;
+  users: string[];
+  models: Array<{ model: string; requests: number; total_tokens: number; cost_usd: number }>;
+  last_seen: string | null;
+}
+
 export interface EvalDataset {
   id: string;
   name: string;
   description: string;
+  version?: string;
+  kind?: string;
   case_count: number;
   created_at: string;
   updated_at: string;
@@ -678,6 +760,10 @@ export interface EvalRun {
   status: string;
   total_cases: number;
   passed_cases: number;
+  trials?: number;
+  pass_at_1?: number | null;
+  pass_at_k?: number | null;
+  pass_pow_k?: number | null;
   avg_score: number | null;
   metrics: Record<string, number>;
   total_tokens: number;
@@ -695,8 +781,30 @@ export interface EvalResult {
   expected: string;
   output: string;
   scores: Record<string, number>;
+  process_metrics?: {
+    called_tools?: string[];
+    undeclared_tools?: string[];
+    skipped_steps?: string[];
+    safety_violations?: string[];
+    latency_ms?: number;
+    tokens?: number;
+    dimensions?: Record<string, number>;
+  };
+  trial_results?: Array<{
+    trial: number;
+    passed: boolean;
+    score: number;
+    latency_ms: number;
+    tokens: number;
+    tool_calls: string[];
+    safety_violations: string[];
+    trace_id: string | null;
+    error: string | null;
+  }>;
   score: number;
   passed: boolean;
+  human_verdict?: "pass" | "fail" | null;
+  human_note?: string | null;
   latency_ms: number | null;
   trace_id: string | null;
   error: string | null;

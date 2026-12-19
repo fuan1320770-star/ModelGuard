@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from .api.deps import get_db, get_runtime_settings
 from .config import Settings
-from .models import ApiKey, Provider, utcnow
+from .models import ApiKey, AuditSession, Provider, utcnow
 from .security import decrypt_secret, hash_api_key
 from .services import mock_model
 from .services.dlp import redact_payload
@@ -29,9 +29,9 @@ from .services.invoke import (
 router = APIRouter()
 
 
-def authorize_request(request: Request, db: Session, settings: Settings) -> None:
+def authorize_request(request: Request, db: Session, settings: Settings) -> ApiKey | None:
     if settings.allow_anonymous:
-        return
+        return None
     header = request.headers.get("authorization") or ""
     raw = ""
     if header.lower().startswith("bearer "):
@@ -49,6 +49,7 @@ def authorize_request(request: Request, db: Session, settings: Settings) -> None
         raise HTTPException(status_code=401, detail="Invalid or revoked API key")
     key.last_used_at = utcnow()
     db.commit()
+    return key
 
 
 def _model_list(db: Session) -> list[dict[str, Any]]:
@@ -87,7 +88,7 @@ async def chat_completions(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_runtime_settings),
 ):
-    authorize_request(request, db, settings)
+    api_key_row = authorize_request(request, db, settings)
 
     try:
         payload = await request.json()
@@ -115,7 +116,22 @@ async def chat_completions(
         or (payload.get("metadata") or {}).get("session_id")
         or payload.get("user")
     )
-    source_meta = {"app": request.headers.get("x-modelguard-app") or "gateway"}
+    user_id = (
+        (request.headers.get("x-modelguard-user") or "").strip()
+        or str((payload.get("metadata") or {}).get("user_id") or "").strip()
+        or str(payload.get("user") or "").strip()
+        or (api_key_row.name if api_key_row else "")
+        or "anonymous"
+    )[:120]
+    api_key_name = api_key_row.name if api_key_row else None
+    if session_id:
+        audit_session = db.get(AuditSession, str(session_id))
+        if audit_session and audit_session.quarantined:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Session '{session_id}' is quarantined: {audit_session.quarantine_reason or 'security quarantine active'}",
+            )
+    source_meta = {"app": request.headers.get("x-modelguard-app") or "gateway", "user_id": user_id}
     client = request.headers.get("user-agent")
     stream = bool(payload.get("stream"))
     factory = request.app.state.session_factory
@@ -129,6 +145,8 @@ async def chat_completions(
             payload,
             requested_model=requested_model,
             session_id=session_id,
+            user_id=user_id,
+            api_key_name=api_key_name,
             source="gateway",
             source_meta=source_meta,
             client=client,
@@ -157,6 +175,8 @@ async def chat_completions(
         upstream_model=upstream_model,
         payload=payload,
         session_id=session_id,
+        user_id=user_id,
+        api_key_name=api_key_name,
         source="gateway",
         source_meta=source_meta,
         client=client,

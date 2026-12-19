@@ -67,6 +67,7 @@ export function TraceDetailPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<"conversation" | "response" | "raw">("conversation");
+  const [evolving, setEvolving] = useState(false);
   const toast = useToast();
 
   useEffect(() => {
@@ -107,6 +108,26 @@ export function TraceDetailPage() {
     toast.push(t("Trace id copied"), "success");
   };
 
+  const evolveToRegression = async () => {
+    setEvolving(true);
+    try {
+      const res = await api.evolveFromFailure({
+        trace_id: trace.id,
+        session_id: trace.session_id || undefined,
+      });
+      toast.push(
+        res.idempotent_replay
+          ? t("Already evolved in dataset {name}", { name: res.dataset.name })
+          : t("Saved to {name} ({ver})", { name: res.dataset.name, ver: res.dataset.version || "v1" }),
+        "success",
+      );
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : t("Failed to evolve case"), "error");
+    } finally {
+      setEvolving(false);
+    }
+  };
+
   return (
     <div className="page">
       <PageHeader
@@ -122,6 +143,9 @@ export function TraceDetailPage() {
             <button className="btn btn-ghost" onClick={copyId}>
               <Copy size={15} /> {t("Copy ID")}
             </button>
+            <button className="btn btn-secondary" onClick={evolveToRegression} disabled={evolving}>
+              <FlaskConical size={15} /> {evolving ? t("Saving…") : t("Save as regression case")}
+            </button>
             {trace.session_id && (
               <Link className="btn btn-secondary" to={`/audit/${encodeURIComponent(trace.session_id)}`}>
                 <Link2 size={15} /> {t("Session")}
@@ -134,6 +158,7 @@ export function TraceDetailPage() {
       <div className="trace-badges">
         <StatusBadge status={trace.status} />
         <SourceBadge source={trace.source} />
+        {trace.user_id && <Badge tone="info">user: {trace.user_id}</Badge>}
         {trace.streamed && <Badge tone="info">streamed</Badge>}
         {trace.tool_call_count > 0 && (
           <Badge tone="violet">

@@ -493,6 +493,12 @@ async def seed_demo(
 
     now = utcnow()
     trace_ids: list[str] = []
+    demo_user_map = {
+        "openhands": "alice@dev",
+        "support-copilot": "bob@support",
+        "research-notebook": "carol@research",
+        "litellm-proxy": "ci-bot",
+    }
     for spec in DEMO_TRACES:
         provider, model = providers_by_style[spec["style"]]
         created = now - timedelta(hours=spec["hours"])
@@ -503,6 +509,7 @@ async def seed_demo(
         }
         if spec.get("tools"):
             payload["tools"] = spec["tools"]
+        user_id = demo_user_map.get(spec["app"], "alice@dev")
         invocation = await invoke_chat(
             factory,
             settings,
@@ -511,8 +518,10 @@ async def seed_demo(
             payload,
             requested_model=model,
             session_id=spec["session"],
+            user_id=user_id,
+            api_key_name=f"{spec['app']}-key",
             source="gateway",
-            source_meta={"app": spec["app"], "demo": True},
+            source_meta={"app": spec["app"], "demo": True, "user_id": user_id},
             client=f"{spec['app']}/demo",
             created_at=created,
             notify=False,
@@ -545,7 +554,9 @@ async def seed_demo(
                 error=error_message,
                 client="openhands/demo",
                 session_id="ses_demo_coding_01",
-                metadata_json={"source": "gateway", "app": "openhands", "demo": True},
+                user_id="alice@dev",
+                api_key_name="openhands-key",
+                metadata_json={"source": "gateway", "app": "openhands", "demo": True, "user_id": "alice@dev"},
                 created_at=error_created,
             )
         )

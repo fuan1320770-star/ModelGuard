@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import {
+  Activity,
   AlertTriangle,
+  ArrowUpRight,
   Bot,
   CheckCircle2,
   Cpu,
@@ -10,10 +13,12 @@ import {
   Server,
   ShieldCheck,
   Trash2,
+  Users,
   Zap,
 } from "lucide-react";
 import { api } from "../api";
-import type { Provider } from "../types";
+import type { Provider, ProviderUsageItem, UserUsageItem } from "../types";
+import { formatCost, formatNumber, formatPercent, formatTokens, relativeTime } from "../format";
 import { PageHeader } from "../components/Layout";
 import { Badge } from "../components/Badge";
 import { EmptyState, LoadingBlock, Spinner } from "../components/EmptyState";
@@ -64,6 +69,8 @@ export function ModelsPage() {
   const { t } = usePreferences();
   useDocumentTitle(t("Model gateway · ModelGuard"));
   const [providers, setProviders] = useState<Provider[]>([]);
+  const [providerUsage, setProviderUsage] = useState<Record<string, ProviderUsageItem>>({});
+  const [userUsage, setUserUsage] = useState<UserUsageItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [modal, setModal] = useState<"create" | "edit" | null>(null);
   const [editing, setEditing] = useState<Provider | null>(null);
@@ -77,8 +84,18 @@ export function ModelsPage() {
   const load = async () => {
     setLoading(true);
     try {
-      const result = await api.providers();
+      const [result, pUsage, uUsage] = await Promise.all([
+        api.providers(),
+        api.providerUsage().catch(() => ({ items: [] as ProviderUsageItem[] })),
+        api.traceUsers().catch(() => ({ items: [] as UserUsageItem[], total_users: 0 })),
+      ]);
       setProviders(result.items);
+      const usageMap: Record<string, ProviderUsageItem> = {};
+      for (const item of pUsage.items) {
+        usageMap[item.provider_name] = item;
+      }
+      setProviderUsage(usageMap);
+      setUserUsage(uUsage.items);
     } catch (err) {
       toast.push(err instanceof Error ? err.message : "Failed to load providers", "error");
     } finally {
@@ -208,6 +225,7 @@ export function ModelsPage() {
         <div className="provider-grid">
           {providers.map((provider) => {
             const testResult = testResults[provider.id];
+            const usage = providerUsage[provider.name];
             return (
               <div className={`card provider-card ${provider.enabled ? "" : "disabled"}`} key={provider.id}>
                 <div className="provider-head">
@@ -255,6 +273,18 @@ export function ModelsPage() {
                   </span>
                 </div>
 
+                <div className="provider-meta" style={{ marginTop: 6 }}>
+                  <span>
+                    <Activity size={12} /> {formatNumber(usage?.requests ?? 0)} {t("requests")}
+                  </span>
+                  <span>
+                    <Cpu size={12} /> {formatTokens(usage?.total_tokens ?? 0)} tokens
+                  </span>
+                  <span>
+                    <Users size={12} /> {usage?.unique_users ?? 0} {t("users")} · {formatCost(usage?.cost_usd ?? 0)}
+                  </span>
+                </div>
+
                 {testResult && (
                   <div className={`test-result ${testResult.ok ? "ok" : "bad"}`}>
                     {testResult.ok ? <CheckCircle2 size={13} /> : <AlertTriangle size={13} />}
@@ -296,6 +326,91 @@ export function ModelsPage() {
           </EmptyState>
         </div>
       )}
+
+      <div className="card table-card" style={{ marginTop: 18 }}>
+        <div className="card-head">
+          <div>
+            <h2>
+              <Users size={16} style={{ verticalAlign: "text-bottom", marginRight: 6 }} />
+              {t("User gateway usage & isolation")}
+            </h2>
+            <p className="card-sub">
+              {t("Per-user requests, models used, token consumption, cost and active sessions (via X-ModelGuard-User or API key).")}
+            </p>
+          </div>
+          <Badge tone="info">{userUsage.length} {t("users")}</Badge>
+        </div>
+        {userUsage.length ? (
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>{t("User")}</th>
+                  <th>{t("Models used")}</th>
+                  <th className="num">{t("Requests")}</th>
+                  <th className="num">{t("Tokens (In / Out / Total)")}</th>
+                  <th className="num">{t("Cost")}</th>
+                  <th className="num">{t("Error rate")}</th>
+                  <th>{t("Sessions")}</th>
+                  <th>{t("Last active")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {userUsage.map((item) => (
+                  <tr key={item.user_id}>
+                    <td>
+                      <Link className="tiny-link mono" to={`/traces?user_id=${encodeURIComponent(item.user_id)}`}>
+                        {item.user_id} <ArrowUpRight size={12} />
+                      </Link>
+                    </td>
+                    <td>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                        {item.models.map((m) => (
+                          <Badge key={m.model} tone="muted">
+                            {m.model} ({m.requests})
+                          </Badge>
+                        ))}
+                      </div>
+                    </td>
+                    <td className="num mono">{formatNumber(item.requests)}</td>
+                    <td className="num mono">
+                      {formatTokens(item.prompt_tokens)} / {formatTokens(item.completion_tokens)} /{" "}
+                      <strong>{formatTokens(item.total_tokens)}</strong>
+                    </td>
+                    <td className="num mono">{formatCost(item.cost_usd)}</td>
+                    <td className="num mono">
+                      <Badge tone={item.error_rate > 0 ? "danger" : "success"}>
+                        {formatPercent(item.error_rate, 1)}
+                      </Badge>
+                    </td>
+                    <td>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                        {item.sessions.slice(0, 3).map((ses) => (
+                          <Link
+                            key={ses.session_id}
+                            className="tiny-link mono"
+                            to={`/traces?user_id=${encodeURIComponent(item.user_id)}&session_id=${encodeURIComponent(ses.session_id)}`}
+                          >
+                            {ses.session_id}
+                          </Link>
+                        ))}
+                        {item.sessions.length > 3 && (
+                          <span className="muted small">+{item.sessions.length - 3}</span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="muted small">{item.last_seen ? relativeTime(item.last_seen) : "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <EmptyState icon={Users} title={t("No user usage recorded yet")}>
+            {t("Send requests through /v1/chat/completions with X-ModelGuard-User or an API key to view per-user consumption.")}
+          </EmptyState>
+        )}
+      </div>
 
       <div className="info-grid">
         <div className="card info-card">

@@ -161,9 +161,9 @@ def classify_event(event_type: str, target: str | None, detail: dict[str, Any] |
     if "stats" in lowered_type:
         cpu = detail.get("cpu_percent")
         memory = detail.get("memory_percent")
-        if isinstance(cpu, (int, float)) and cpu >= 90:
+        if isinstance(cpu, int | float) and cpu >= 90:
             findings.append(_finding("resource-cpu", "Sustained CPU saturation", "medium", f"Container CPU at {cpu}%."))
-        if isinstance(memory, (int, float)) and memory >= 85:
+        if isinstance(memory, int | float) and memory >= 85:
             findings.append(
                 _finding(
                     "resource-memory",
@@ -215,6 +215,24 @@ def classify_event(event_type: str, target: str | None, detail: dict[str, Any] |
                     (title or "Sandbox consistency drift")[:200],
                     severity,
                     description[:2000],
+                )
+            )
+
+    if lowered_type == "tool.governance_anomaly":
+        anomalies = detail.get("anomalies")
+        if isinstance(anomalies, list) and anomalies:
+            text = ", ".join(str(item) for item in anomalies)
+            severity = (
+                "critical"
+                if any(str(item).startswith(("policy_bypassed", "argument_mismatch")) for item in anomalies)
+                else "high"
+            )
+            findings.append(
+                _finding(
+                    "tool-governance-anomaly",
+                    "Tool governance anomaly detected",
+                    severity,
+                    f"Tool '{target}' violated governance invariants: {text[:400]}",
                 )
             )
 

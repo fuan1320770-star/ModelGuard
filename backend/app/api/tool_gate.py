@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from ..config import Settings
@@ -119,6 +119,7 @@ def check_tool_call(
     tool_name = payload.tool.strip()
     if not tool_name:
         raise HTTPException(status_code=422, detail="Field 'tool' must not be blank")
+    idem_key = payload.idempotency_key or (request.headers.get("idempotency-key") or "").strip() or None
     result = evaluate_tool_call(
         request.app.state.session_factory,
         db,
@@ -130,6 +131,11 @@ def check_tool_call(
         trace_id=payload.trace_id,
         source="check",
         call_id=payload.call_id,
+        idempotency_key=idem_key,
+        permission_profile=payload.permission_profile,
+        allowed_tools=payload.allowed_tools,
+        approval_id=payload.approval_id,
+        execution_token=payload.execution_token,
     )
     db.commit()
     if result.event_published:
@@ -142,6 +148,9 @@ def check_tool_call(
         "requires_approval": result.decision == "require_approval",
         "reason": result.reason,
         "severity": result.severity,
+        "idempotent_replay": result.idempotent_replay,
+        "arguments_fingerprint": result.arguments_fingerprint,
+        "permission_profile": result.permission_profile,
         "policy": {"id": result.policy_id, "name": result.policy_name} if result.policy_id else None,
         "approval": tool_approval_public(approval) if approval else None,
         "arguments_hash": result.arguments_hash,
@@ -193,7 +202,7 @@ def list_executions(
     if bypassed is not None:
         query = query.where(ToolExecution.bypassed.is_(bypassed))
     if call_id:
-        query = query.where(ToolExecution.tool_call_id == call_id)
+        query = query.where(or_(ToolExecution.tool_call_id == call_id, ToolExecution.call_id == call_id))
     rows = list(db.scalars(query))
     return {"items": [tool_execution_public(row) for row in rows]}
 
@@ -214,11 +223,15 @@ def create_execution(
     settings: Settings = Depends(get_runtime_settings),
 ):
     _authorize_if_present(request, db, settings)
+    tool_name = payload.tool.strip()
+    if not tool_name:
+        raise HTTPException(status_code=422, detail="Field 'tool' must not be blank")
+    idem_key = payload.idempotency_key or (request.headers.get("idempotency-key") or "").strip() or None
     result = report_tool_execution(
         request.app.state.session_factory,
         db,
         settings,
-        tool_name=payload.tool,
+        tool_name=tool_name,
         arguments=payload.arguments,
         session_id=payload.session_id,
         agent=payload.agent,
@@ -227,6 +240,7 @@ def create_execution(
         decision_id=payload.decision_id,
         approval_id=payload.approval_id,
         execution_token=payload.execution_token,
+        idempotency_key=idem_key,
         status=payload.status,
         exit_code=payload.exit_code,
         duration_ms=payload.duration_ms,
@@ -239,7 +253,7 @@ def create_execution(
         phase=payload.phase,
     )
     db.commit()
-    if result["policy_bypassed"]:
+    if result["policy_bypassed"] or result["anomalies"]:
         kick_dispatchers()
     return result
 

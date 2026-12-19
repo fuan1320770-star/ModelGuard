@@ -43,11 +43,35 @@ def provider_public(provider: Provider, *, has_key: bool | None = None) -> dict[
     }
 
 
+def _extract_input_preview(request_json: dict[str, Any] | None) -> str:
+    if not isinstance(request_json, dict):
+        return ""
+    messages = request_json.get("messages")
+    if not isinstance(messages, list):
+        return ""
+    for msg in reversed(messages):
+        if isinstance(msg, dict) and msg.get("role") == "user":
+            content = msg.get("content")
+            if isinstance(content, str):
+                return content.strip().replace("\n", " ")[:180]
+            if isinstance(content, list):
+                parts = [
+                    str(part.get("text", ""))
+                    for part in content
+                    if isinstance(part, dict) and part.get("type") == "text"
+                ]
+                return " ".join(parts).strip().replace("\n", " ")[:180]
+    return ""
+
+
 def trace_summary(trace: Trace) -> dict[str, Any]:
     preview = (trace.response_text or trace.error or "").strip().replace("\n", " ")
+    input_preview = _extract_input_preview(trace.request_json)
     return {
         "id": trace.id,
         "session_id": trace.session_id,
+        "user_id": trace.user_id,
+        "api_key_name": trace.api_key_name,
         "provider_id": trace.provider_id,
         "provider_name": trace.provider_name,
         "model": trace.model,
@@ -60,6 +84,7 @@ def trace_summary(trace: Trace) -> dict[str, Any]:
         "cost_usd": trace.cost_usd,
         "tool_call_count": trace.tool_call_count,
         "created_at": iso(trace.created_at),
+        "input_preview": input_preview,
         "preview": preview[:180],
     }
 
@@ -90,6 +115,8 @@ def dataset_public(dataset: EvalDataset, *, with_cases: bool = True) -> dict[str
         "id": dataset.id,
         "name": dataset.name,
         "description": dataset.description,
+        "version": dataset.version or "v1",
+        "kind": dataset.kind or "qa",
         "case_count": len(dataset.cases or []),
         "created_at": iso(dataset.created_at),
         "updated_at": iso(dataset.updated_at),
@@ -112,6 +139,10 @@ def eval_run_public(run: EvalRun, *, dataset_name: str | None = None) -> dict[st
         "status": run.status,
         "total_cases": run.total_cases,
         "passed_cases": run.passed_cases,
+        "trials": run.trials or 1,
+        "pass_at_1": run.pass_at_1,
+        "pass_at_k": run.pass_at_k,
+        "pass_pow_k": run.pass_pow_k,
         "avg_score": run.avg_score,
         "metrics": run.metrics or {},
         "total_tokens": run.total_tokens,
@@ -132,8 +163,12 @@ def eval_result_public(result: EvalResult) -> dict[str, Any]:
         "expected": result.expected,
         "output": result.output,
         "scores": result.scores or {},
+        "process_metrics": result.process_metrics or {},
+        "trial_results": result.trial_results or [],
         "score": result.score,
         "passed": result.passed,
+        "human_verdict": result.human_verdict,
+        "human_note": result.human_note,
         "latency_ms": result.latency_ms,
         "trace_id": result.trace_id,
         "error": result.error,
@@ -185,6 +220,9 @@ def audit_session_public(session: AuditSession) -> dict[str, Any]:
         "finding_count": session.finding_count,
         "started_at": iso(session.started_at),
         "last_event_at": iso(session.last_event_at),
+        "quarantined": bool(session.quarantined),
+        "quarantine_reason": session.quarantine_reason,
+        "quarantined_at": iso(session.quarantined_at),
     }
 
 
@@ -277,6 +315,7 @@ def tool_approval_public(approval: ToolApproval) -> dict[str, Any]:
         "arguments": approval.arguments or {},
         "raw_arguments": approval.raw_arguments or {},
         "arguments_hash": approval.arguments_hash or approval.fingerprint,
+        "fingerprint": approval.fingerprint,
         "policy_id": approval.policy_id,
         "policy_name": approval.policy_name,
         "severity": approval.severity,
@@ -291,6 +330,9 @@ def tool_approval_public(approval: ToolApproval) -> dict[str, Any]:
         "decided_at": iso(approval.decided_at),
         "decided_by": approval.decided_by,
         "decision_note": approval.decision_note,
+        "execution_token": approval.execution_token if approval.status == "approved" else None,
+        "consumed_at": iso(approval.consumed_at),
+        "consumed_by_execution_id": approval.consumed_by_execution_id,
     }
 
 
@@ -316,6 +358,9 @@ def tool_decision_public(decision: ToolDecision, *, approval_status: str | None 
         "source": decision.source,
         "call_id": decision.call_id,
         "latency_ms": decision.latency_ms,
+        "idempotency_key": decision.idempotency_key,
+        "arguments_fingerprint": decision.arguments_fingerprint,
+        "permission_profile": decision.permission_profile,
         "created_at": iso(decision.created_at),
     }
 
@@ -344,14 +389,17 @@ def tool_execution_public(execution: ToolExecution) -> dict[str, Any]:
         "id": execution.id,
         "session_id": execution.session_id,
         "agent": execution.agent,
+        "trace_id": execution.trace_id,
         "decision_id": execution.decision_id,
         "approval_id": execution.approval_id,
-        "trace_id": execution.trace_id,
-        "tool_call_id": execution.tool_call_id,
+        "call_id": execution.call_id or execution.tool_call_id,
+        "tool_call_id": execution.tool_call_id or execution.call_id,
+        "idempotency_key": execution.idempotency_key,
         "tool_name": execution.tool_name,
         "arguments": execution.arguments or {},
         "raw_arguments": execution.raw_arguments or {},
-        "arguments_hash": execution.arguments_hash,
+        "arguments_hash": execution.arguments_hash or execution.arguments_fingerprint,
+        "arguments_fingerprint": execution.arguments_fingerprint or execution.arguments_hash,
         "status": execution.status,
         "executed": execution.executed,
         "exit_code": execution.exit_code,
@@ -359,12 +407,14 @@ def tool_execution_public(execution: ToolExecution) -> dict[str, Any]:
         "result_summary": execution.result_summary,
         "output_preview": execution.output_preview,
         "error": execution.error,
+        "redacted_count": execution.redacted_count,
         "verification": execution.verification,
         "bypassed": execution.bypassed,
         "violations": execution.violations or [],
         "source": execution.source,
         "started_at": iso(execution.started_at),
         "finished_at": iso(execution.finished_at),
+        "executed_at": iso(execution.executed_at),
         "created_at": iso(execution.created_at),
     }
 
