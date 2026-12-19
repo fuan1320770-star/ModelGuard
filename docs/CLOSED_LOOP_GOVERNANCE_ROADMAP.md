@@ -515,4 +515,23 @@ trace_success_rate
 - 保留测试结果与原始审计证据
 - 更新系统架构图与验证报告
 
-当前文档仅定义技术实施方案，不包含尚未实测的性能、安全或准确率数据。实测指标将在阶段五完成后统一记录至 `docs/VALIDATION.md`。
+当前文档定义技术实施方案；实测指标与验证证据记录在 `docs/VALIDATION.md` 第 9.8 节。
+
+## 10. 实施状态（2026-12-20）
+
+本方案的闭环治理已在仓库内落地，并与同期 `origin/main` 上的并行治理加固实现合并为一套统一实现：
+
+- **数据与模型**：`ToolIntent`、`ToolDecision`、`ToolApproval`、`ToolExecution`、`SessionLock`、`KillSwitchAction`、`BoundaryExperiment` 均已落库；`ToolExecution` 记录 `call_id` / `tool_call_id` / `idempotency_key` / `arguments_hash` / `arguments_fingerprint` / `status` / `verified` / `bypassed` / `violations` / `redacted_count` / `executed_at` 等字段。
+- **接口**：`/api/tool-gate/check|executions|profiles|decisions|overview`、`/api/tool-approvals/{id}/claim`、`/api/closed-loop/overview|metrics|sessions/{id}/risk|timeline|control|revoke|release|kill-switch/actions|experiments|experiments/simulate`、`/api/audit/sessions/{id}/governance|quarantine|release` 均已可用。
+- **风险状态**：`approved_executed` / `blocked` / `require_approval` / `runtime_detected` / `policy_bypassed` 等状态与「意图 → 决策 → 执行 → 沙箱 / 运行时 → 风险结论」时间线已实现，状态词表兼容 `succeeded` / `executed` / `timeout` / `failed` / `blocked`。
+- **防护机制**：路径归一化、只读 / 工作区 / 严格权限档位与任务阶段档位、`allowed_tools`、`Idempotency-Key`、审批参数哈希、一次性执行令牌、执行回执校验、准入网关自动锁会话、会话撤销 / 隔离 / 释放、kill switch（默认仅吊销、Docker 动作默认关闭）、DLP 脱敏、`tool.governance_anomaly` 审计事件与 `tool.policy.bypassed` 通知。
+- **脚本**：`agent_hook.py`、`tool_gate_hook.py`、`boundary_probe.py`、`baseline_benchmark.py`、`benchmark_governance.py`。
+- **控制台**：`/closed-loop` 页面、会话 `GovernanceTimeline`、Traces 用户卡片与会话侧滑详情，中英文文案齐全。
+- **验证**：79 个后端 pytest 用例通过（含闭环治理 7、治理加固 5、用户用量 / Agent 轨迹评估 3）；`smoke_test.py` 第 16 步 38 项闭环检查通过，完整冒烟 128 项；Ruff lint / format 与 `npm run check` 通过。详见 `docs/VALIDATION.md` 第 1、9.8 节。
+
+**仍未完成（需要真实环境）**：
+
+- 在真实 OpenHands / MCP 运行时中接入 `agent_hook.py` / `tool_gate_hook.py`，验证 Agent 遵守 `allow` / `deny` / `require_approval` 决策并完成执行上报；
+- 对真实 Docker 容器运行 `boundary_probe.py --mode docker`，记录「未硬化 vs 硬化」真实越界成功率；
+- 在明确需要容器级熔断时开启 `MODELGUARD_KILL_SWITCH_DOCKER_ENABLED=true`，验证 Docker `pause` / `kill` 动作与时序；
+- 在真实 Falco 部署下验证 critical 告警触发 kill switch 的端到端延迟与误报率。

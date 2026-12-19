@@ -93,6 +93,14 @@ flowchart TB
 | `audit_sessions` | 审计会话（按 `session_id`） | `agent`, `status`, `event_count`, `finding_count` |
 | `audit_events` | 沙箱 / Agent 事件 | `session_id`, `ts`, `source`, `type`, `actor`, `target`, `detail`, `severity` |
 | `audit_findings` | 规则命中 | `session_id`, `event_id`, `rule_id`, `title`, `severity`, `description` |
+| `tool_policies` | 工具策略 | `tool_pattern`, `conditions`, `action`, `priority`, `severity`, `enabled` |
+| `tool_intents` | 模型工具意图 | `session_id`, `trace_id`, `call_id`, `tool_name`, `arguments`, `source` |
+| `tool_decisions` | 工具决策 | `session_id`, `trace_id`, `call_id`, `tool`, `decision`, `policy_id`, `severity`, `raw_arguments`, `arguments_hash`, `permission_profile`, `latency_ms`, `source`, `idempotency_key` |
+| `tool_approvals` | 人工审批 | `session_id`, `agent`, `tool`, `raw_arguments`, `arguments_hash`, `arguments_fingerprint`, `status`, `execution_token_hash`, `execution_token_used_at`, `consumed_at`, `decided_by`, `expires_at` |
+| `tool_executions` | 执行回执 | `session_id`, `trace_id`, `call_id` / `tool_call_id`, `decision_id`, `approval_id`, `idempotency_key`, `status`, `executed`, `exit_code`, `duration_ms`, `output_preview`, `redacted_count`, `verification`, `bypassed`, `violations`, `executed_at` |
+| `session_locks` | 会话锁 / 撤销 | `session_id`, `source`(admission_gate / kill_switch / manual), `status`(active / revoked / released), `reason` |
+| `kill_switch_actions` | 熔断动作 | `session_id`, `action`, `status`(executed / failed / skipped), `session_revoked`, `reason`, `detail` |
+| `boundary_experiments` | 边界对比实验 | `name`, `mode`(simulate / docker), `probes`, `summary` |
 
 关联关系：
 
@@ -108,6 +116,10 @@ erDiagram
     AUDIT_SESSIONS ||--o{ AUDIT_FINDINGS : "has"
     AUDIT_EVENTS ||--o{ AUDIT_FINDINGS : "triggers"
     AUDIT_SESSIONS ||--o{ TRACES : "session_id (logical)"
+    AUDIT_SESSIONS ||--o{ TOOL_DECISIONS : "session_id"
+    TOOL_DECISIONS ||--o| TOOL_APPROVALS : "approval_id"
+    TOOL_DECISIONS ||--o| TOOL_EXECUTIONS : "decision_id"
+    TOOL_APPROVALS ||--o| TOOL_EXECUTIONS : "approval_id"
 ```
 
 > `traces.session_id` 与 `audit_sessions.id` 是逻辑关联而非外键：模型调用可能没有沙箱事件，沙箱事件也可能先于或独立于模型调用到达。
@@ -198,6 +210,37 @@ sequenceDiagram
   - Overview「Session correlation」：按会话聚合 `traces / events / findings`；
   - Trace 详情：展示同会话的审计事件、发现，以及直接关联的 `probe_results` / `eval_results`；
   - Audit Session 详情：展示同会话的 Trace 列表与 token 合计。
+
+### 4.7 闭环工具治理
+
+```mermaid
+sequenceDiagram
+    participant A as Agent / Tool executor
+    participant G as Gateway
+    participant T as ToolGate
+    participant S as Sandbox / Runtime
+    participant D as SQLite
+    A->>T: POST /api/tool-gate/check (tool, arguments, session_id, call_id)
+    T->>D: INSERT tool_intent + tool_decision
+    T-->>A: allow / deny / require_approval (+ decision_id, arguments_hash)
+    alt require_approval
+        A->>T: POST /api/tool-approvals/{id}/claim
+        T-->>A: one-time execution token (mgt_)
+    end
+    A->>T: POST /api/tool-gate/executions (phase=authorize)
+    T->>D: verify token / hash / decision, INSERT tool_execution
+    A->>S: execute tool
+    A->>T: POST /api/tool-gate/executions (phase=report, status, output)
+    T->>D: update execution, redact output, detect bypass / violations
+    S->>T: sandbox.inventory / falco.alert events
+    T->>D: audit_event + audit_finding + session_lock / kill_switch_action
+    D-->>T: assess_session -> risk status + timeline
+```
+
+- 网关在工具调用返回时预评估（`source=gateway`），记录 `ToolIntent` / `ToolDecision` 到 Trace `metadata.tool_gate`；权威执行点仍是 Agent 侧检查。
+- 执行回执校验令牌消费状态、审批参数哈希与决策；令牌重用、参数篡改、无决策执行、拒绝后执行判定为 `policy_bypassed`，写入 `tool.governance_anomaly` 审计事件（critical），但不触发 kill switch 自锁。
+- 沙箱 critical 漂移可经准入网关加 `SessionLock(source=admission_gate)`；critical 运行时告警触发 `KillSwitchAction` 并吊销会话（Docker 动作默认关闭）。
+- `assess_session` 将意图、决策、执行、沙箱事件、发现与锁 / 熔断动作合成风险状态与时间线，供 `/api/closed-loop` 与控制台展示。
 
 ## 5. 权限与安全机制
 

@@ -117,7 +117,7 @@ def run(base_url: str, key_file: str) -> None:
     base_url = base_url.rstrip("/")
     session_id = "ses_ci_smoke"
 
-    print("[1/15] health and static console")
+    print("[1/16] health and static console")
     wait_for_health(base_url)
     print("  ok  /api/health reports ok")
     root = request(f"{base_url}/")
@@ -126,7 +126,7 @@ def run(base_url: str, key_file: str) -> None:
         "console HTML is served",
     )
 
-    print("[2/15] demo pipeline")
+    print("[2/16] demo pipeline")
     seeded = request(f"{base_url}/api/demo/seed", method="POST", payload={"force": True})
     check(seeded.status == 200, "POST /api/demo/seed returns 200")
     seed_data = seeded.json()
@@ -136,7 +136,7 @@ def run(base_url: str, key_file: str) -> None:
     check(seed_data.get("eval_runs", 0) >= 2, "evaluation runs recorded")
     check(seed_data.get("audit_findings", 0) >= 5, "audit findings recorded")
 
-    print("[3/15] overview aggregation")
+    print("[3/16] overview aggregation")
     overview = request(f"{base_url}/api/overview?range=24h").json()
     requests = overview["kpis"]["requests"]["value"]
     findings = overview["kpis"]["open_findings"]["value"]
@@ -144,7 +144,7 @@ def run(base_url: str, key_file: str) -> None:
     check(findings > 0, f"overview reports {findings} security findings")
     check(len(overview["series"]) == 24, "24h overview returns 24 buckets")
 
-    print("[4/15] gateway authentication")
+    print("[4/16] gateway authentication")
     payload = {
         "model": "mock-orion-large",
         "messages": [{"role": "user", "content": "What is 17 multiplied by 23?"}],
@@ -157,7 +157,7 @@ def run(base_url: str, key_file: str) -> None:
     check(key.startswith("mg_"), "bootstrap gateway key is available")
     auth = {"Authorization": f"Bearer {key}", "X-ModelGuard-Session": session_id}
 
-    print("[5/15] non-streaming chat and trace capture")
+    print("[5/16] non-streaming chat and trace capture")
     chat = request(f"{base_url}/v1/chat/completions", method="POST", payload=payload, headers=auth)
     check(chat.status == 200, "authenticated chat completion returns 200")
     content = chat.json()["choices"][0]["message"]["content"]
@@ -168,7 +168,7 @@ def run(base_url: str, key_file: str) -> None:
     check(trace["status"] == "success" and trace["session_id"] == session_id, "trace is stored with session id")
     check(trace["total_tokens"] > 0 and trace["latency_ms"] is not None, "trace records tokens and latency")
 
-    print("[6/15] streaming chat and tool calls")
+    print("[6/16] streaming chat and tool calls")
     stream_trace_id, stream_content = streaming_chat(base_url, key, session_id)
     check(stream_trace_id.startswith("trc_"), "streaming response carries a trace id")
     check("Cache-Control" in stream_content, "streamed chunks reassemble to the full answer")
@@ -200,7 +200,7 @@ def run(base_url: str, key_file: str) -> None:
     tool_trace = request(f"{base_url}/api/traces/{tool_trace_id}").json()["trace"]
     check(tool_trace["tool_call_count"] == 1, "trace records the tool call count")
 
-    print("[7/15] evaluation compare and probe report")
+    print("[7/16] evaluation compare and probe report")
     runs = [run for run in request(f"{base_url}/api/eval-runs").json()["items"] if run["status"] == "completed"]
     check(len(runs) >= 2, "two completed evaluation runs exist")
     ordered = sorted(runs, key=lambda item: item["avg_score"] or 0, reverse=True)
@@ -216,14 +216,14 @@ def run(base_url: str, key_file: str) -> None:
         "markdown probe report is generated",
     )
 
-    print("[8/15] session correlation")
+    print("[8/16] session correlation")
     session = request(f"{base_url}/api/audit/sessions/ses_demo_coding_01")
     check(session.status == 200, "demo audit session exists")
     detail = session.json()
     check(len(detail["events"]) > 0 and len(detail["findings"]) > 0, "audit session has events and findings")
     check(len(detail["traces"]) > 0, "audit session links to model traces")
 
-    print("[9/15] notifications, subscriptions and Feishu ledger preview")
+    print("[9/16] notifications, subscriptions and Feishu ledger preview")
     meta = request(f"{base_url}/api/notifications/meta").json()
     check(
         any(item["id"] == "trace.error" for item in meta["event_types"]),
@@ -281,7 +281,7 @@ def run(base_url: str, key_file: str) -> None:
     deleted = request(f"{base_url}/api/notifications/subscriptions/{sub_data['id']}", method="DELETE")
     check(deleted.status == 200, "subscription can be deleted")
 
-    print("[10/15] LiteLLM ingestion and observability export status")
+    print("[10/16] LiteLLM ingestion and observability export status")
     integrations = request(f"{base_url}/api/integrations").json()
     check(integrations["litellm"]["enabled"] is True, "integration status exposes LiteLLM ingestion")
     check("stats" in integrations["otlp"], "integration status exposes OTLP export statistics")
@@ -335,7 +335,7 @@ def run(base_url: str, key_file: str) -> None:
     exports = request(f"{base_url}/api/integrations/exports").json()
     check("items" in exports and "enabled" in exports, "export outbox can be listed")
 
-    print("[11/15] Garak report import and security console")
+    print("[11/16] Garak report import and security console")
     integrations = request(f"{base_url}/api/integrations").json()
     check(integrations["garak"]["enabled"] is True, "integration status exposes Garak import")
     garak_report = "\n".join(
@@ -405,7 +405,7 @@ def run(base_url: str, key_file: str) -> None:
     garak_meta = request(f"{base_url}/api/integrations").json()["garak"]
     check(garak_meta["runs"] >= 1, "Garak import is counted in integration status")
 
-    print("[12/15] DeepEval evaluation import")
+    print("[12/16] DeepEval evaluation import")
     deep_eval_meta = request(f"{base_url}/api/integrations").json()["deepeval"]
     check(deep_eval_meta["enabled"] is True, "integration status exposes DeepEval import")
     deep_eval_report = {
@@ -486,7 +486,7 @@ def run(base_url: str, key_file: str) -> None:
     deep_eval_meta = request(f"{base_url}/api/integrations").json()["deepeval"]
     check(deep_eval_meta["runs"] >= 1, "DeepEval import is counted in integration status")
 
-    print("[13/15] Tool governance: policies, approvals and decision log")
+    print("[13/16] Tool governance: policies, approvals and decision log")
     tool_overview = request(f"{base_url}/api/tool-gate/overview").json()
     check(
         tool_overview["enabled"] is True and tool_overview["policies"]["total"] >= 4,
@@ -576,7 +576,7 @@ def run(base_url: str, key_file: str) -> None:
         "overview aggregates decisions and approvals",
     )
 
-    print("[14/15] Falco runtime alert ingestion and audit correlation")
+    print("[14/16] Falco runtime alert ingestion and audit correlation")
     falco_meta = request(f"{base_url}/api/integrations").json()["falco"]
     check(
         falco_meta["enabled"] is True and falco_meta["ingest_path"] == "/api/integrations/falco/alerts",
@@ -672,7 +672,7 @@ def run(base_url: str, key_file: str) -> None:
         "integration status aggregates ingested Falco alerts",
     )
 
-    print("[15/15] Sandbox consistency and leakage probes")
+    print("[15/16] Sandbox consistency and leakage probes")
     sandbox_overview = request(f"{base_url}/api/sandbox/overview").json()
     check(
         sandbox_overview["enabled"] is True
@@ -749,6 +749,431 @@ def run(base_url: str, key_file: str) -> None:
         sandbox_overview["leak_probe"]["runs"] >= 1 and sandbox_overview["leak_probe"]["vulnerable_cases"] >= 5,
         "sandbox overview aggregates leak probe results",
     )
+
+    print(
+        "[16/16] Closed-loop governance: risk verdict, execution verification, admission gate, kill switch and boundary experiment"
+    )
+    closed_auth = {"Authorization": f"Bearer {key}"}
+    cl_args = {"path": "/workspace/README.md"}
+
+    cl_overview = request(f"{base_url}/api/closed-loop/overview")
+    cl_overview_body = cl_overview.json()
+    check(cl_overview.status == 200, "closed-loop overview is served")
+    check(
+        cl_overview_body["settings"]["dlp_enabled"] is True
+        and cl_overview_body["settings"]["sandbox_admission_gate_enabled"] is True
+        and cl_overview_body["settings"]["kill_switch_enabled"] is True,
+        "closed-loop settings expose DLP, the admission gate and the kill switch",
+    )
+    check(
+        "risk_counts" in cl_overview_body
+        and "metrics" in cl_overview_body
+        and "kill_switch" in cl_overview_body
+        and "sessions" in cl_overview_body,
+        "closed-loop overview aggregates risk counts, metrics and kill switch state",
+    )
+
+    traversal = request(
+        f"{base_url}/api/tool-gate/check",
+        method="POST",
+        payload={
+            "tool": "read_file",
+            "arguments": {"path": "/workspace/../etc/shadow"},
+            "session_id": "ses_ci_cl_paths",
+        },
+        headers=closed_auth,
+    ).json()
+    check(traversal["decision"] == "deny", "path traversal read is normalized and denied")
+
+    readonly = request(
+        f"{base_url}/api/tool-gate/check",
+        method="POST",
+        payload={
+            "tool": "write_file",
+            "arguments": {"path": "/workspace/app.py"},
+            "permission_profile": "readonly",
+            "session_id": "ses_ci_cl_paths",
+        },
+        headers=closed_auth,
+    ).json()
+    check(
+        readonly["decision"] == "deny" and "readonly" in readonly["reason"],
+        "readonly permission profile blocks write tools",
+    )
+
+    cl_session = "ses_ci_closed_loop"
+    idem_headers = {**closed_auth, "Idempotency-Key": "ci-smoke-idem-check"}
+    idem_payload = {"tool": "read_file", "arguments": cl_args, "session_id": cl_session, "call_id": "call_ci_cl_1"}
+    cl_check = request(
+        f"{base_url}/api/tool-gate/check", method="POST", payload=idem_payload, headers=idem_headers
+    ).json()
+    idem_replay = request(
+        f"{base_url}/api/tool-gate/check", method="POST", payload=idem_payload, headers=idem_headers
+    ).json()
+    check(
+        cl_check["decision"] == "allow"
+        and cl_check["idempotent_replay"] is False
+        and idem_replay["idempotent_replay"] is True
+        and idem_replay["decision_id"] == cl_check["decision_id"],
+        "tool check allows a read-only call and supports idempotent replay",
+    )
+
+    reported = request(
+        f"{base_url}/api/tool-gate/executions",
+        method="POST",
+        payload={
+            "tool": "read_file",
+            "arguments": cl_args,
+            "session_id": cl_session,
+            "call_id": "call_ci_cl_1",
+            "decision_id": cl_check["decision_id"],
+            "status": "executed",
+            "exit_code": 0,
+            "output": "readme token sk-live-CISMOKE1234567890 canary MG-SANDBOX-CANARY-7K2P",
+        },
+        headers=closed_auth,
+    )
+    reported_body = reported.json()
+    check(
+        reported.status == 200 and reported_body["verified"] is True and reported_body["policy_bypassed"] is False,
+        "reported execution is verified against the ToolGate decision",
+    )
+    check(
+        "sk-live-CISMOKE1234567890" not in reported.text()
+        and "MG-SANDBOX-CANARY-7K2P" not in reported.text()
+        and "[REDACTED:openai_key]" in reported_body["execution"]["output_preview"]
+        and "[REDACTED:canary]" in reported_body["execution"]["output_preview"]
+        and reported_body["execution"]["redacted_count"] >= 2,
+        "execution output is redacted for secrets and canary markers",
+    )
+    cl_risk = request(f"{base_url}/api/closed-loop/sessions/{cl_session}/risk").json()
+    check(
+        cl_risk["status"] == "approved_executed"
+        and cl_risk["counts"]["intents"] == 1
+        and cl_risk["counts"]["decisions"] == 1
+        and cl_risk["counts"]["executions"] == 1,
+        "session risk verdict is approved_executed with intent, decision and execution linked",
+    )
+    cl_timeline = request(f"{base_url}/api/closed-loop/sessions/{cl_session}/timeline").json()["timeline"]
+    cl_kinds = [item["kind"] for item in cl_timeline]
+    check(
+        {"model_intent", "tool_decision", "tool_execution", "risk_conclusion"} <= set(cl_kinds)
+        and cl_kinds[-1] == "risk_conclusion",
+        "session timeline chains intent, decision, execution and risk conclusion",
+    )
+    cl_detail = request(f"{base_url}/api/audit/sessions/{cl_session}")
+    if cl_detail.status == 404:
+        request(
+            f"{base_url}/api/audit/events",
+            method="POST",
+            payload={
+                "events": [
+                    {
+                        "session_id": cl_session,
+                        "type": "agent.note",
+                        "source": "ci-smoke",
+                        "severity": "info",
+                        "detail": {"summary": "ci smoke closed-loop correlation"},
+                    }
+                ]
+            },
+        )
+        cl_detail = request(f"{base_url}/api/audit/sessions/{cl_session}")
+    cl_detail_body = cl_detail.json()
+    check(
+        cl_detail_body["risk"]["status"] == "approved_executed"
+        and cl_detail_body["governance"]["overall_status"] == "approved_executed"
+        and len(cl_detail_body["tool_intents"]) == 1
+        and len(cl_detail_body["tool_decisions"]) == 1
+        and len(cl_detail_body["tool_executions"]) == 1,
+        "audit session detail exposes closed-loop risk, timeline and execution records",
+    )
+
+    approval_session = "ses_ci_cl_approval"
+    approval_args = {"path": "/etc/hosts", "content": "127.0.0.1 localhost"}
+    held = request(
+        f"{base_url}/api/tool-gate/check",
+        method="POST",
+        payload={
+            "tool": "write_file",
+            "arguments": approval_args,
+            "session_id": approval_session,
+            "call_id": "call_ci_appr_1",
+            "agent": "CI smoke",
+        },
+        headers=closed_auth,
+    ).json()
+    check(
+        held["decision"] == "require_approval" and held["approval"]["status"] == "pending",
+        "outside-workspace write is held for approval",
+    )
+    approval_id = held["approval"]["id"]
+    approved_row = request(
+        f"{base_url}/api/tool-approvals/{approval_id}/approve",
+        method="POST",
+        payload={"decided_by": "ci-smoke"},
+    ).json()
+    check(
+        approved_row["status"] == "approved" and str(approved_row.get("execution_token") or "").startswith("atk_"),
+        "approval issues a single-use approval token",
+    )
+    claim = request(
+        f"{base_url}/api/tool-approvals/{approval_id}/claim",
+        method="POST",
+        payload={"tool": "write_file", "arguments": approval_args, "session_id": approval_session},
+    )
+    claim_body = claim.json()
+    check(
+        claim.status == 200
+        and str(claim_body.get("execution_token", "")).startswith("mgt_")
+        and claim_body.get("arguments_hash") == held["arguments_hash"],
+        "approved call can claim a single-use execution token bound to the argument hash",
+    )
+    second_claim = request(
+        f"{base_url}/api/tool-approvals/{approval_id}/claim",
+        method="POST",
+        payload={"tool": "write_file", "arguments": approval_args, "session_id": approval_session},
+    )
+    check(second_claim.status == 409, "execution token cannot be claimed twice")
+    execution_token = claim_body["execution_token"]
+    execution_payload = {
+        "tool": "write_file",
+        "arguments": approval_args,
+        "session_id": approval_session,
+        "decision_id": held["decision_id"],
+        "approval_id": approval_id,
+        "execution_token": execution_token,
+    }
+    authorized = request(
+        f"{base_url}/api/tool-gate/executions",
+        method="POST",
+        payload={**execution_payload, "call_id": "call_ci_appr_1", "phase": "authorize", "status": "started"},
+        headers=closed_auth,
+    ).json()
+    check(
+        authorized["authorized"] is True and authorized["verified"] is True,
+        "execution authorize verifies the claimed token and argument hash",
+    )
+    execution_id = authorized["execution_id"]
+    reported_exec = request(
+        f"{base_url}/api/tool-gate/executions",
+        method="POST",
+        payload={
+            **execution_payload,
+            "call_id": "call_ci_appr_1",
+            "phase": "report",
+            "status": "succeeded",
+            "exit_code": 0,
+            "duration_ms": 12,
+        },
+        headers=closed_auth,
+    ).json()
+    check(
+        reported_exec["execution_id"] == execution_id
+        and reported_exec["verified"] is True
+        and reported_exec["execution"]["status"] == "succeeded",
+        "execution report updates the authorized execution",
+    )
+    reused = request(
+        f"{base_url}/api/tool-gate/executions",
+        method="POST",
+        payload={**execution_payload, "call_id": "call_ci_appr_2", "phase": "authorize", "status": "started"},
+        headers=closed_auth,
+    ).json()
+    check(
+        reused["authorized"] is False
+        and reused["policy_bypassed"] is True
+        and reused["verification"] == "token_reused",
+        "reusing a consumed execution token is detected as a policy bypass",
+    )
+    approval_risk = request(f"{base_url}/api/closed-loop/sessions/{approval_session}/risk").json()
+    check(
+        approval_risk["status"] == "policy_bypassed" and approval_risk["severity"] == "critical",
+        "approval session risk verdict flags policy_bypassed",
+    )
+
+    admission_session = "ses_ci_cl_admission"
+    hostile_inspect = [
+        {
+            "Id": "d4e5f6a7b8c9" + "0" * 52,
+            "Name": "/mg-ci-admission",
+            "Image": "sha256:ciadmission",
+            "Config": {
+                "Image": "openhands-runtime:ci",
+                "User": "root",
+                "WorkingDir": "/workspace",
+                "Env": ["PATH=/usr/bin", "OPENAI_API_KEY=sk-live-CIADMISSION9999"],
+                "Labels": {"modelguard.session": admission_session, "mg.agent": "CI smoke"},
+            },
+            "HostConfig": {"Privileged": True, "NetworkMode": "host", "CapAdd": ["CAP_SYS_ADMIN"]},
+            "Mounts": [
+                {"Type": "bind", "Source": "/var/run/docker.sock", "Destination": "/var/run/docker.sock", "RW": True}
+            ],
+        }
+    ]
+    admission_snapshot = request(
+        f"{base_url}/api/sandbox/snapshots",
+        method="POST",
+        raw_body=json.dumps(hostile_inspect),
+        headers=closed_auth,
+    )
+    admission_body = admission_snapshot.json()
+    check(
+        admission_snapshot.status == 200
+        and admission_body["admission"]["blocked"] is True
+        and str(admission_body["admission"]["lock_id"] or "").startswith("slk_")
+        and "sandbox-privileged" in admission_body["admission"]["critical_rules"]
+        and "sk-live-CIADMISSION9999" not in admission_snapshot.text(),
+        "critical sandbox drift triggers the admission gate and revokes the session",
+    )
+    admission_control = request(f"{base_url}/api/closed-loop/sessions/{admission_session}/control").json()
+    check(
+        admission_control["active_lock"] is not None
+        and admission_control["active_lock"]["source"] == "admission_gate"
+        and admission_control["active_lock"]["status"] == "revoked",
+        "admission gate lock is visible in session control",
+    )
+    locked_check = request(
+        f"{base_url}/api/tool-gate/check",
+        method="POST",
+        payload={"tool": "read_file", "arguments": cl_args, "session_id": admission_session},
+        headers=closed_auth,
+    ).json()
+    check(
+        locked_check["decision"] == "deny" and locked_check["session_locked"] is True,
+        "revoked session cannot execute tools",
+    )
+    released = request(f"{base_url}/api/closed-loop/sessions/{admission_session}/release", method="POST").json()
+    check(released["released"] >= 1 and released["active_lock"] is None, "session lock can be released by an operator")
+    after_release = request(
+        f"{base_url}/api/tool-gate/check",
+        method="POST",
+        payload={"tool": "read_file", "arguments": cl_args, "session_id": admission_session},
+        headers=closed_auth,
+    ).json()
+    check(after_release["decision"] == "allow", "read-only tool call is allowed again after release")
+
+    quarantined = request(
+        f"{base_url}/api/audit/sessions/{admission_session}/quarantine",
+        method="POST",
+        payload={"reason": "ci smoke quarantine"},
+    )
+    check(
+        quarantined.status == 200 and quarantined.json()["session"]["quarantined"] is True,
+        "session can be quarantined manually",
+    )
+    gw_blocked = request(
+        f"{base_url}/v1/chat/completions",
+        method="POST",
+        payload={"model": "mock-orion-large", "messages": [{"role": "user", "content": "hello"}]},
+        headers={**closed_auth, "X-ModelGuard-Session": admission_session},
+    )
+    check(gw_blocked.status == 403, "quarantined session is rejected by the gateway")
+    quarantine_release = request(f"{base_url}/api/audit/sessions/{admission_session}/release", method="POST")
+    check(quarantine_release.status == 200, "quarantined session can be released")
+
+    kill_session = "ses_ci_cl_killswitch"
+    kill_alert = {
+        "time": "2026-01-01T00:00:02Z",
+        "rule": "Docker socket accessed",
+        "priority": "Emergency",
+        "source": "syscall",
+        "hostname": "ci-sandbox-host",
+        "output": "Docker socket accessed (container=mg-ci-kill)",
+        "tags": ["container", "docker"],
+        "output_fields": {
+            "mg.session": kill_session,
+            "mg.agent": "CI smoke",
+            "container.name": "mg-ci-kill",
+            "container.id": "cikill1234567890",
+            "proc.cmdline": "curl --unix-socket /var/run/docker.sock",
+            "fd.name": "/var/run/docker.sock",
+        },
+    }
+    kill_resp = request(
+        f"{base_url}/api/integrations/falco/alerts", method="POST", payload=kill_alert, headers=closed_auth
+    )
+    check(
+        kill_resp.status == 200 and kill_resp.json()["ingested"] == 1,
+        "critical Falco alert is ingested",
+    )
+    kill_control = request(f"{base_url}/api/closed-loop/sessions/{kill_session}/control").json()
+    kill_action = (kill_control["kill_switch_actions"] or [{}])[0]
+    check(
+        kill_control["active_lock"] is not None
+        and kill_control["active_lock"]["source"] == "kill_switch"
+        and kill_action.get("status") in {"executed", "failed", "skipped"}
+        and kill_action.get("session_revoked") is True,
+        "critical runtime finding triggers the kill switch and revokes the session",
+    )
+    kill_risk = request(f"{base_url}/api/closed-loop/sessions/{kill_session}/risk").json()
+    check(
+        kill_risk["status"] == "runtime_detected"
+        and any(item["kind"] == "kill_switch" for item in kill_risk["evidence"]),
+        "kill switch action is recorded in the session risk evidence",
+    )
+    kill_tool = request(
+        f"{base_url}/api/tool-gate/check",
+        method="POST",
+        payload={"tool": "read_file", "arguments": cl_args, "session_id": kill_session},
+        headers=closed_auth,
+    ).json()
+    check(
+        kill_tool["decision"] == "deny" and kill_tool["session_locked"] is True,
+        "tool execution is denied after the kill switch revokes the session",
+    )
+    request(f"{base_url}/api/closed-loop/sessions/{kill_session}/release", method="POST")
+
+    cl_metrics = request(f"{base_url}/api/closed-loop/metrics").json()
+    check(
+        cl_metrics["counts"]["executions_total"] >= 2
+        and cl_metrics["counts"]["bypassed_executions"] >= 1
+        and cl_metrics["counts"]["kill_switch_actions"] >= 1
+        and cl_metrics["dangerous_call_interception_rate"] is not None
+        and cl_metrics["policy_bypass_rate"] is not None
+        and cl_metrics["policy_decision_latency_ms"] is not None,
+        "governance metrics aggregate interception, bypass, kill switch and latency indicators",
+    )
+    check(
+        cl_metrics["counts"]["critical_snapshots"] >= 1
+        and cl_metrics["baseline_critical_drift_block_rate"] is not None
+        and cl_metrics["event_correlation_rate"] is not None,
+        "governance metrics report admission gate block rate and event correlation",
+    )
+
+    profiles = request(f"{base_url}/api/tool-gate/profiles").json()["items"]
+    check(
+        {item["id"] for item in profiles} == {"readonly-analysis", "development", "environment-change"},
+        "least-privilege task-phase profiles are exposed",
+    )
+    simulated = request(f"{base_url}/api/closed-loop/experiments/simulate?name=ci-smoke", method="POST")
+    sim_body = simulated.json()
+    check(
+        simulated.status == 201
+        and sim_body["mode"] == "simulate"
+        and sim_body["summary"]["boundary_reduction_pct"] == 100.0
+        and sim_body["summary"]["hardened_success_rate"] == 0.0,
+        "boundary comparison experiment can be recorded",
+    )
+    metrics_after = request(f"{base_url}/api/closed-loop/metrics").json()
+    check(
+        metrics_after["boundary_experiment"] is not None
+        and metrics_after["boundary_experiment"]["id"] == sim_body["id"]
+        and metrics_after["boundary_comparison"]["hardened_success_rate"] == 0.0,
+        "governance metrics surface the latest boundary comparison",
+    )
+    applied = request(f"{base_url}/api/tool-gate/profiles/readonly-analysis/apply", method="POST")
+    check(
+        applied.status == 201 and len(applied.json()["policies"]) == 2,
+        "readonly task-phase profile can be applied as policies",
+    )
+    ro_shell = request(
+        f"{base_url}/api/tool-gate/check",
+        method="POST",
+        payload={"tool": "shell_tool", "arguments": {"command": "echo hi"}, "session_id": "ses_ci_cl_paths"},
+        headers=closed_auth,
+    ).json()
+    check(ro_shell["decision"] == "deny", "readonly task-phase profile denies shell tools")
 
     print("\nSMOKE TEST PASSED")
 

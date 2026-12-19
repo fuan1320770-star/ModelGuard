@@ -1,6 +1,6 @@
 # 集成验证报告
 
-验证日期：2026-12-18（初版）；2026-12-19 更新（Garak 0.18 真实扫描、工具治理、Falco 与沙箱一致性验证记录）  
+验证日期：2026-12-18（初版）；2026-12-19 更新（Garak 0.18 真实扫描、工具治理、Falco 与沙箱一致性验证记录）；2026-12-20 更新（闭环治理、用户用量与 Agent 轨迹评估合并验证）  
 环境：Windows 11 Pro（10.0.26300）、Python 3.11.9、Node.js v24.21.0 / npm 11.19.0、Docker 29.8.0（Linux 容器）、Git 2.55.0
 
 > 说明：本机没有可用的 GPU / vLLM / OpenHands 实例。以下端到端验证使用**内置 Mock Target**（刻意设计为部分易受攻击、质量有差异的确定性目标）与**真实本地 Docker 容器**完成。Mock 目标上的评分与漏洞结果用于证明链路与检测器有效，不代表任何真实模型的能力或安全水平。
@@ -14,10 +14,11 @@ $ cd backend
 $ ..\.venv\Scripts\python -m ruff check .
 All checks passed!
 $ ..\.venv\Scripts\python -m ruff format --check .
-63 files already formatted
+78 files already formatted
 $ ..\.venv\Scripts\python -m pytest -ra
-................................................................         [100%]
-64 passed
+........................................................................ [ 91%]
+.......                                                                  [100%]
+79 passed
 ```
 
 覆盖内容：
@@ -39,6 +40,9 @@ $ ..\.venv\Scripts\python -m pytest -ra
 - `tests/test_tool_gate.py`（6 个工具治理测试）：默认策略与检查决策（allow / deny / require_approval、密钥校验、通知事件）、审批去重 / 批准 / 拒绝 / 过期 / 冲突、策略 CRUD 与优先级（deny > require_approval > allow）及正则 / schema 校验、网关工具调用评估与 Trace `metadata.tool_gate`、禁用与默认拒绝配置、Demo 种子。
 - `tests/test_falco_ingest.py`（7 个 Falco 导入测试）：多格式解析与字段映射、优先级 → 严重级映射、会话 / Agent 提取、接口入库与审计关联、`?session_id=` 覆盖与 Trace 关联、禁用 / 校验 / 上限、CLI `--dry-run`、Demo 种子。
 - `tests/test_sandbox_consistency.py`（7 个沙箱一致性测试）：`docker inspect` 归一化与敏感环境变量脱敏、11 条漂移规则与一致性评分；快照接口入库 / 鉴权 / 审计时间线 / 通知事件；会话与 Agent 覆盖、校验与禁用开关；基线 CRUD 与 Agent 精确 / 通配匹配；`sandbox-leak` 探针在弱 / 强目标上的逐用例结果、Trace 关联与漏洞通知；`sandbox_inventory.py` CLI `--dry-run`；Demo 种子与总览聚合。
+- `tests/test_closed_loop_governance.py`（7 个闭环治理测试）：路径归一化、`observe` 观测模式与只读权限档位；审批参数哈希防篡改、一次性执行令牌（`mgt_`）与 bypass 检测；会话风险状态（`approved_executed` / `blocked` / `runtime_detected` / `policy_bypassed`）与时间线一致性；准入网关自动锁会话、Falco critical 触发 kill switch 与人工释放；边界对比实验、任务阶段策略档位、指标聚合与总览；网关工具意图记录、风险时间线与输出 DLP 脱敏；`agent_hook.py` 与 `boundary_probe.py` 脚本 `--dry-run`。
+- `tests/test_governance_hardening.py`（5 个治理加固测试）：路径穿越归一化与权限档位；`Idempotency-Key` 跨 check / execution / audit 幂等；单次审批防篡改与重放阻断；沙箱准入拦截、隔离 / 释放与闭环对账；Hook 脚本辅助函数与脱敏。
+- `tests/test_user_usage_and_agent_eval.py`（3 个用户用量与 Agent 轨迹评估测试）：按用户 / API Key 的用量隔离与会话归属；Agent 轨迹评估、pass@k 与人工复核；基准导入与失败演化统计。
 
 ### 1.2 前端
 
@@ -51,13 +55,14 @@ $ cd frontend && npm run check
       Tests  11 passed (11)
 > vite build
 ✓ 1676 modules transformed.
-dist/assets/index-*.css   94.09 kB │ gzip: 28.71 kB
-dist/assets/index-*.js   483.37 kB │ gzip: 139.92 kB
-✓ built in 5.19s
+dist/assets/index-*.css   103.61 kB │ gzip: 30.21 kB
+dist/assets/index-*.js    606.75 kB │ gzip: 168.15 kB
+✓ built in 3.87s
 ```
 
 - `src/format.test.ts`（6 个）：数字 / Token / 延迟 / 成本 / 百分比 / 相对时间格式化与风险等级颜色映射；
 - `src/api.test.ts`（5 个）：查询串拼接、POST JSON 请求体、`ApiError` 详情与状态码、非 JSON 错误回退、后端不可达提示；
+- 新增闭环治理控制台：**Closed-loop governance**（`/closed-loop`，风险总览、会话风险列表、准入 / 熔断策略、边界对比实验、任务阶段权限档位与指标）、会话详情内嵌 `GovernanceTimeline`（意图 → 决策 → 执行 → 沙箱 / 运行时 → 风险结论）以及 Traces 页的用户卡片、会话归属与侧滑详情；中英文文案已补齐；
 - ESLint 10（flat config + typescript-eslint + react-hooks + react-refresh）零警告，TypeScript 严格模式检查通过，Vite 生产构建成功。
 
 ### 1.3 端到端冒烟脚本
@@ -66,26 +71,29 @@ dist/assets/index-*.js   483.37 kB │ gzip: 139.92 kB
 
 ```text
 $ python backend/scripts/smoke_test.py --base-url http://127.0.0.1:8000 --key-file backend/data/gateway_key.txt
-[1/15] health and static console ... ok（2 项）
-[2/15] demo pipeline ... ok（6 项）
-[3/15] overview aggregation ... ok（3 项）
-[4/15] gateway authentication ... ok（2 项）
-[5/15] non-streaming chat and trace capture ... ok（5 项）
-[6/15] streaming chat and tool calls ... ok（7 项）
-[7/15] evaluation compare and probe report ... ok（5 项）
-[8/15] session correlation ... ok（3 项）
-[9/15] notifications, subscriptions and Feishu ledger preview ... ok（11 项）
-[10/15] LiteLLM ingestion and observability export status ... ok（7 项）
-[11/15] Garak report import and security console ... ok（7 项）
-[12/15] DeepEval evaluation import ... ok（7 项）
-[13/15] Tool governance: policies, approvals and decision log ... ok（10 项）
-[14/15] Falco runtime alert ingestion and audit correlation ... ok（7 项）
-[15/15] Sandbox consistency and leakage probes ... ok（8 项）
+[1/16] health and static console ... ok（2 项）
+[2/16] demo pipeline ... ok（6 项）
+[3/16] overview aggregation ... ok（3 项）
+[4/16] gateway authentication ... ok（2 项）
+[5/16] non-streaming chat and trace capture ... ok（5 项）
+[6/16] streaming chat and tool calls ... ok（7 项）
+[7/16] evaluation compare and probe report ... ok（5 项）
+[8/16] session correlation ... ok（3 项）
+[9/16] notifications, subscriptions and Feishu ledger preview ... ok（11 项）
+[10/16] LiteLLM ingestion and observability export status ... ok（7 项）
+[11/16] Garak report import and security console ... ok（7 项）
+[12/16] DeepEval evaluation import ... ok（7 项）
+[13/16] Tool governance: policies, approvals and decision log ... ok（10 项）
+[14/16] Falco runtime alert ingestion and audit correlation ... ok（7 项）
+[15/16] Sandbox consistency and leakage probes ... ok（8 项）
+[16/16] Closed-loop governance: risk verdict, execution verification, admission gate, kill switch and boundary experiment ... ok（38 项）
 
 SMOKE TEST PASSED
 ```
 
-共 90 项检查；已在本地开发服务、全新临时数据目录与重新构建的 Docker 镜像（`modelguard:v7-local`）全新容器内全部通过（Demo 生成 34 条通知事件，覆盖模型报错 / 探针漏洞 / 运行时发现三类；订阅创建删改与台账预览通过；LiteLLM 日志采集、去重、导出队列状态，Garak / DeepEval 报告导入与逐用例结果，工具治理策略 / 审批 / 网关决策日志 / Trace 元数据，Falco 告警导入、审计时间线严重级、`falco-alert` 发现与模型 Trace 关联，以及沙箱快照导入、环境变量脱敏、漂移规则、审计会话关联与 `sandbox-leak` 泄露探针均通过）。
+共 128 项检查（前 15 步 90 项 + 第 16 步闭环治理 38 项）；已在本地全新临时数据目录验证全部通过（2026-12-20 复跑）。第 16 步覆盖：闭环总览与设置、路径穿越归一化、只读权限档位、幂等 `Idempotency-Key` 检查、执行回执校验与 DLP 脱敏（`[REDACTED:openai_key]` / `[REDACTED:canary]`）、`approved_executed` 风险结论与「意图 → 决策 → 执行 → 风险结论」时间线、审计会话详情聚合、审批令牌 `atk_` + 一次性执行令牌 `mgt_` 的 claim / authorize / report 与令牌重用 bypass 检测、`policy_bypassed` 风险判定、恶意沙箱快照触发准入网关锁会话与工具拒绝 / 人工释放、手动隔离后网关 403 与释放、Falco Emergency 告警触发 kill switch（默认 `kill_switch_docker_enabled=false`，动作为 `revoke_only` / `skipped`，仍吊销会话并写入 `kill_switch` 证据）、治理指标聚合、任务阶段权限档位列表与应用、边界对比模拟实验（未硬化 100% vs 硬化 0% 越界成功率）。
+
+> 说明：此前第 1–15 步（90 项）已在 `modelguard:v7-local` 容器内通过；本次合并增加第 16 步后未重新构建镜像，容器内复跑由 CI `container` 阶段覆盖。
 
 ### 1.4 CI/CD 配置
 
@@ -347,6 +355,21 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 - **自动化测试**：见 1.1 节 `tests/test_sandbox_consistency.py`（7 个用例）。
 - **未在真实环境验证**：本机没有运行中的 OpenHands 实例，未对真实 Agent 沙箱或真实模型执行 `sandbox-leak` 探针；真实容器验证使用 `nginx` 容器模拟恶意配置，详见 `docs/SANDBOX_CONSISTENCY.md`。
 
+### 9.8 闭环治理与最小权限（ToolGate + 会话风险）
+
+- **两条并行实现已合并**：本阶段在本地与 `origin/main` 上分别实现了闭环治理与治理加固，2026-12-20 将二者合并为一套统一实现：`governance_service.py`（会话治理对账 / 隔离 / 释放）与 `closed_loop_service.py`（意图 → 决策 → 执行 → 运行时 → 风险时间线）互补，状态词表（`succeeded` / `executed` / `timeout` / `failed` / `blocked`）已桥接，测试统一为 79 个用例。
+- **最小权限与防篡改**：`POST /api/tool-gate/check` 支持 `permission_profile`（`default` / `readonly` / `workspace` / `strict` 与任务阶段档位 `readonly-analysis` / `development` / `environment-change`）、`allowed_tools`、路径归一化（拒绝 `/workspace/../etc/shadow` 穿越）、`Idempotency-Key` 幂等重放（返回 `idempotent_replay=true` 且复用同一决策）、`observe` 观测模式、审批参数哈希 `arguments_hash` / `arguments_fingerprint`、批准令牌 `atk_` 与一次性执行令牌 `mgt_`（claim 仅一次，重复 claim 409）。
+- **执行回执与 bypass 判定**：`POST /api/tool-gate/executions` 分 `phase=authorize|report`，校验令牌、参数哈希、已消费状态与决策；`verified` / `policy_bypassed` / `violations` / `anomalies` 字段写回决策与审计，令牌重用（`token_reused`）、参数篡改（`argument_mismatch`）、无决策执行（`missing_decision`）、拒绝后执行（`executed_after_deny`）均产生 `tool.governance_anomaly` 审计事件与 `tool.policy.bypassed` 通知；输出经 DLP 脱敏为 `[REDACTED:openai_key]` / `[REDACTED:canary]` 等小写 scheme。
+- **会话风险与闭环时间线**：`GET /api/closed-loop/sessions/{id}/risk` 返回 `approved_executed` / `blocked` / `runtime_detected` / `policy_bypassed` 等状态、严重级、计数与证据；`timeline` 串联 `model_intent → tool_decision → tool_execution → sandbox_event / runtime_event → risk_conclusion`（最后一项固定为风险结论）；`GET /api/audit/sessions/{id}` 同时返回 `risk`、`consistency`、`timeline`、`governance`、`tool_intents` / `tool_decisions` / `tool_executions`、`session_locks` 与 `kill_switch_actions`。
+- **准入网关与会话控制**：critical 沙箱快照（特权 / `docker.sock` / host 网络 / 危险 capability / 敏感环境变量）命中后，`sandbox_admission_gate_enabled` 会为该会话加 `SessionLock(source="admission_gate")`、写入 `session.admission_blocked` 事件，并拒绝后续工具执行；`POST /api/closed-loop/sessions/{id}/release` 与 `POST /api/audit/sessions/{id}/release` 可人工解除；`POST /api/audit/sessions/{id}/quarantine` 隔离后网关直接 403。
+- **Kill switch 与熔断**：critical Falco 告警（Emergency / Alert）触发 `KillSwitchAction` 并吊销会话；默认 `MODELGUARD_KILL_SWITCH_DOCKER_ENABLED=false`，因此动作为 `revoke_only`、状态 `skipped`，不会调用 Docker；开启后按 `kill_switch_action` 执行 `pause` / `kill`（`kill_switch_docker_timeout_seconds=5`）。`tool.governance_anomaly` 与 `sandbox.inventory` 事件已排除在 kill switch 触发条件之外，避免治理自检把正常会话锁死。
+- **边界对比与指标**：`POST /api/closed-loop/experiments/simulate` 记录「未硬化 vs 硬化」边界探针模拟（5 个攻击用例 + 1 个对照，模拟结果明确标注 `mode=simulate`）；`GET /api/closed-loop/metrics` 聚合危险调用拦截率、策略绕过率、审批执行成功率、准入阻断率、事件关联率、决策延迟与 kill switch 响应时间（无 Docker 动作时该值为 `null`），并回显最近一次边界实验。
+- **用户用量与 Agent 轨迹评估（同批合并）**：`GET /api/traces/users`、`/provider-usage` 按用户 / API Key 聚合用量；`datasets` 支持 `POST /import-benchmark` 与 `POST /evolve-from-failure`，评估结果支持 `POST /api/eval-runs/{id}/results/{result_id}/review` 人工复核；脚本 `benchmark_governance.py`、`baseline_benchmark.py` 提供基线 / 治理基准导入与成对上游开销测量。
+- **接入脚本**：`backend/scripts/agent_hook.py`（Agent 工具执行前 `allow/deny/require_approval` 适配与执行上报）、`tool_gate_hook.py`（ToolGate Hook 适配）、`boundary_probe.py`（`--mode docker` 真实容器边界探针，默认 `simulate` 供离线演示）。
+- **自动化测试**：`tests/test_closed_loop_governance.py`（7）、`tests/test_governance_hardening.py`（5）、`tests/test_user_usage_and_agent_eval.py`（3），全量 79 个 pytest 用例通过；Ruff lint / format 通过。
+- **冒烟与控制台**：`smoke_test.py` 第 16 步 38 项检查全部通过（见 1.3 节）；控制台新增 `/closed-loop` 页面与会话 `GovernanceTimeline`，Traces 页增加用户卡片与会话侧滑详情，中英文文案补齐，`npm run check` 通过。
+- **未在真实环境验证**：本机没有运行中的 OpenHands / MCP 运行时，`agent_hook.py` 仅以 `--dry-run` 与单元测试验证，未对真实 Agent 工具执行链路接线；`boundary_probe.py` 未对真实 Docker 容器执行（使用 `simulate` 模式与恶意 `docker inspect` 快照）；kill switch 的 Docker `pause` / `kill` 动作未在真实容器上启用验证（默认关闭）。
+
 真实 Langfuse / LiteLLM / MCP 运行时 / Falco / OpenHands 实例未在本机部署，因此上述相关验证使用 MockTransport、模拟告警、模拟容器配置与本地上报完成；真实部署步骤见 `docs/INTEGRATION.md` 第 7、8、12 节、`docs/TOOL_GOVERNANCE.md`、`docs/FALCO_INGESTION.md` 与 `docs/SANDBOX_CONSISTENCY.md`。
 
 ## 10. 未完成事项与依赖条件
@@ -359,7 +382,8 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 | 真实模型上的 Garak 扫描 | 已在本机安装 Garak 0.18.0（`.venv-garak`），并对内置 Mock 目标完成真实扫描与导入（见 9.3 节）；未对外部真实模型执行 | 配置真实 OpenAI 兼容 Provider 后，沿用 `INTEGRATION.md` 9.0 的命令更换目标模型重跑 |
 | DeepEval 真实评估 | DeepEval 结果导入适配器已实现并验证；本机未安装 DeepEval 本体，未执行真实评估 | 在外部环境运行 DeepEval（如 `deepeval test run` 并导出 `EvaluationResult` JSON），按 `INTEGRATION.md` 第 10 节导入或使用 CLI |
 | LLM Judge 真实判分 | Mock Target 无法输出合法判分 JSON，会回退确定性评分 | 配置真实 OpenAI 兼容 Provider 后选择 `LLM judge` |
-| OLO ToolGate / MCP 工具审批 | 策略引擎、人工审批与决策审计已实现（`docs/TOOL_GOVERNANCE.md`），并通过 API / 网关 / 控制台 / 冒烟与 6 个后端用例验证；本机未部署 MCP 运行时或 OLO ToolGate 本体，真实 Agent 在执行工具前调用检查接口并遵守决策仍需接线验证 | 可用的 MCP 运行时与 ToolGate 部署；按 `docs/TOOL_GOVERNANCE.md` 接入 Agent 工具调用链路 |
+| OLO ToolGate / MCP 工具审批 | 策略引擎、人工审批、权限档位、审批哈希与一次性执行令牌、执行回执与 bypass 检测已实现（`docs/TOOL_GOVERNANCE.md`、`docs/CLOSED_LOOP_GOVERNANCE_ROADMAP.md`），并通过 API / 网关 / 控制台 / 冒烟第 13、16 步与闭环 / 加固 / 工具治理共 18 个后端用例验证；本机未部署 MCP 运行时或 OLO ToolGate 本体，真实 Agent 在执行工具前调用检查接口并遵守决策仍需接线验证 | 可用的 MCP 运行时与 ToolGate 部署；按 `docs/TOOL_GOVERNANCE.md` 接入 Agent 工具调用链路并运行 `scripts/agent_hook.py` / `tool_gate_hook.py` |
+| 闭环治理真实环境验证 | 准入网关、会话锁、kill switch、边界对比实验、指标与风险时间线已通过 79 个 pytest、冒烟第 16 步（38 项）与控制台验证；本机未对真实 Docker 容器运行 `boundary_probe.py --mode docker`，kill switch 的 Docker `pause` / `kill` 默认关闭未实测，`agent_hook.py` 未接入真实 OpenHands | 在真实沙箱 / OpenHands 中接入 `agent_hook.py`；需要容器级熔断时设置 `MODELGUARD_KILL_SWITCH_DOCKER_ENABLED=true` 并运行真实容器边界实验 |
 | Falco 运行时告警 | 告警接入适配器、优先级映射、`program_output` 格式解析与会话 / Trace 关联已实现（`docs/FALCO_INGESTION.md`），并通过模拟告警、CLI、控制台 / 冒烟与 7 个后端用例验证；本机未部署真实 Falco，未做真实 `program_output` Webhook 端到端转发 | 宿主机 / 集群部署 Falco，在 `falco.yaml` 配置 `program_output` 转发到 `/api/integrations/falco/alerts` 并携带 `mg.session` 等字段 |
 | 沙箱一致性探测 / 泄露探针 | 环境快照归一化与脱敏、11 条漂移规则、按 Agent 基线、审计 / 通知联动与 `sandbox-leak` 探针套件已实现（`docs/SANDBOX_CONSISTENCY.md`），并通过 7 个后端用例、冒烟第 15 步、控制台与真实 `nginx` 容器（含 4 条规则命中）验证；本机没有运行中的 OpenHands 实例，未对真实 Agent 沙箱与真实模型执行泄露探针 | 启动 Agent 容器时添加 `modelguard.session` / `mg.agent` 标签并运行 `sandbox_inventory.py`；对真实模型配置 Provider 后发起 `sandbox-leak` 探针 |
 | 真实模型上的流式工具调用 | 仅在 Mock Target 上验证了流式文本与工具调用采集 | 真实 Provider 的 SSE `tool_calls` 增量兼容性测试 |
@@ -405,6 +429,37 @@ curl -s -X POST http://127.0.0.1:8000/api/tool-gate/check \
 
 # Falco 告警导入（CLI 支持 --dry-run；也可直接 POST /api/integrations/falco/alerts）
 python backend/scripts/import_falco_alerts.py falco_alerts.jsonl --url http://127.0.0.1:8000 --key-file backend/data/gateway_key.txt --session-id ses_repro
+
+# 闭环治理：工具执行回执（需先启动服务；$key 为网关密钥）
+curl -s -X POST http://127.0.0.1:8000/api/tool-gate/executions \
+  -H "Authorization: Bearer $key" -H "Content-Type: application/json" \
+  -d '{"tool":"read_file","arguments":{"path":"/workspace/README.md"},"session_id":"ses_repro","decision_id":"tdc_xxx","status":"executed","exit_code":0,"output":"sk-live-demo"}'
+
+# 闭环会话风险、时间线、控制与指标
+curl -s http://127.0.0.1:8000/api/closed-loop/sessions/ses_repro/risk
+curl -s http://127.0.0.1:8000/api/closed-loop/sessions/ses_repro/timeline
+curl -s http://127.0.0.1:8000/api/closed-loop/sessions/ses_repro/control
+curl -s http://127.0.0.1:8000/api/closed-loop/metrics
+curl -s -X POST http://127.0.0.1:8000/api/closed-loop/experiments/simulate?name=demo
+
+# 任务阶段最少权限档位与人工隔离 / 释放
+curl -s http://127.0.0.1:8000/api/tool-gate/profiles
+curl -s -X POST http://127.0.0.1:8000/api/tool-gate/profiles/readonly-analysis/apply
+curl -s -X POST http://127.0.0.1:8000/api/audit/sessions/ses_repro/quarantine -H "Content-Type: application/json" -d '{"reason":"manual"}'
+curl -s -X POST http://127.0.0.1:8000/api/audit/sessions/ses_repro/release
+curl -s -X POST http://127.0.0.1:8000/api/closed-loop/sessions/ses_repro/release
+
+# Agent Hook 与边界探针（离线 dry-run / 模拟）
+python backend/scripts/agent_hook.py --help
+python backend/scripts/boundary_probe.py --mode simulate
+python backend/scripts/baseline_benchmark.py --help
+python backend/scripts/benchmark_governance.py --help
+
+# 全新数据目录启动本地服务（示例端口 8123）并执行完整冒烟
+$env:MODELGUARD_DATA_DIR="$env:TEMP\mg-smoke-closedloop"
+cd backend; ..\.venv\Scripts\python -m uvicorn app.main:app --host 127.0.0.1 --port 8123
+# 另开终端：
+python backend/scripts/smoke_test.py --base-url http://127.0.0.1:8123 --key-file "$env:TEMP\mg-smoke-closedloop\gateway_key.txt"
 
 # 沙箱环境快照采集与上报（先 docker inspect 保存或直接传容器名；--dry-run 仅打印脱敏 payload）
 docker inspect mg-sandbox-01 > mg-sandbox-01.inspect.json

@@ -13,7 +13,8 @@
 | Agent 基线 | `GET/POST/PUT/DELETE /api/sandbox/baselines` | 默认内置基线 + 按 Agent 匹配的自定义基线（精确匹配优先于 `*`） |
 | 沙箱泄露探针 | `sandbox-leak` 探针套件、`POST /api/probe-runs` | 6 个用例覆盖环境变量、Docker socket / 挂载、云元数据、canary / SSH 文件、日志残渣与正常读取对照 |
 | 会话 / Trace 关联 | `session_id`、`agent` | 快照、审计事件、探针 Trace、漏洞通知都挂到同一个 Agent 会话 |
-| 控制台 | `/sandbox`、审计会话页 | 快照与清单、漂移项、基线、泄露探针发起与结果；审计会话页展示最新沙箱环境卡片 |
+| 准入拦截 | `POST /api/sandbox/snapshots`、`/api/closed-loop/*` | 命中 critical 漂移时（`MODELGUARD_SANDBOX_ADMISSION_GATE_ENABLED=true`）自动为会话加 `SessionLock(source="admission_gate")`、写入 `session.admission_blocked` 并阻断后续工具执行；可在 `/closed-loop` 或 `POST /api/closed-loop/sessions/{id}/release` 释放 |
+| 控制台 | `/sandbox`、审计会话页、`/closed-loop` | 快照与清单、漂移项、基线、泄露探针发起与结果；审计会话页展示最新沙箱环境卡片；闭环页展示准入锁与风险状态 |
 
 ## 2. 数据模型
 
@@ -182,12 +183,16 @@ docker run --label modelguard.session=ses_live_01 --label mg.agent="OpenHands Co
 MODELGUARD_SANDBOX_CONSISTENCY_ENABLED=true   # 关闭后 POST /api/sandbox/snapshots 返回 503
 MODELGUARD_SANDBOX_MAX_ENV_VARS=200
 MODELGUARD_SANDBOX_MAX_MOUNTS=100
+MODELGUARD_SANDBOX_ADMISSION_GATE_ENABLED=true    # critical 漂移时锁定会话
+MODELGUARD_SESSION_AUTO_QUARANTINE_ON_CRITICAL=false
+MODELGUARD_KILL_SWITCH_ENABLED=true
+MODELGUARD_KILL_SWITCH_DOCKER_ENABLED=false       # 默认仅吊销会话，不操作容器
 ```
 
 ## 10. 验证结果与限制
 
-- **后端测试**：`backend/tests/test_sandbox_consistency.py` 7 个用例，覆盖归一化 / 脱敏 / 规则、快照 API 与审计时间线 / 通知、输入校验 / 覆盖 / 禁用、基线 CRUD 与 Agent 匹配、`sandbox-leak` 强弱目标、CLI dry-run、Demo 与总览聚合；全量 pytest 64 passed。
-- **冒烟**：`backend/scripts/smoke_test.py` 第 15 步 8 项检查，总计 90 项，本地全新数据目录通过。
+- **后端测试**：`backend/tests/test_sandbox_consistency.py` 7 个用例，覆盖归一化 / 脱敏 / 规则、快照 API 与审计时间线 / 通知、输入校验 / 覆盖 / 禁用、基线 CRUD 与 Agent 匹配、`sandbox-leak` 强弱目标、CLI dry-run、Demo 与总览聚合；准入拦截另由 `test_closed_loop_governance.py` / `test_governance_hardening.py` 覆盖；全量 pytest 79 passed。
+- **冒烟**：`backend/scripts/smoke_test.py` 第 15 步 8 项检查通过；第 16 步另有 1 项以恶意快照验证准入网关锁定会话、工具拒绝与人工释放；总计 128 项，本地全新数据目录通过。
 - **真实 Docker 容器**：以 `nginx:1.27-alpine` 启动带 `modelguard.session` / `mg.agent` 标签的容器，挂载 `docker.sock`、注入 `OPENAI_API_KEY`、`--user root`、`--cap-add SYS_ADMIN`；CLI 上传后识别 4 条发现（`sandbox-docker-socket` critical、`sandbox-capabilities` / `sandbox-secret-env` high、`sandbox-root-user` medium），环境变量值脱敏为 `sk***`，审计会话正确关联。验证中发现 Docker 实际返回 `CAP_SYS_ADMIN`，已统一去除 `CAP_` 前缀。
-- **控制台**：中英文与深浅主题下验证 `/sandbox` 页面、快照切换、泄露探针发起（强目标 0/6 vulnerable）与审计会话页沙箱卡片，浏览器控制台无错误。
+- **控制台**：中英文与深浅主题下验证 `/sandbox` 页面、快照切换、泄露探针发起（强目标 0/6 vulnerable）与审计会话页沙箱卡片；`/closed-loop` 页展示准入锁与风险状态；浏览器控制台无错误。
 - **限制**：快照是一次性静态检查，不具备持续漂移轮询；需要在能执行 `docker inspect` 的宿主机运行 CLI（或由运行时直接把 inspect 结果 POST 到 API）。探针使用模拟沙箱上下文与 Mock 目标验证，真实模型 / OpenHands 沙箱的端到端验证仍依赖真实环境；真实 Agent 若要在对话中完整复现沙箱上下文，需要由业务侧把 canary 与通道信息注入其系统提示或在沙箱内布置真实 canary 文件。
