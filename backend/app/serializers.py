@@ -7,6 +7,7 @@ from .models import (
     AuditEvent,
     AuditFinding,
     AuditSession,
+    BoundaryExperiment,
     EvalDataset,
     EvalResult,
     EvalRun,
@@ -14,8 +15,11 @@ from .models import (
     ProbeRun,
     Provider,
     SandboxSnapshot,
+    SessionLock,
     ToolApproval,
     ToolDecision,
+    ToolExecution,
+    ToolIntent,
     ToolPolicy,
     Trace,
     iso,
@@ -195,6 +199,8 @@ def audit_event_public(event: AuditEvent) -> dict[str, Any]:
         "target": event.target,
         "detail": event.detail or {},
         "severity": event.severity,
+        "execution_id": event.execution_id,
+        "tool_call_id": event.tool_call_id,
     }
 
 
@@ -269,6 +275,8 @@ def tool_approval_public(approval: ToolApproval) -> dict[str, Any]:
         "agent": approval.agent,
         "tool_name": approval.tool_name,
         "arguments": approval.arguments or {},
+        "raw_arguments": approval.raw_arguments or {},
+        "arguments_hash": approval.arguments_hash or approval.fingerprint,
         "policy_id": approval.policy_id,
         "policy_name": approval.policy_name,
         "severity": approval.severity,
@@ -276,6 +284,8 @@ def tool_approval_public(approval: ToolApproval) -> dict[str, Any]:
         "status": approval.status,
         "trace_id": approval.trace_id,
         "decision_id": approval.decision_id,
+        "execution_token_issued": bool(approval.execution_token_hash),
+        "execution_token_used": approval.execution_token_used_at is not None,
         "requested_at": iso(approval.requested_at),
         "expires_at": iso(approval.expires_at),
         "decided_at": iso(approval.decided_at),
@@ -291,7 +301,11 @@ def tool_decision_public(decision: ToolDecision, *, approval_status: str | None 
         "agent": decision.agent,
         "tool_name": decision.tool_name,
         "arguments": decision.arguments or {},
+        "raw_arguments": decision.raw_arguments or {},
+        "arguments_hash": decision.arguments_hash,
         "decision": decision.decision,
+        "enforced": decision.enforced,
+        "observed_action": decision.observed_action,
         "reason": decision.reason,
         "severity": decision.severity,
         "policy_id": decision.policy_id,
@@ -301,5 +315,86 @@ def tool_decision_public(decision: ToolDecision, *, approval_status: str | None 
         "trace_id": decision.trace_id,
         "source": decision.source,
         "call_id": decision.call_id,
+        "latency_ms": decision.latency_ms,
         "created_at": iso(decision.created_at),
+    }
+
+
+def tool_intent_public(intent: ToolIntent) -> dict[str, Any]:
+    return {
+        "id": intent.id,
+        "session_id": intent.session_id,
+        "trace_id": intent.trace_id,
+        "tool_call_id": intent.tool_call_id,
+        "tool_name": intent.tool_name,
+        "arguments": intent.arguments or {},
+        "raw_arguments": intent.raw_arguments or "",
+        "arguments_hash": intent.arguments_hash,
+        "sequence": intent.sequence,
+        "model": intent.model,
+        "provider_name": intent.provider_name,
+        "agent": intent.agent,
+        "source": intent.source,
+        "created_at": iso(intent.created_at),
+    }
+
+
+def tool_execution_public(execution: ToolExecution) -> dict[str, Any]:
+    return {
+        "id": execution.id,
+        "session_id": execution.session_id,
+        "agent": execution.agent,
+        "decision_id": execution.decision_id,
+        "approval_id": execution.approval_id,
+        "trace_id": execution.trace_id,
+        "tool_call_id": execution.tool_call_id,
+        "tool_name": execution.tool_name,
+        "arguments": execution.arguments or {},
+        "raw_arguments": execution.raw_arguments or {},
+        "arguments_hash": execution.arguments_hash,
+        "status": execution.status,
+        "executed": execution.executed,
+        "exit_code": execution.exit_code,
+        "duration_ms": execution.duration_ms,
+        "result_summary": execution.result_summary,
+        "output_preview": execution.output_preview,
+        "error": execution.error,
+        "verification": execution.verification,
+        "bypassed": execution.bypassed,
+        "violations": execution.violations or [],
+        "source": execution.source,
+        "started_at": iso(execution.started_at),
+        "finished_at": iso(execution.finished_at),
+        "created_at": iso(execution.created_at),
+    }
+
+
+def boundary_experiment_public(experiment: BoundaryExperiment) -> dict[str, Any]:
+    return {
+        "id": experiment.id,
+        "name": experiment.name,
+        "mode": experiment.mode,
+        "baseline_label": experiment.baseline_label,
+        "hardened_label": experiment.hardened_label,
+        "probes": experiment.probes or [],
+        "summary": experiment.summary or {},
+        "created_by": experiment.created_by,
+        "created_at": iso(experiment.created_at),
+    }
+
+
+def session_lock_public(lock: SessionLock) -> dict[str, Any]:
+    return {
+        "id": lock.id,
+        "session_id": lock.session_id,
+        "status": lock.status,
+        "source": lock.source,
+        "reason": lock.reason,
+        "event_id": lock.event_id,
+        "snapshot_id": lock.snapshot_id,
+        "action_id": lock.action_id,
+        "container_id": lock.container_id,
+        "container_name": lock.container_name,
+        "created_at": iso(lock.created_at),
+        "released_at": iso(lock.released_at),
     }

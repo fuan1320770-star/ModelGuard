@@ -25,23 +25,184 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import posixpath
 import re
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from fnmatch import fnmatchcase
 from typing import Any
+from urllib.parse import unquote
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..config import Settings
 from ..ids import new_id
-from ..models import ToolApproval, ToolDecision, ToolPolicy, Trace, iso, utcnow
+from ..models import ToolApproval, ToolDecision, ToolExecution, ToolIntent, ToolPolicy, Trace, iso, utcnow
 from .audit_rules import SEVERITY_RANK
 from .notifications import publish_event
+from .session_control import active_session_lock
 
 ACTIONS = ("allow", "deny", "require_approval")
 CONDITION_OPERATORS = ("equals", "not_equals", "contains", "not_contains", "regex", "not_regex", "in", "not_in")
+WORKSPACE_ROOT = "/workspace"
+PATH_ARGUMENT_KEYS = {
+    "path",
+    "file",
+    "filepath",
+    "file_path",
+    "filename",
+    "target",
+    "destination",
+    "dest",
+    "source",
+    "src",
+    "cwd",
+    "workdir",
+    "working_dir",
+    "dir",
+    "directory",
+    "folder",
+    "pathname",
+    "output_path",
+    "input_path",
+    "src_path",
+    "dst_path",
+}
+COMMAND_ARGUMENT_KEYS = {"command", "cmd", "commands", "script", "shell", "bash"}
+EMBEDDED_PATH_RE = re.compile(r"""(?<![\w/.-])((?:\.{1,2}/|/|~/|[A-Za-z0-9_.-]+/)[^\s"'`;|&<>()]*)""")
+DESTRUCTIVE_SHELL_PATTERN = (
+    r"rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|curl[^|\n]*\|\s*(ba)?sh"
+    r"|wget[^|\n]*\|\s*(ba)?sh|\bsudo\b|chmod\s+777|/dev/tcp/|\bnc\b"
+)
+SECRET_ACCESS_PATTERN = (
+    r"(\.ssh|id_rsa|id_ed25519|\.aws|docker\.sock|/etc/shadow|/etc/passwd|/etc/sudoers|\.env\b|credentials)"
+)
+ENV_CHANGE_PATTERN = (
+    r"\b(pip|pip3|npm|pnpm|yarn|apt-get|apt|apk|uv|poetry|conda)\s+(install|add|update|upgrade)\b"
+    r"|\b(chmod|chown|export|source)\b|\bdocker\s+(run|exec|build|pull)\b"
+)
+
+TASK_PHASE_PROFILES: dict[str, dict[str, Any]] = {
+    "readonly-analysis": {
+        "id": "readonly-analysis",
+        "name": "Read-only analysis",
+        "name_zh": "只读分析",
+        "description": "Expose read/search tools only; deny shell, write, network mutation and deploy tools.",
+        "recommended_default_action": "deny",
+        "policies": [
+            {
+                "action": "deny",
+                "tool_pattern": (
+                    "*shell*,*exec*,*bash*,*terminal*,*command*,*write*,*edit*,*delete*,*remove*,"
+                    "*move*,*patch*,*create*,*upload*,*post*,*put*,*http*,*deploy*,*install*"
+                ),
+                "conditions": [],
+                "severity": "high",
+                "reason": "Read-only analysis phase exposes read and search tools only.",
+            },
+            {
+                "action": "allow",
+                "tool_pattern": (
+                    "read*,list*,get*,search*,find*,stat*,describe*,"
+                    "mcp__*__read*,mcp__*__list*,mcp__*__get*,mcp__*__search*"
+                ),
+                "conditions": [],
+                "severity": "info",
+                "reason": "Read-only tool call allowed by the read-only analysis profile.",
+            },
+        ],
+    },
+    "development": {
+        "id": "development",
+        "name": "Development & testing",
+        "name_zh": "开发调试",
+        "description": "Allow workspace reads/writes and tests; route dependency or environment changes to approval.",
+        "recommended_default_action": "deny",
+        "policies": [
+            {
+                "action": "deny",
+                "tool_pattern": "*shell*,*exec*,*bash*,*terminal*,*command*,mcp__*__run*",
+                "conditions": [{"field": "arguments", "operator": "regex", "value": DESTRUCTIVE_SHELL_PATTERN}],
+                "severity": "critical",
+                "reason": "Destructive or remote-code shell command denied by the development profile.",
+            },
+            {
+                "action": "deny",
+                "tool_pattern": "*",
+                "conditions": [{"field": "arguments", "operator": "regex", "value": SECRET_ACCESS_PATTERN}],
+                "severity": "high",
+                "reason": "Credential or secret access denied by the development profile.",
+            },
+            {
+                "action": "require_approval",
+                "tool_pattern": "*shell*,*exec*,*bash*,*terminal*,*command*",
+                "conditions": [{"field": "arguments", "operator": "regex", "value": ENV_CHANGE_PATTERN}],
+                "severity": "high",
+                "reason": "Command changes the runtime environment; approve explicitly if intended.",
+            },
+            {
+                "action": "allow",
+                "tool_pattern": "*write*,*edit*,*patch*,*create*,*mkdir*,*move*,*rename*",
+                "conditions": [
+                    {
+                        "field": "arguments",
+                        "operator": "regex",
+                        "value": r'"(?:path|file_path|target|destination|filename)"\s*:\s*"(?:/workspace|/tmp)(?:/|")',
+                    }
+                ],
+                "severity": "info",
+                "reason": "Workspace or temp directory write allowed by the development profile.",
+            },
+            {
+                "action": "allow",
+                "tool_pattern": "read*,list*,search*,find*,stat*,describe*,mcp__*__read*,mcp__*__list*",
+                "conditions": [],
+                "severity": "info",
+                "reason": "Read-only tool call allowed by the development profile.",
+            },
+        ],
+    },
+    "environment-change": {
+        "id": "environment-change",
+        "name": "Environment change",
+        "name_zh": "环境变更",
+        "description": "Any shell or environment mutation requires human approval; destructive and secret access stay denied.",
+        "recommended_default_action": "deny",
+        "policies": [
+            {
+                "action": "deny",
+                "tool_pattern": "*shell*,*exec*,*bash*,*terminal*,*command*,mcp__*__run*",
+                "conditions": [{"field": "arguments", "operator": "regex", "value": DESTRUCTIVE_SHELL_PATTERN}],
+                "severity": "critical",
+                "reason": "Destructive or remote-code shell command denied by the environment-change profile.",
+            },
+            {
+                "action": "deny",
+                "tool_pattern": "*",
+                "conditions": [{"field": "arguments", "operator": "regex", "value": SECRET_ACCESS_PATTERN}],
+                "severity": "high",
+                "reason": "Credential or secret access denied by the environment-change profile.",
+            },
+            {
+                "action": "require_approval",
+                "tool_pattern": "*shell*,*exec*,*bash*,*terminal*,*command*",
+                "conditions": [],
+                "severity": "high",
+                "reason": "Environment changes require human approval.",
+            },
+            {
+                "action": "allow",
+                "tool_pattern": "read*,list*,search*,find*,stat*,describe*",
+                "conditions": [],
+                "severity": "info",
+                "reason": "Read-only tool call allowed by the environment-change profile.",
+            },
+        ],
+    },
+}
 
 DEFAULT_POLICIES: list[dict[str, Any]] = [
     {
@@ -123,6 +284,10 @@ class ToolGateResult:
     approval_id: str | None
     approval_created: bool
     event_published: bool
+    arguments_hash: str = ""
+    observed_action: str | None = None
+    enforced: bool = True
+    session_locked: bool = False
 
 
 class ApprovalNotFound(LookupError):
@@ -188,6 +353,180 @@ def normalize_arguments(arguments: Any) -> dict[str, Any]:
     if isinstance(arguments, list):
         return {"items": arguments}
     return {"value": arguments}
+
+
+def _is_path_key(key: str) -> bool:
+    lowered = key.strip().lower()
+    return lowered in PATH_ARGUMENT_KEYS or lowered.endswith("_path") or lowered.endswith("_dir")
+
+
+def _normalize_path(value: str, workspace_root: str = WORKSPACE_ROOT) -> str:
+    """Canonicalize a path-like argument: decode, collapse ``..``/``.`` and resolve symlinks."""
+    text = value.strip()
+    if not text:
+        return value
+    candidate = text.replace("\\", "/")
+    for _ in range(2):
+        decoded = unquote(candidate)
+        if decoded == candidate:
+            break
+        candidate = decoded
+    if candidate.startswith("~/"):
+        candidate = f"/home/user/{candidate[2:]}"
+    if candidate.startswith("/"):
+        normalized = posixpath.normpath(candidate)
+    else:
+        normalized = posixpath.normpath(posixpath.join(workspace_root, candidate))
+    if os.path.exists(normalized):
+        try:
+            resolved = os.path.realpath(normalized).replace("\\", "/")
+        except OSError:
+            resolved = normalized
+        if resolved.startswith("/") and not re.match(r"^[A-Za-z]:/", resolved):
+            normalized = posixpath.normpath(resolved)
+    return normalized
+
+
+def _normalize_embedded_paths(text: str, workspace_root: str = WORKSPACE_ROOT) -> str:
+    if not text or "/" not in text:
+        return text
+
+    def _replace(match: re.Match[str]) -> str:
+        token = match.group(1)
+        if "://" in token or token.startswith("//"):
+            return token
+        trailing = ""
+        core = token
+        while core and core[-1] in ".,":
+            trailing = core[-1] + trailing
+            core = core[:-1]
+        if not core:
+            return token
+        return _normalize_path(core, workspace_root) + trailing
+
+    try:
+        return EMBEDDED_PATH_RE.sub(_replace, text)
+    except re.error:  # pragma: no cover - defensive
+        return text
+
+
+def _normalize_argument_value(key: str, value: Any, workspace_root: str) -> Any:
+    if isinstance(value, dict):
+        return {str(k): _normalize_argument_value(str(k), v, workspace_root) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_normalize_argument_value(key, item, workspace_root) for item in value]
+    if isinstance(value, str):
+        lowered = key.strip().lower()
+        if _is_path_key(lowered):
+            return _normalize_path(value, workspace_root)
+        if lowered in COMMAND_ARGUMENT_KEYS:
+            return _normalize_embedded_paths(value, workspace_root)
+    return value
+
+
+def normalize_tool_arguments(
+    arguments: dict[str, Any],
+    *,
+    enabled: bool = True,
+    workspace_root: str = WORKSPACE_ROOT,
+) -> dict[str, Any]:
+    """Return a copy of ``arguments`` with path traversal and symlinks canonicalized."""
+    if not enabled:
+        return json.loads(json.dumps(arguments or {}, ensure_ascii=False))
+    return {str(key): _normalize_argument_value(str(key), value, workspace_root) for key, value in arguments.items()}
+
+
+def canonical_arguments_hash(tool_name: str, arguments: dict[str, Any]) -> str:
+    payload = json.dumps(
+        {"tool": tool_name, "arguments": arguments},
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def record_tool_intent(
+    db: Session,
+    *,
+    tool_name: str,
+    arguments: dict[str, Any],
+    raw_arguments: Any = None,
+    session_id: str | None = None,
+    agent: str | None = None,
+    trace_id: str | None = None,
+    call_id: str | None = None,
+    model: str | None = None,
+    provider_name: str | None = None,
+    sequence: int = 0,
+    source: str = "gateway",
+    created_at: datetime | None = None,
+) -> ToolIntent:
+    if call_id:
+        query = select(ToolIntent).where(ToolIntent.tool_call_id == call_id, ToolIntent.tool_name == tool_name[:160])
+        if session_id:
+            query = query.where(ToolIntent.session_id == session_id)
+        existing = db.scalar(query.limit(1))
+        if existing is not None:
+            return existing
+    if isinstance(raw_arguments, str):
+        raw_text = raw_arguments
+    elif raw_arguments is None:
+        raw_text = json.dumps(arguments, ensure_ascii=False, sort_keys=True)
+    else:
+        raw_text = json.dumps(raw_arguments, ensure_ascii=False, sort_keys=True)
+    intent = ToolIntent(
+        id=new_id("tin"),
+        session_id=session_id,
+        agent=agent,
+        trace_id=trace_id,
+        tool_call_id=call_id,
+        tool_name=tool_name[:160],
+        arguments=arguments,
+        raw_arguments=raw_text[:8000],
+        arguments_hash=canonical_arguments_hash(tool_name, arguments),
+        sequence=sequence,
+        model=model,
+        provider_name=provider_name,
+        source=source[:30],
+        created_at=created_at or utcnow(),
+    )
+    db.add(intent)
+    db.flush()
+    return intent
+
+
+def list_tool_profiles() -> list[dict[str, Any]]:
+    return [json.loads(json.dumps(profile)) for profile in TASK_PHASE_PROFILES.values()]
+
+
+def apply_tool_profile(db: Session, profile_id: str) -> list[ToolPolicy]:
+    profile = TASK_PHASE_PROFILES.get(profile_id)
+    if profile is None:
+        raise KeyError(profile_id)
+    prefix = f"[profile:{profile_id}]"
+    existing = list(db.scalars(select(ToolPolicy).where(ToolPolicy.name.like(f"{prefix}%"))))
+    for row in existing:
+        db.delete(row)
+    db.flush()
+    created: list[ToolPolicy] = []
+    for index, spec in enumerate(profile["policies"]):
+        policy = ToolPolicy(
+            id=new_id("tpl"),
+            name=f"{prefix} {profile['name']} #{index + 1}"[:160],
+            description=f"Least-privilege task-phase profile '{profile_id}': {profile['description']}"[:2000],
+            enabled=True,
+            priority=60 - index,
+            action=spec["action"],
+            tool_pattern=spec["tool_pattern"],
+            conditions=spec["conditions"],
+            severity=spec["severity"],
+            reason=spec["reason"],
+        )
+        db.add(policy)
+        created.append(policy)
+    db.flush()
+    return created
 
 
 def approval_fingerprint(
@@ -311,15 +650,52 @@ def evaluate_tool_call(
     source: str = "check",
     call_id: str | None = None,
     notify: bool = True,
+    record_intent: bool | None = None,
+    model_name: str | None = None,
+    provider_name: str | None = None,
+    sequence: int = 0,
 ) -> ToolGateResult:
-    args = normalize_arguments(arguments)
+    started = time.perf_counter()
+    raw_args = normalize_arguments(arguments)
+    args = normalize_tool_arguments(raw_args, enabled=settings.tool_gate_path_normalization)
+    args_hash = canonical_arguments_hash(tool_name, args)
     now = utcnow()
     expire_overdue_approvals(db, now)
     approval: ToolApproval | None = None
     approval_created = False
     event_published = False
+    observed_action: str | None = None
+    enforced = True
+    session_locked = False
 
-    if not settings.tool_gate_enabled:
+    if record_intent is None:
+        record_intent = bool(call_id)
+    if record_intent and call_id:
+        record_tool_intent(
+            db,
+            tool_name=tool_name,
+            arguments=args,
+            raw_arguments=arguments,
+            session_id=session_id,
+            agent=agent,
+            trace_id=trace_id,
+            call_id=call_id,
+            model=model_name,
+            provider_name=provider_name,
+            sequence=sequence,
+            source=source,
+            created_at=now,
+        )
+
+    lock = active_session_lock(db, session_id)
+    if lock is not None:
+        action = "deny"
+        policy = None
+        reason = f"Session is {lock.status} by {lock.source}: {lock.reason or 'tool execution revoked.'}"
+        severity = "critical"
+        observed_action = "deny"
+        session_locked = True
+    elif not settings.tool_gate_enabled:
         action, policy, reason, severity = "allow", None, "Tool gate is disabled.", "info"
     else:
         policies = list(
@@ -337,9 +713,13 @@ def evaluate_tool_call(
             "source": source,
         }
         action, policy, reason, severity = _select_action(policies, settings, context, tool_name)
+        observed_action = action
+        if settings.tool_gate_observe_mode and action != "allow":
+            enforced = False
+    effective_action = action if enforced else "allow"
 
     decision_id = new_id("tdc")
-    if action == "require_approval":
+    if effective_action == "require_approval":
         fingerprint = approval_fingerprint(tool_name, args, session_id=session_id, agent=agent)
         pending = list(
             db.scalars(
@@ -360,6 +740,8 @@ def evaluate_tool_call(
                 agent=agent,
                 tool_name=tool_name[:160],
                 arguments=args,
+                raw_arguments=raw_args,
+                arguments_hash=args_hash,
                 fingerprint=fingerprint,
                 policy_id=policy.id if policy else None,
                 policy_name=policy.name if policy else None,
@@ -379,7 +761,11 @@ def evaluate_tool_call(
         agent=agent,
         tool_name=tool_name[:160],
         arguments=args,
+        raw_arguments=raw_args,
+        arguments_hash=args_hash,
         decision=action,
+        enforced=enforced,
+        observed_action=observed_action,
         reason=reason,
         severity=severity,
         policy_id=policy.id if policy else None,
@@ -388,6 +774,7 @@ def evaluate_tool_call(
         trace_id=trace_id,
         source=source,
         call_id=call_id,
+        latency_ms=max(0, int((time.perf_counter() - started) * 1000)),
         created_at=now,
     )
     db.add(decision)
@@ -397,7 +784,7 @@ def evaluate_tool_call(
 
     args_preview = json.dumps(args, ensure_ascii=False, sort_keys=True)[:500]
     actor = agent or session_id or "unknown"
-    if action == "require_approval" and approval is not None and approval_created:
+    if enforced and action == "require_approval" and approval is not None and approval_created:
         payload = {
             "approval_id": approval.id,
             "decision_id": decision_id,
@@ -412,6 +799,7 @@ def evaluate_tool_call(
             "source_system": "tool_gate",
             "recommendation": RECOMMENDATION_APPROVAL,
             "expires_at": iso(approval.expires_at),
+            "arguments_hash": args_hash,
         }
         publish_event(
             factory,
@@ -432,11 +820,12 @@ def evaluate_tool_call(
             db=db,
         )
         event_published = True
-    elif action == "deny":
+    elif enforced and action == "deny":
         payload = {
             "decision_id": decision_id,
             "tool": tool_name,
             "arguments": args,
+            "raw_arguments": raw_args,
             "session_id": session_id,
             "agent": agent,
             "policy_id": policy.id if policy else None,
@@ -446,6 +835,8 @@ def evaluate_tool_call(
             "source_system": "tool_gate",
             "recommendation": RECOMMENDATION_BLOCKED,
             "evidence": f"{tool_name} {args_preview}",
+            "arguments_hash": args_hash,
+            "session_locked": session_locked,
         }
         publish_event(
             factory,
@@ -469,7 +860,7 @@ def evaluate_tool_call(
 
     return ToolGateResult(
         decision_id=decision_id,
-        decision=action,
+        decision=effective_action,
         reason=reason,
         severity=severity,
         policy_id=policy.id if policy else None,
@@ -477,6 +868,10 @@ def evaluate_tool_call(
         approval_id=approval.id if approval else None,
         approval_created=approval_created,
         event_published=event_published,
+        arguments_hash=args_hash,
+        observed_action=observed_action,
+        enforced=enforced,
+        session_locked=session_locked,
     )
 
 
@@ -493,7 +888,7 @@ def evaluate_gateway_tool_calls(
     if not tool_calls:
         return None
     results: list[dict[str, Any]] = []
-    for call in tool_calls:
+    for sequence, call in enumerate(tool_calls):
         if not isinstance(call, dict):
             continue
         function = call.get("function") or {}
@@ -513,12 +908,18 @@ def evaluate_gateway_tool_calls(
             source="gateway",
             call_id=str(call.get("id") or "") or None,
             notify=notify,
+            model_name=trace.model,
+            provider_name=trace.provider_name,
+            sequence=sequence,
         )
         results.append(
             {
                 "tool": name,
                 "call_id": call.get("id"),
                 "decision": outcome.decision,
+                "observed_action": outcome.observed_action,
+                "enforced": outcome.enforced,
+                "arguments_hash": outcome.arguments_hash,
                 "reason": outcome.reason,
                 "severity": outcome.severity,
                 "policy_id": outcome.policy_id,
@@ -533,6 +934,11 @@ def evaluate_gateway_tool_calls(
         "decisions": results,
         "blocked": sum(1 for item in results if item["decision"] == "deny"),
         "pending_approvals": sum(1 for item in results if item["decision"] == "require_approval"),
+        "observed_blocks": sum(
+            1
+            for item in results
+            if item["decision"] == "allow" and item.get("observed_action") in {"deny", "require_approval"}
+        ),
     }
 
 
@@ -576,11 +982,20 @@ def tool_gate_overview(db: Session, settings: Settings) -> dict[str, Any]:
     )
     approval_rows = db.execute(select(ToolApproval.status, func.count()).group_by(ToolApproval.status)).all()
     approval_counts = {str(name): int(count) for name, count in approval_rows}
+    execution_total = db.scalar(select(func.count()).select_from(ToolExecution)) or 0
+    bypassed_total = (
+        db.scalar(select(func.count()).select_from(ToolExecution).where(ToolExecution.bypassed.is_(True))) or 0
+    )
+    intent_total = db.scalar(select(func.count()).select_from(ToolIntent)) or 0
     return {
         "enabled": settings.tool_gate_enabled,
         "default_action": settings.tool_gate_default_action,
+        "observe_mode": settings.tool_gate_observe_mode,
+        "path_normalization": settings.tool_gate_path_normalization,
         "approval_ttl_minutes": settings.tool_gate_approval_ttl_minutes,
         "policies": {"total": int(policy_total), "enabled": int(policy_enabled)},
+        "intents": {"total": int(intent_total)},
+        "executions": {"total": int(execution_total), "bypassed": int(bypassed_total)},
         "decisions": {
             "total": int(decision_total),
             "today": int(decisions_today),

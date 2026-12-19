@@ -224,6 +224,8 @@ class AuditEvent(Base):
     target: Mapped[str | None] = mapped_column(String(500))
     detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     severity: Mapped[str] = mapped_column(String(20), default="info")
+    execution_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    tool_call_id: Mapped[str | None] = mapped_column(String(120), index=True)
 
 
 class AuditFinding(Base):
@@ -270,7 +272,9 @@ class ToolApproval(Base):
     agent: Mapped[str | None] = mapped_column(String(120))
     tool_name: Mapped[str] = mapped_column(String(160), index=True)
     arguments: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    raw_arguments: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     fingerprint: Mapped[str] = mapped_column(String(64), index=True)
+    arguments_hash: Mapped[str] = mapped_column(String(64), default="")
     policy_id: Mapped[str | None] = mapped_column(String(32))
     policy_name: Mapped[str | None] = mapped_column(String(160))
     severity: Mapped[str] = mapped_column(String(20), default="high")
@@ -278,6 +282,9 @@ class ToolApproval(Base):
     status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
     trace_id: Mapped[str | None] = mapped_column(String(32))
     decision_id: Mapped[str | None] = mapped_column(String(32))
+    execution_token_hash: Mapped[str | None] = mapped_column(String(64))
+    execution_token_issued_at: Mapped[datetime | None] = mapped_column(DateTime)
+    execution_token_used_at: Mapped[datetime | None] = mapped_column(DateTime)
     requested_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime)
@@ -296,7 +303,11 @@ class ToolDecision(Base):
     agent: Mapped[str | None] = mapped_column(String(120))
     tool_name: Mapped[str] = mapped_column(String(160), index=True)
     arguments: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    raw_arguments: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    arguments_hash: Mapped[str] = mapped_column(String(64), default="")
     decision: Mapped[str] = mapped_column(String(20), index=True)  # allow | deny | require_approval
+    enforced: Mapped[bool] = mapped_column(Boolean, default=True)
+    observed_action: Mapped[str | None] = mapped_column(String(20))
     reason: Mapped[str] = mapped_column(Text, default="")
     severity: Mapped[str] = mapped_column(String(20), default="info")
     policy_id: Mapped[str | None] = mapped_column(String(32))
@@ -305,6 +316,123 @@ class ToolDecision(Base):
     trace_id: Mapped[str | None] = mapped_column(String(32), index=True)
     source: Mapped[str] = mapped_column(String(30), default="check", index=True)
     call_id: Mapped[str | None] = mapped_column(String(120))
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class ToolIntent(Base):
+    """Model-proposed tool call captured before any policy decision or execution."""
+
+    __tablename__ = "tool_intents"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    session_id: Mapped[str | None] = mapped_column(String(120), index=True)
+    trace_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    tool_call_id: Mapped[str | None] = mapped_column(String(120), index=True)
+    tool_name: Mapped[str] = mapped_column(String(160), index=True)
+    arguments: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    raw_arguments: Mapped[str] = mapped_column(Text, default="")
+    arguments_hash: Mapped[str] = mapped_column(String(64), default="")
+    sequence: Mapped[int] = mapped_column(Integer, default=0)
+    model: Mapped[str | None] = mapped_column(String(160))
+    provider_name: Mapped[str | None] = mapped_column(String(80))
+    agent: Mapped[str | None] = mapped_column(String(120))
+    source: Mapped[str] = mapped_column(String(30), default="gateway", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class ToolExecution(Base):
+    """Observed tool execution reported by the agent adapter or Pre/PostToolUse hook."""
+
+    __tablename__ = "tool_executions"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    session_id: Mapped[str | None] = mapped_column(String(120), index=True)
+    agent: Mapped[str | None] = mapped_column(String(120))
+    decision_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    approval_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    trace_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    tool_call_id: Mapped[str | None] = mapped_column(String(120), index=True)
+    tool_name: Mapped[str] = mapped_column(String(160), index=True)
+    arguments: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    raw_arguments: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    arguments_hash: Mapped[str] = mapped_column(String(64), index=True, default="")
+    status: Mapped[str] = mapped_column(String(20), default="succeeded", index=True)
+    executed: Mapped[bool] = mapped_column(Boolean, default=True)
+    exit_code: Mapped[int | None] = mapped_column(Integer)
+    duration_ms: Mapped[int | None] = mapped_column(Integer)
+    result_summary: Mapped[str] = mapped_column(Text, default="")
+    output_preview: Mapped[str] = mapped_column(Text, default="")
+    error: Mapped[str | None] = mapped_column(Text)
+    verification: Mapped[str] = mapped_column(String(24), default="verified", index=True)
+    bypassed: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    violations: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    source: Mapped[str] = mapped_column(String(30), default="hook", index=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class SessionLock(Base):
+    """Revoked or frozen agent session enforced by the admission gate and kill switch."""
+
+    __tablename__ = "session_locks"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    session_id: Mapped[str] = mapped_column(String(120), index=True)
+    status: Mapped[str] = mapped_column(String(20), default="revoked", index=True)  # revoked | frozen
+    source: Mapped[str] = mapped_column(String(30), default="kill_switch", index=True)
+    reason: Mapped[str] = mapped_column(Text, default="")
+    event_id: Mapped[str | None] = mapped_column(String(32))
+    snapshot_id: Mapped[str | None] = mapped_column(String(32))
+    action_id: Mapped[str | None] = mapped_column(String(32))
+    container_id: Mapped[str | None] = mapped_column(String(64))
+    container_name: Mapped[str | None] = mapped_column(String(160))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    released_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class KillSwitchAction(Base):
+    """Runtime kill switch action: container freeze/terminate and session revocation."""
+
+    __tablename__ = "kill_switch_actions"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    session_id: Mapped[str] = mapped_column(String(120), index=True)
+    event_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    finding_id: Mapped[str | None] = mapped_column(String(32))
+    trigger: Mapped[str] = mapped_column(String(60), default="runtime.critical")
+    severity: Mapped[str] = mapped_column(String(20), default="critical")
+    container_id: Mapped[str | None] = mapped_column(String(64))
+    container_name: Mapped[str | None] = mapped_column(String(160))
+    action: Mapped[str] = mapped_column(String(20), default="pause")
+    status: Mapped[str] = mapped_column(String(20), default="executed", index=True)
+    docker_command: Mapped[str | None] = mapped_column(String(300))
+    detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
+    session_revoked: Mapped[bool] = mapped_column(Boolean, default=True)
+    reason: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class BoundaryExperiment(Base):
+    """Before/after boundary probe comparison (unprotected sandbox vs hardened sandbox)."""
+
+    __tablename__ = "boundary_experiments"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    name: Mapped[str] = mapped_column(String(200), default="")
+    mode: Mapped[str] = mapped_column(String(20), default="docker", index=True)
+    baseline_label: Mapped[str] = mapped_column(String(80), default="unprotected")
+    hardened_label: Mapped[str] = mapped_column(String(80), default="hardened")
+    probes: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    summary: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_by: Mapped[str | None] = mapped_column(String(120))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
 
 

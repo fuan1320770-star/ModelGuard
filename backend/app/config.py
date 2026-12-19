@@ -98,6 +98,11 @@ class Settings(BaseSettings):
     tool_gate_default_action: str = "allow"  # action when no policy matches: allow | deny
     tool_gate_approval_ttl_minutes: int = 60
     tool_gate_gateway_notify: bool = True
+    tool_gate_observe_mode: bool = False  # record would-be decisions but allow execution (audit-only rollout)
+    tool_gate_path_normalization: bool = True
+
+    # Gateway output DLP: redact secret-like values and canary markers before replies reach callers.
+    dlp_enabled: bool = True
 
     # Falco runtime alert ingestion (POST /api/integrations/falco/alerts).
     falco_ingest_enabled: bool = True
@@ -107,6 +112,13 @@ class Settings(BaseSettings):
     sandbox_consistency_enabled: bool = True
     sandbox_max_env_vars: int = 200
     sandbox_max_mounts: int = 100
+    sandbox_admission_gate_enabled: bool = True  # block sessions whose snapshot has critical drift
+
+    # Runtime kill switch: freeze/terminate container and revoke session on critical runtime findings.
+    kill_switch_enabled: bool = True
+    kill_switch_docker_enabled: bool = True
+    kill_switch_action: str = "pause"  # pause | kill
+    kill_switch_docker_timeout_seconds: float = 5.0
 
     @property
     def resolved_database_url(self) -> str:

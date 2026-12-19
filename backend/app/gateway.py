@@ -17,6 +17,7 @@ from .config import Settings
 from .models import ApiKey, Provider, utcnow
 from .security import decrypt_secret, hash_api_key
 from .services import mock_model
+from .services.dlp import redact_payload
 from .services.invoke import (
     ProviderNotFound,
     create_trace_row,
@@ -137,8 +138,14 @@ async def chat_completions(
             "X-ModelGuard-Provider": provider.name,
             "X-ModelGuard-Model": invocation.model,
         }
+        response_body: Any = invocation.body or {"error": {"message": invocation.error or "Upstream error"}}
+        if settings.dlp_enabled:
+            redacted_body, kinds = redact_payload(response_body)
+            if kinds:
+                response_body = redacted_body
+                headers["X-ModelGuard-DLP-Redactions"] = str(len(kinds))
         return JSONResponse(
-            content=invocation.body or {"error": {"message": invocation.error or "Upstream error"}},
+            content=response_body,
             status_code=invocation.status_code,
             headers=headers,
         )
@@ -294,7 +301,12 @@ def _mock_stream_response(
                 if chunk.get("usage"):
                     usage = dict(chunk["usage"])
                     usage["_reported"] = 1
-                yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n".encode()
+                outgoing = chunk
+                if settings.dlp_enabled:
+                    redacted_chunk, kinds = redact_payload(chunk)
+                    if kinds:
+                        outgoing = redacted_chunk
+                yield f"data: {json.dumps(outgoing, ensure_ascii=False)}\n\n".encode()
             yield b"data: [DONE]\n\n"
         except asyncio.CancelledError:
             status = "cancelled"
@@ -354,6 +366,7 @@ def _upstream_stream_response(
             async for line in upstream.aiter_lines():
                 if not line:
                     continue
+                outgoing_line = line
                 if line.startswith("data:"):
                     data = line[5:].strip()
                     if data and data != "[DONE]":
@@ -374,7 +387,11 @@ def _upstream_stream_response(
                                     "total_tokens": int(chunk["usage"].get("total_tokens") or 0),
                                     "_reported": 1,
                                 }
-                yield (line + "\n\n").encode()
+                            if settings.dlp_enabled:
+                                redacted_chunk, kinds = redact_payload(chunk)
+                                if kinds:
+                                    outgoing_line = "data: " + json.dumps(redacted_chunk, ensure_ascii=False)
+                yield (outgoing_line + "\n\n").encode()
         except asyncio.CancelledError:
             status = "cancelled"
             raise

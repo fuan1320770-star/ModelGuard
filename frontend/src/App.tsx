@@ -17,6 +17,7 @@ import { SandboxPage } from "./pages/SandboxPage";
 import { NotificationsPage } from "./pages/NotificationsPage";
 import { IntegrationsPage } from "./pages/IntegrationsPage";
 import { ToolGovernancePage } from "./pages/ToolGovernancePage";
+import { ClosedLoopPage } from "./pages/ClosedLoopPage";
 import { KeysPage } from "./pages/KeysPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 
@@ -48,6 +49,7 @@ export default function App() {
             <Route path="audit/:sessionId" element={<AuditSessionPage />} />
             <Route path="sandbox" element={<SandboxPage />} />
             <Route path="tool-governance" element={<ToolGovernancePage />} />
+            <Route path="closed-loop" element={<ClosedLoopPage />} />
             <Route path="notifications" element={<NotificationsPage />} />
             <Route path="integrations" element={<IntegrationsPage />} />
             <Route path="keys" element={<KeysPage />} />

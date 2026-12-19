@@ -9,16 +9,31 @@ from sqlalchemy.orm import Session
 from ..config import Settings
 from ..gateway import authorize_request
 from ..ids import new_id
-from ..models import ToolApproval, ToolDecision, ToolPolicy
-from ..schemas import ToolApprovalActionIn, ToolCheckIn, ToolPolicyIn, ToolPolicyUpdate
-from ..serializers import tool_approval_public, tool_decision_public, tool_policy_public
+from ..models import ToolApproval, ToolDecision, ToolExecution, ToolPolicy
+from ..schemas import (
+    ToolApprovalActionIn,
+    ToolApprovalClaimIn,
+    ToolCheckIn,
+    ToolExecutionIn,
+    ToolPolicyIn,
+    ToolPolicyUpdate,
+)
+from ..serializers import (
+    tool_approval_public,
+    tool_decision_public,
+    tool_execution_public,
+    tool_policy_public,
+)
 from ..services.notifications import kick_dispatchers
+from ..services.tool_execution import ApprovalNotApproved, claim_approval_token, report_tool_execution
 from ..services.tool_policy import (
     ApprovalConflict,
     ApprovalNotFound,
+    apply_tool_profile,
     decide_tool_approval,
     evaluate_tool_call,
     expire_overdue_approvals,
+    list_tool_profiles,
     tool_gate_overview,
     validate_conditions,
 )
@@ -129,7 +144,104 @@ def check_tool_call(
         "severity": result.severity,
         "policy": {"id": result.policy_id, "name": result.policy_name} if result.policy_id else None,
         "approval": tool_approval_public(approval) if approval else None,
+        "arguments_hash": result.arguments_hash,
+        "enforced": result.enforced,
+        "observed": not result.enforced,
+        "observed_action": result.observed_action,
+        "session_locked": result.session_locked,
     }
+
+
+@router.get("/profiles")
+def list_profiles():
+    return {"items": list_tool_profiles()}
+
+
+@router.post("/profiles/{profile_id}/apply", status_code=201)
+def apply_profile(profile_id: str, db: Session = Depends(get_db)):
+    try:
+        policies = apply_tool_profile(db, profile_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"Unknown tool profile: {profile_id}") from exc
+    db.commit()
+    return {
+        "profile_id": profile_id,
+        "policies": [tool_policy_public(policy) for policy in policies],
+    }
+
+
+@router.get("/executions")
+def list_executions(
+    session_id: str | None = None,
+    tool: str | None = None,
+    status: str | None = None,
+    verification: str | None = None,
+    bypassed: bool | None = None,
+    call_id: str | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    db: Session = Depends(get_db),
+):
+    query = select(ToolExecution).order_by(ToolExecution.created_at.desc()).limit(limit)
+    if session_id:
+        query = query.where(ToolExecution.session_id == session_id)
+    if tool:
+        query = query.where(ToolExecution.tool_name == tool)
+    if status:
+        query = query.where(ToolExecution.status == status)
+    if verification:
+        query = query.where(ToolExecution.verification == verification)
+    if bypassed is not None:
+        query = query.where(ToolExecution.bypassed.is_(bypassed))
+    if call_id:
+        query = query.where(ToolExecution.tool_call_id == call_id)
+    rows = list(db.scalars(query))
+    return {"items": [tool_execution_public(row) for row in rows]}
+
+
+@router.get("/executions/{execution_id}")
+def get_execution(execution_id: str, db: Session = Depends(get_db)):
+    row = db.get(ToolExecution, execution_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Tool execution not found")
+    return tool_execution_public(row)
+
+
+@router.post("/executions")
+def create_execution(
+    payload: ToolExecutionIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_runtime_settings),
+):
+    _authorize_if_present(request, db, settings)
+    result = report_tool_execution(
+        request.app.state.session_factory,
+        db,
+        settings,
+        tool_name=payload.tool,
+        arguments=payload.arguments,
+        session_id=payload.session_id,
+        agent=payload.agent,
+        trace_id=payload.trace_id,
+        call_id=payload.call_id,
+        decision_id=payload.decision_id,
+        approval_id=payload.approval_id,
+        execution_token=payload.execution_token,
+        status=payload.status,
+        exit_code=payload.exit_code,
+        duration_ms=payload.duration_ms,
+        result_summary=payload.result_summary,
+        output=payload.output,
+        error=payload.error,
+        started_at=payload.started_at,
+        finished_at=payload.finished_at,
+        source=payload.source,
+        phase=payload.phase,
+    )
+    db.commit()
+    if result["policy_bypassed"]:
+        kick_dispatchers()
+    return result
 
 
 @router.get("/decisions")
@@ -245,3 +357,28 @@ def deny_tool_call(
     db: Session = Depends(get_db),
 ):
     return _decide(approval_id, payload, approve=False, db=db)
+
+
+@approvals_router.post("/{approval_id}/claim")
+def claim_tool_approval(
+    approval_id: str,
+    payload: ToolApprovalClaimIn,
+    db: Session = Depends(get_db),
+):
+    try:
+        token = claim_approval_token(
+            db,
+            approval_id,
+            tool_name=payload.tool,
+            arguments=payload.arguments,
+            session_id=payload.session_id,
+            agent=payload.agent,
+        )
+    except ApprovalNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ApprovalNotApproved as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ApprovalConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    db.commit()
+    return token

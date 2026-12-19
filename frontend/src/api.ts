@@ -2,6 +2,8 @@ import type {
   ApiKey,
   AuditEvent,
   AuditSession,
+  BoundaryExperiment,
+  ClosedLoopOverview,
   CompareResponse,
   DeepEvalImportResult,
   DemoSeedResult,
@@ -10,7 +12,9 @@ import type {
   EvalRunDetail,
   FalcoImportResult,
   GarakImportResult,
+  GovernanceMetrics,
   IntegrationStatus,
+  KillSwitchAction,
   NotificationDelivery,
   TraceExportRecord,
   NotificationEventDetail,
@@ -26,13 +30,18 @@ import type {
   SandboxOverview,
   SandboxSnapshot,
   SessionDetail,
+  SessionLock,
+  SessionRisk,
   SystemInfo,
+  TimelineItem,
   ToolApproval,
   ToolCheckResult,
   ToolDecision,
+  ToolExecution,
   ToolGateOverview,
   ToolPolicy,
   ToolPolicyInput,
+  ToolProfile,
   TraceBundle,
   TraceSummary,
 } from "./types";
@@ -271,6 +280,80 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  claimToolApproval: (id: string, payload: { tool: string; arguments?: unknown; session_id?: string; agent?: string }) =>
+    http<{ approval_id: string; decision_id: string | null; execution_token: string; arguments_hash: string }>(
+      `/api/tool-approvals/${id}/claim`,
+      { method: "POST", body: JSON.stringify(payload) },
+    ),
+  toolExecutions: (params: Record<string, string | number | boolean | undefined> = {}) => {
+    const search = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== "") search.set(key, String(value));
+    });
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    return http<{ items: ToolExecution[] }>(`/api/tool-gate/executions${suffix}`);
+  },
+  toolProfiles: () => http<{ items: ToolProfile[] }>("/api/tool-gate/profiles"),
+  applyToolProfile: (id: string) =>
+    http<{ profile_id: string; policies: ToolPolicy[] }>(`/api/tool-gate/profiles/${encodeURIComponent(id)}/apply`, {
+      method: "POST",
+    }),
+
+  closedLoopOverview: () => http<ClosedLoopOverview>("/api/closed-loop/overview"),
+  closedLoopMetrics: () => http<GovernanceMetrics>("/api/closed-loop/metrics"),
+  sessionRisk: (sessionId: string) =>
+    http<SessionRisk>(`/api/closed-loop/sessions/${encodeURIComponent(sessionId)}/risk`),
+  sessionTimeline: (sessionId: string) =>
+    http<{ session_id: string; status: string; risk: SessionRisk; timeline: TimelineItem[] }>(
+      `/api/closed-loop/sessions/${encodeURIComponent(sessionId)}/timeline`,
+    ),
+  sessionControl: (sessionId: string) =>
+    http<{
+      session_id: string;
+      active_lock: SessionLock | null;
+      locks: SessionLock[];
+      kill_switch_actions: KillSwitchAction[];
+    }>(`/api/closed-loop/sessions/${encodeURIComponent(sessionId)}/control`),
+  revokeSession: (sessionId: string, payload: { reason?: string; status?: "revoked" | "frozen" }) =>
+    http<{
+      session_id: string;
+      active_lock: SessionLock | null;
+      locks: SessionLock[];
+      kill_switch_actions: KillSwitchAction[];
+      lock: SessionLock;
+    }>(`/api/closed-loop/sessions/${encodeURIComponent(sessionId)}/revoke`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  releaseSession: (sessionId: string) =>
+    http<{
+      session_id: string;
+      active_lock: SessionLock | null;
+      locks: SessionLock[];
+      kill_switch_actions: KillSwitchAction[];
+      released: number;
+    }>(`/api/closed-loop/sessions/${encodeURIComponent(sessionId)}/release`, {
+      method: "POST",
+    }),
+  killSwitchActions: (sessionId?: string, limit = 50) => {
+    const search = new URLSearchParams({ limit: String(limit) });
+    if (sessionId) search.set("session_id", sessionId);
+    return http<{
+      items: KillSwitchAction[];
+      summary: { actions: number; executed: number; active_locks: number; avg_latency_ms: number | null };
+    }>(`/api/closed-loop/kill-switch/actions?${search.toString()}`);
+  },
+  boundaryExperiments: (limit = 20) =>
+    http<{ items: BoundaryExperiment[] }>(`/api/closed-loop/experiments?limit=${limit}`),
+  createBoundaryExperiment: (payload: Record<string, unknown>) =>
+    http<BoundaryExperiment>("/api/closed-loop/experiments", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  simulateBoundaryExperiment: (name?: string) => {
+    const query = name && name.trim() ? `?name=${encodeURIComponent(name.trim())}` : "";
+    return http<BoundaryExperiment>(`/api/closed-loop/experiments/simulate${query}`, { method: "POST" });
+  },
 
   seedDemo: (force = false) =>
     http<DemoSeedResult>("/api/demo/seed", { method: "POST", body: JSON.stringify({ force }) }),

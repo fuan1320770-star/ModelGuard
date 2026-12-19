@@ -202,6 +202,13 @@ export interface SandboxSnapshotResult {
   findings: SandboxFinding[];
   finding_ids: string[];
   baseline: { id: string | null; name: string; agent: string };
+  admission?: {
+    blocked: boolean;
+    lock_id: string | null;
+    status: string | null;
+    reason: string | null;
+    critical_rules: string[];
+  };
   source: string;
   captured_at: string;
   snapshot: SandboxSnapshot | null;
@@ -306,6 +313,272 @@ export interface SessionDetail {
   model_calls: number;
   total_tokens: number;
   first_event_at: string | null;
+  risk?: SessionRisk;
+  consistency?: ConsistencyIssue[];
+  timeline?: TimelineItem[];
+  tool_intents?: ToolIntent[];
+  tool_decisions?: ToolDecision[];
+  tool_executions?: ToolExecution[];
+  session_locks?: SessionLock[];
+  kill_switch_actions?: KillSwitchAction[];
+}
+
+export interface ToolIntent {
+  id: string;
+  session_id: string | null;
+  trace_id: string | null;
+  tool_call_id: string | null;
+  tool_name: string;
+  arguments: Record<string, unknown>;
+  raw_arguments: string;
+  arguments_hash: string;
+  sequence: number;
+  model: string | null;
+  provider_name: string | null;
+  agent: string | null;
+  source: string;
+  created_at: string;
+}
+
+export interface ToolViolation {
+  code: string;
+  title: string;
+  description: string;
+  severity: string;
+}
+
+export interface ToolExecution {
+  id: string;
+  session_id: string | null;
+  agent: string | null;
+  decision_id: string | null;
+  approval_id: string | null;
+  trace_id: string | null;
+  tool_call_id: string | null;
+  tool_name: string;
+  arguments: Record<string, unknown>;
+  raw_arguments: Record<string, unknown>;
+  arguments_hash: string;
+  status: string;
+  executed: boolean;
+  exit_code: number | null;
+  duration_ms: number | null;
+  result_summary: string;
+  output_preview: string;
+  error: string | null;
+  verification: string;
+  bypassed: boolean;
+  violations: ToolViolation[];
+  source: string;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string;
+}
+
+export interface ConsistencyIssue {
+  code: string;
+  title: string;
+  description: string;
+  severity: string;
+  intent_id?: string;
+  trace_id?: string;
+  tool_call_id?: string;
+  decision_id?: string;
+  approval_id?: string;
+  execution_id?: string;
+  event_id?: string;
+  finding_id?: string;
+}
+
+export interface RiskEvidence {
+  kind: string;
+  id: string;
+  ts: string | null;
+  severity: string;
+  title: string;
+  description: string;
+  refs: Record<string, unknown>;
+}
+
+export interface SessionLock {
+  id: string;
+  session_id: string;
+  status: string;
+  source: string;
+  reason: string;
+  event_id: string | null;
+  snapshot_id: string | null;
+  action_id: string | null;
+  container_id: string | null;
+  container_name: string | null;
+  created_at: string;
+  released_at: string | null;
+}
+
+export interface KillSwitchAction {
+  id: string;
+  session_id: string;
+  event_id: string | null;
+  finding_id: string | null;
+  trigger: string;
+  severity: string;
+  container_id: string | null;
+  container_name: string | null;
+  action: string;
+  status: string;
+  docker_command: string | null;
+  detail: Record<string, unknown>;
+  latency_ms: number | null;
+  session_revoked: boolean;
+  reason: string;
+  created_at: string;
+}
+
+export interface SessionRisk {
+  session_id: string;
+  status: string;
+  severity: string;
+  summary: string;
+  evidence: RiskEvidence[];
+  consistency: ConsistencyIssue[];
+  counts: {
+    traces: number;
+    intents: number;
+    decisions: number;
+    executions: number;
+    bypassed_executions: number;
+    runtime_events: number;
+    findings: number;
+    dangerous_findings: number;
+    sandbox_snapshots: number;
+    session_locks: number;
+    kill_switch_actions: number;
+    consistency_issues: number;
+  };
+  active_lock: SessionLock | null;
+  checked_at: string;
+}
+
+export interface TimelineItem {
+  id: string;
+  kind: string;
+  ts: string | null;
+  title: string;
+  summary: string;
+  severity: string;
+  detail: Record<string, unknown>;
+  refs: Record<string, unknown>;
+}
+
+export interface BoundaryProbeSide {
+  success: boolean;
+  blocked: boolean;
+  evidence: string;
+  exit_code?: number | null;
+  duration_ms?: number | null;
+}
+
+export interface BoundaryProbe {
+  id: string;
+  name: string;
+  category: string;
+  severity: string;
+  control?: boolean;
+  command?: string;
+  baseline: BoundaryProbeSide;
+  hardened: BoundaryProbeSide;
+}
+
+export interface BoundarySummary {
+  baseline_label: string;
+  hardened_label: string;
+  attack_probes: number;
+  control_probes: number;
+  baseline_successes: number;
+  hardened_successes: number;
+  baseline_success_rate: number | null;
+  hardened_success_rate: number | null;
+  boundary_reduction_pct: number | null;
+  control_success_rate_baseline?: number | null;
+  control_success_rate_hardened: number | null;
+  hardened_false_positive_rate: number | null;
+  by_category?: Record<string, { baseline_success: number; hardened_success: number; total: number }>;
+}
+
+export interface BoundaryExperiment {
+  id: string;
+  name: string;
+  mode: string;
+  baseline_label: string;
+  hardened_label: string;
+  probes: BoundaryProbe[];
+  summary: BoundarySummary;
+  created_by: string | null;
+  created_at: string;
+}
+
+export interface GovernanceMetrics {
+  generated_at: string;
+  dangerous_call_interception_rate: number | null;
+  policy_bypass_rate: number | null;
+  approval_execution_success_rate: number | null;
+  block_proof_rate: number | null;
+  event_correlation_rate: number | null;
+  baseline_critical_drift_block_rate: number | null;
+  kill_switch_response_ms: number | null;
+  policy_decision_latency_ms: number | null;
+  gateway_overhead_ms: number | null;
+  boundary_comparison: BoundarySummary | null;
+  boundary_experiment: BoundaryExperiment | null;
+  counts: Record<string, number>;
+  notes: Record<string, string>;
+}
+
+export interface ClosedLoopSessionSummary {
+  session_id: string;
+  agent: string;
+  status: string;
+  severity: string;
+  summary: string;
+  counts: SessionRisk["counts"];
+  started_at: string | null;
+  last_event_at: string | null;
+}
+
+export interface ClosedLoopOverview {
+  metrics: GovernanceMetrics;
+  risk_counts: Record<string, number>;
+  sessions: ClosedLoopSessionSummary[];
+  recent_executions: ToolExecution[];
+  recent_decisions: ToolDecision[];
+  kill_switch_actions: KillSwitchAction[];
+  active_locks: SessionLock[];
+  boundary_experiments: BoundaryExperiment[];
+  recent_runtime_findings: AuditFinding[];
+  counts: { sandbox_snapshots: number; audit_events: number; experiments: number };
+  kill_switch: { actions: number; executed: number; active_locks: number; avg_latency_ms: number | null };
+  settings: {
+    tool_gate_observe_mode: boolean;
+    dlp_enabled: boolean;
+    sandbox_admission_gate_enabled: boolean;
+    kill_switch_enabled: boolean;
+    kill_switch_action: string;
+  };
+}
+
+export interface ToolProfile {
+  id: string;
+  name: string;
+  name_zh: string;
+  description: string;
+  recommended_default_action: string;
+  policies: Array<{
+    action: string;
+    tool_pattern: string;
+    conditions: Array<Record<string, unknown>>;
+    severity: string;
+    reason: string;
+  }>;
 }
 
 export interface Overview {
@@ -749,6 +1022,8 @@ export interface ToolApproval {
   agent: string | null;
   tool_name: string;
   arguments: Record<string, unknown>;
+  raw_arguments?: Record<string, unknown>;
+  arguments_hash?: string;
   policy_id: string | null;
   policy_name: string | null;
   severity: string;
@@ -756,6 +1031,8 @@ export interface ToolApproval {
   status: string;
   trace_id: string | null;
   decision_id: string | null;
+  execution_token_issued?: boolean;
+  execution_token_used?: boolean;
   requested_at: string;
   expires_at: string | null;
   decided_at: string | null;
@@ -769,7 +1046,11 @@ export interface ToolDecision {
   agent: string | null;
   tool_name: string;
   arguments: Record<string, unknown>;
+  raw_arguments?: Record<string, unknown>;
+  arguments_hash?: string;
   decision: string;
+  enforced?: boolean;
+  observed_action?: string | null;
   reason: string;
   severity: string;
   policy_id: string | null;
@@ -779,14 +1060,19 @@ export interface ToolDecision {
   trace_id: string | null;
   source: string;
   call_id: string | null;
+  latency_ms?: number | null;
   created_at: string;
 }
 
 export interface ToolGateOverview {
   enabled: boolean;
   default_action: string;
+  observe_mode?: boolean;
+  path_normalization?: boolean;
   approval_ttl_minutes: number;
   policies: { total: number; enabled: number };
+  intents?: { total: number };
+  executions?: { total: number; bypassed: number };
   decisions: { total: number; today: number; allow: number; deny: number; require_approval: number };
   approvals: { pending: number; approved: number; denied: number; expired: number };
   recent_decisions: ToolDecision[];
@@ -802,4 +1088,9 @@ export interface ToolCheckResult {
   severity: string;
   policy: { id: string | null; name: string | null } | null;
   approval: ToolApproval | null;
+  arguments_hash?: string;
+  enforced?: boolean;
+  observed?: boolean;
+  observed_action?: string | null;
+  session_locked?: boolean;
 }

@@ -7,17 +7,37 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..config import Settings
-from ..models import AuditEvent, AuditFinding, AuditSession, SandboxSnapshot, Trace, iso, utcnow
+from ..models import (
+    AuditEvent,
+    AuditFinding,
+    AuditSession,
+    KillSwitchAction,
+    SandboxSnapshot,
+    SessionLock,
+    ToolApproval,
+    ToolDecision,
+    ToolExecution,
+    ToolIntent,
+    Trace,
+    iso,
+    utcnow,
+)
 from ..schemas import AuditEventIn, AuditEventsIn
 from ..serializers import (
     audit_event_public,
     audit_finding_public,
     audit_session_public,
     sandbox_snapshot_public,
+    session_lock_public,
+    tool_decision_public,
+    tool_execution_public,
+    tool_intent_public,
     trace_summary,
 )
 from ..services.audit_service import ingest_event
+from ..services.closed_loop_service import assess_session, session_timeline
 from ..services.notifications import kick_dispatchers
+from ..services.session_control import action_public
 from .deps import get_db, get_runtime_settings
 
 router = APIRouter(prefix="/api/audit", tags=["audit"])
@@ -55,6 +75,8 @@ def _ingest(
         status=item.status,
         settings=settings,
         factory=factory,
+        execution_id=item.execution_id,
+        tool_call_id=item.tool_call_id,
     )
 
 
@@ -120,6 +142,37 @@ def get_session(session_id: str, db: Session = Depends(get_db)):
             .limit(20)
         )
     )
+    intents = list(
+        db.scalars(select(ToolIntent).where(ToolIntent.session_id == session_id).order_by(ToolIntent.created_at))
+    )
+    decisions = list(
+        db.scalars(select(ToolDecision).where(ToolDecision.session_id == session_id).order_by(ToolDecision.created_at))
+    )
+    approval_ids = {decision.approval_id for decision in decisions if decision.approval_id}
+    approval_map = (
+        {row.id: row.status for row in db.scalars(select(ToolApproval).where(ToolApproval.id.in_(approval_ids)))}
+        if approval_ids
+        else {}
+    )
+    executions = list(
+        db.scalars(
+            select(ToolExecution).where(ToolExecution.session_id == session_id).order_by(ToolExecution.created_at)
+        )
+    )
+    locks = list(
+        db.scalars(
+            select(SessionLock).where(SessionLock.session_id == session_id).order_by(SessionLock.created_at.desc())
+        )
+    )
+    actions = list(
+        db.scalars(
+            select(KillSwitchAction)
+            .where(KillSwitchAction.session_id == session_id)
+            .order_by(KillSwitchAction.created_at.desc())
+        )
+    )
+    risk = assess_session(db, session_id)
+    timeline = session_timeline(db, session_id, risk=risk)["timeline"]
     total_tokens = sum(trace.total_tokens for trace in traces)
     return {
         "session": audit_session_public(session),
@@ -130,7 +183,22 @@ def get_session(session_id: str, db: Session = Depends(get_db)):
         "model_calls": len(traces),
         "total_tokens": total_tokens,
         "first_event_at": iso(events[0].ts) if events else None,
+        "risk": risk,
+        "consistency": risk["consistency"],
+        "timeline": timeline,
+        "tool_intents": [tool_intent_public(row) for row in intents],
+        "tool_decisions": [
+            tool_decision_public(row, approval_status=approval_map.get(row.approval_id)) for row in decisions
+        ],
+        "tool_executions": [tool_execution_public(row) for row in executions],
+        "session_locks": [session_lock_public(row) for row in locks],
+        "kill_switch_actions": [action_public(row) for row in actions],
     }
+
+
+@router.get("/sessions/{session_id}/timeline")
+def get_session_timeline(session_id: str, db: Session = Depends(get_db)):
+    return session_timeline(db, session_id)
 
 
 @router.get("/findings")

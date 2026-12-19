@@ -9,13 +9,16 @@ import {
   Cpu,
   Fingerprint,
   RefreshCw,
+  ShieldAlert,
   TerminalSquare,
+  Unlock,
 } from "lucide-react";
 import { api } from "../api";
 import type { SessionDetail } from "../types";
 import { formatDateTime, formatNumber, formatTime, relativeTime } from "../format";
 import { PageHeader } from "../components/Layout";
 import { Badge, SeverityBadge, StatusBadge } from "../components/Badge";
+import { GovernanceTimeline, RiskStatusBadge } from "../components/GovernanceTimeline";
 import { EmptyState, LoadingBlock, Spinner } from "../components/EmptyState";
 import { TraceTable } from "../components/TraceTable";
 import { useToast } from "../components/Toast";
@@ -29,6 +32,7 @@ export function AuditSessionPage() {
   const [data, setData] = useState<SessionDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [releasing, setReleasing] = useState(false);
   const toast = useToast();
 
   const load = async () => {
@@ -54,6 +58,19 @@ export function AuditSessionPage() {
     toast.push("Session id copied", "success");
   };
 
+  const releaseSession = async () => {
+    setReleasing(true);
+    try {
+      await api.releaseSession(sessionId);
+      toast.push(t("Session released"), "success");
+      await load();
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : t("Failed to release session"), "error");
+    } finally {
+      setReleasing(false);
+    }
+  };
+
   if (loading && !data) return <LoadingBlock label={t("Loading session timeline…")} />;
   if (error || !data) {
     return (
@@ -76,9 +93,13 @@ export function AuditSessionPage() {
     );
   }
 
-  const { session, events, findings, traces } = data;
+  const { session, findings, traces } = data;
   const sandboxSnapshots = data.sandbox_snapshots ?? [];
   const latestSnapshot = sandboxSnapshots[0];
+  const risk = data.risk;
+  const timeline = data.timeline ?? [];
+  const consistencyIssues = data.consistency ?? risk?.consistency ?? [];
+  const toolExecutions = data.tool_executions ?? [];
 
   return (
     <div className="page">
@@ -108,6 +129,89 @@ export function AuditSessionPage() {
           {t("last event {time}", { time: relativeTime(session.last_event_at) })}
         </Badge>
       </div>
+
+      {risk && (
+        <div className="card">
+          <div className="card-head">
+            <div>
+              <h2>{t("Closed-loop risk")}</h2>
+              <p className="card-sub">
+                {t("Derived from model intents, ToolGate decisions, reported executions and runtime events.")}
+              </p>
+            </div>
+            <RiskStatusBadge status={risk.status} />
+          </div>
+          <div className="trace-badges">
+            <Badge tone="muted">{risk.summary}</Badge>
+            <Badge tone="info">
+              {t("Intents")}: {risk.counts.intents}
+            </Badge>
+            <Badge tone="info">
+              {t("Decisions")}: {risk.counts.decisions}
+            </Badge>
+            <Badge tone="info">
+              {t("Executions")}: {risk.counts.executions}
+            </Badge>
+            {risk.counts.bypassed_executions > 0 && (
+              <Badge tone="danger">
+                {t("Policy bypassed")}: {risk.counts.bypassed_executions}
+              </Badge>
+            )}
+            {risk.active_lock && (
+              <Badge tone="danger" dot>
+                {t("Session locked")} · {risk.active_lock.source}
+              </Badge>
+            )}
+          </div>
+          {consistencyIssues.length > 0 && (
+            <div className="audit-finding-list">
+              {consistencyIssues.map((issue, index) => (
+                <div className="audit-finding" key={`${issue.code}-${index}`}>
+                  <div className="audit-finding-head">
+                    <SeverityBadge severity={issue.severity} />
+                    <span className="mono small muted">{issue.code}</span>
+                    <span className="timeline-spacer" />
+                    {issue.tool_call_id && <span className="mono small muted">{issue.tool_call_id}</span>}
+                  </div>
+                  <strong>{t(issue.title)}</strong>
+                  <p>{issue.description}</p>
+                </div>
+              ))}
+            </div>
+          )}
+          {risk.evidence.length > 0 && (
+            <div className="audit-finding-list">
+              {risk.evidence.map((item) => (
+                <div className="audit-finding" key={`${item.kind}-${item.id}`}>
+                  <div className="audit-finding-head">
+                    <Badge tone="violet">{t(item.kind)}</Badge>
+                    <SeverityBadge severity={item.severity} />
+                    <span className="timeline-spacer" />
+                    <span className="muted small nowrap">{formatDateTime(item.ts)}</span>
+                  </div>
+                  <strong>{t(item.title)}</strong>
+                  <p>{item.description}</p>
+                </div>
+              ))}
+            </div>
+          )}
+          {risk.active_lock && (
+            <div className="aside-empty">
+              <ShieldAlert size={16} />
+              <span className="small">
+                {t("Locked by {source}: {reason}", {
+                  source: risk.active_lock.source,
+                  reason: risk.active_lock.reason || "—",
+                })}
+              </span>
+              <span className="timeline-spacer" />
+              <button className="btn btn-ghost btn-sm" onClick={releaseSession} disabled={releasing}>
+                {releasing ? <Spinner /> : <Unlock size={13} />} {t("Release session")}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       <section className="metric-row">
         <div className="metric-tile">
@@ -186,37 +290,46 @@ export function AuditSessionPage() {
         <div className="card">
           <div className="card-head">
             <div>
-              <h2>Event timeline</h2>
-              <p className="card-sub">Chronological sandbox activity with rule engine severity</p>
+              <h2>{t("Unified risk timeline")}</h2>
+              <p className="card-sub">
+                {t("Model requests, tool intents, decisions, approvals, executions, sandbox activity and locks on one clock.")}
+              </p>
             </div>
-            <Badge tone={events.length ? "info" : "muted"}>{events.length} events</Badge>
+            <Badge tone={timeline.length ? "info" : "muted"}>{timeline.length}</Badge>
           </div>
-          {events.length ? (
-            <div className="timeline">
-              {events.map((event) => (
-                <div className={`timeline-item sev-${event.severity}`} key={event.id}>
-                  <span className="timeline-dot" />
-                  <div className="timeline-content">
-                    <div className="timeline-head">
-                      <span className="mono timeline-time">{formatTime(event.ts)}</span>
-                      <Badge tone="info">{event.type}</Badge>
-                      <span className="muted small">{event.source}</span>
-                      <span className="timeline-spacer" />
-                      <SeverityBadge severity={event.severity} />
-                    </div>
-                    <div className="timeline-target mono">{event.target || "—"}</div>
-                    {Object.keys(event.detail).length > 0 && (
-                      <details className="timeline-detail">
-                        <summary>payload</summary>
-                        <pre>{JSON.stringify(event.detail, null, 2)}</pre>
-                      </details>
-                    )}
-                  </div>
-                </div>
-              ))}
+          <GovernanceTimeline items={timeline} />
+          {toolExecutions.length > 0 && (
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>{t("Tool execution")}</th>
+                    <th>{t("Status")}</th>
+                    <th>{t("Verification")}</th>
+                    <th className="num">{t("Exit code")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {toolExecutions.map((execution) => (
+                    <tr key={execution.id}>
+                      <td>
+                        <div className="mono">{execution.tool_name}</div>
+                        <div className="sub-cell mono">{execution.tool_call_id || execution.id}</div>
+                      </td>
+                      <td>
+                        <Badge tone={execution.status === "succeeded" ? "success" : execution.bypassed ? "danger" : "warning"}>
+                          {execution.status}
+                        </Badge>
+                      </td>
+                      <td>
+                        <Badge tone={execution.bypassed ? "danger" : "success"}>{execution.verification}</Badge>
+                      </td>
+                      <td className="num mono">{execution.exit_code ?? "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-          ) : (
-            <div className="table-empty">No events recorded</div>
           )}
         </div>
 

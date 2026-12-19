@@ -83,6 +83,8 @@ class AuditEventIn(BaseModel):
     severity: str = "info"
     agent: str | None = None
     status: str | None = None
+    execution_id: str | None = Field(default=None, max_length=32)
+    tool_call_id: str | None = Field(default=None, max_length=120)
 
 
 class AuditEventsIn(BaseModel):
@@ -158,6 +160,49 @@ class ToolCheckIn(BaseModel):
 class ToolApprovalActionIn(BaseModel):
     decided_by: str | None = Field(default=None, max_length=120)
     note: str | None = Field(default=None, max_length=2000)
+
+
+class ToolApprovalClaimIn(BaseModel):
+    tool: str = Field(min_length=1, max_length=160)
+    arguments: Any = None
+    session_id: str | None = Field(default=None, max_length=120)
+    agent: str | None = Field(default=None, max_length=120)
+
+
+class ToolExecutionIn(BaseModel):
+    tool: str = Field(min_length=1, max_length=160)
+    arguments: Any = None
+    session_id: str | None = Field(default=None, max_length=120)
+    agent: str | None = Field(default=None, max_length=120)
+    trace_id: str | None = Field(default=None, max_length=32)
+    call_id: str | None = Field(default=None, max_length=120)
+    decision_id: str | None = Field(default=None, max_length=32)
+    approval_id: str | None = Field(default=None, max_length=32)
+    execution_token: str | None = Field(default=None, max_length=240)
+    status: str = Field(default="succeeded", max_length=20)
+    exit_code: int | None = None
+    duration_ms: int | None = Field(default=None, ge=0)
+    result_summary: str = Field(default="", max_length=4000)
+    output: str | None = Field(default=None, max_length=200000)
+    error: str | None = Field(default=None, max_length=4000)
+    started_at: str | None = None
+    finished_at: str | None = None
+    source: str = Field(default="hook", max_length=30)
+    phase: Literal["authorize", "report"] = "report"
+
+
+class SessionRevokeIn(BaseModel):
+    reason: str = Field(default="", max_length=1000)
+    status: Literal["revoked", "frozen"] = "revoked"
+
+
+class BoundaryExperimentIn(BaseModel):
+    name: str = Field(default="", max_length=200)
+    mode: Literal["docker", "simulate", "hook"] = "docker"
+    baseline_label: str = Field(default="unprotected", max_length=80)
+    hardened_label: str = Field(default="hardened", max_length=80)
+    probes: list[dict[str, Any]] = Field(min_length=1, max_length=100)
+    created_by: str | None = Field(default=None, max_length=120)
 
 
 class SandboxBaselineIn(BaseModel):

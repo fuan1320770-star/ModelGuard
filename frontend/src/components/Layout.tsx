@@ -15,6 +15,7 @@ import {
   ShieldCheck,
   Sun,
   TerminalSquare,
+  Workflow,
 } from "lucide-react";
 import { api } from "../api";
 import { usePreferences } from "../preferences";
@@ -58,6 +59,7 @@ const NAV = [
   { to: "/audit", label: "Runtime audit", icon: TerminalSquare },
   { to: "/sandbox", label: "Sandbox consistency", icon: Container },
   { to: "/tool-governance", label: "Tool governance", icon: ShieldCheck },
+  { to: "/closed-loop", label: "Closed-loop governance", icon: Workflow },
   { to: "/notifications", label: "Feishu alerts", icon: Bell },
   { to: "/integrations", label: "Integrations", icon: Plug },
   { to: "/keys", label: "API keys", icon: KeyRound },

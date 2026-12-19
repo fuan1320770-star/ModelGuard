@@ -74,6 +74,24 @@ EVENT_TYPES: dict[str, dict[str, str]] = {
         "description": "A tool call matched a deny policy and must not be executed.",
         "default_severity": "high",
     },
+    "tool.policy.bypassed": {
+        "label": "Tool policy bypassed",
+        "label_zh": "工具策略被绕过",
+        "description": "A tool executed without a decision, with mismatched arguments or with an invalid approval token.",
+        "default_severity": "critical",
+    },
+    "security.session.blocked": {
+        "label": "Session blocked by admission gate",
+        "label_zh": "会话被准入门禁阻断",
+        "description": "A sandbox snapshot showed critical drift and the session was refused.",
+        "default_severity": "critical",
+    },
+    "security.killswitch.triggered": {
+        "label": "Runtime kill switch triggered",
+        "label_zh": "运行期熔断已触发",
+        "description": "A critical runtime finding froze or terminated the container and revoked the session.",
+        "default_severity": "critical",
+    },
 }
 
 EVENT_TYPE_ZH = {key: value["label_zh"] for key, value in EVENT_TYPES.items()}

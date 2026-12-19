@@ -9,6 +9,7 @@ from ..ids import new_id
 from ..models import AuditEvent, AuditFinding, AuditSession
 from .audit_rules import classify_event, max_severity
 from .notifications import AUDIT_RECOMMENDATIONS, DEFAULT_RECOMMENDATION, publish_event
+from .session_control import maybe_trigger_kill_switch
 
 
 def ingest_event(
@@ -27,8 +28,13 @@ def ingest_event(
     settings: Settings | None = None,
     factory: sessionmaker[Session] | None = None,
     notify: bool = True,
+    execution_id: str | None = None,
+    tool_call_id: str | None = None,
+    apply_kill_switch: bool = True,
 ) -> tuple[AuditEvent, list[AuditFinding]]:
     detail = detail or {}
+    resolved_execution_id = execution_id or _detail_ref(detail, "execution_id")
+    resolved_call_id = tool_call_id or _detail_ref(detail, "tool_call_id") or _detail_ref(detail, "call_id")
     session = db.get(AuditSession, session_id)
     if not session:
         session = AuditSession(
@@ -61,6 +67,8 @@ def ingest_event(
         target=target,
         detail=detail,
         severity=final_severity,
+        execution_id=resolved_execution_id,
+        tool_call_id=resolved_call_id,
     )
     db.add(event)
     db.flush()
@@ -79,6 +87,27 @@ def ingest_event(
         )
         db.add(record)
         findings.append(record)
+
+    if (
+        settings is not None
+        and factory is not None
+        and apply_kill_switch
+        and final_severity == "critical"
+        and source != "sandbox"
+        and event_type != "sandbox.inventory"
+    ):
+        db.flush()
+        maybe_trigger_kill_switch(
+            db,
+            factory,
+            settings,
+            session_id=session_id,
+            event=event,
+            findings=findings,
+            detail=detail,
+            source=source,
+            notify=notify,
+        )
 
     if settings is not None and factory is not None and findings:
         agent_name = agent or session.agent
@@ -114,3 +143,15 @@ def ingest_event(
     session.event_count += 1
     session.finding_count += len(findings)
     return event, findings
+
+
+def _detail_ref(detail: dict, key: str) -> str | None:
+    value = detail.get(key)
+    if value is None and isinstance(detail.get("falco"), dict):
+        fields = detail["falco"].get("output_fields")
+        if isinstance(fields, dict):
+            value = fields.get(key) or fields.get(f"mg.{key}")
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text[:120] if text else None

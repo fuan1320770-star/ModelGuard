@@ -31,7 +31,8 @@ from ..ids import new_id
 from ..models import ProbeRun, SandboxBaseline, SandboxSnapshot, iso, utcnow
 from ..serializers import probe_run_public, sandbox_snapshot_public
 from .audit_service import ingest_event
-from .notifications import kick_dispatchers
+from .notifications import kick_dispatchers, publish_event
+from .session_control import lock_session
 
 SANDBOX_EVENT_TYPE = "sandbox.inventory"
 SANDBOX_SOURCE = "sandbox"
@@ -716,7 +717,75 @@ def ingest_snapshot(
             settings=settings,
             factory=factory,
             notify=notify,
+            apply_kill_switch=False,
         )
+
+        critical_findings = [finding for finding in findings if str(finding.get("severity")) == "critical"]
+        admission_blocked = bool(settings.sandbox_admission_gate_enabled and status == "drift" and critical_findings)
+        admission_lock = None
+        admission_reason = ""
+        if admission_blocked:
+            rule_text = ", ".join(str(item.get("rule_id")) for item in critical_findings[:6])
+            admission_reason = (
+                f"Sandbox snapshot {snapshot_id} for container "
+                f"{inventory['container_name'] or inventory['container_id']} has critical drift ({rule_text}); "
+                "the admission gate refused the session."
+            )
+            admission_lock = lock_session(
+                db,
+                resolved_session,
+                status="revoked",
+                source="admission_gate",
+                reason=admission_reason,
+                snapshot_id=snapshot_id,
+                container_id=inventory["container_id"],
+                container_name=inventory["container_name"],
+            )
+            ingest_event(
+                db,
+                session_id=resolved_session,
+                event_type="session.admission_blocked",
+                ts=utcnow(),
+                source="control",
+                actor="admission_gate",
+                target=inventory["container_name"] or inventory["container_id"] or "sandbox",
+                detail={
+                    "snapshot_id": snapshot_id,
+                    "lock_id": admission_lock.id,
+                    "critical_rules": [item.get("rule_id") for item in critical_findings],
+                    "reason": admission_reason,
+                },
+                severity="critical",
+                agent=resolved_agent,
+                settings=settings,
+                factory=factory,
+                notify=notify,
+                apply_kill_switch=False,
+            )
+            publish_event(
+                factory,
+                settings,
+                event_type="security.session.blocked",
+                severity="critical",
+                title=f"会话被沙箱准入门禁阻断：{resolved_session}",
+                summary=admission_reason,
+                source="admission_gate",
+                session_id=resolved_session,
+                dedupe_key=f"admission:{snapshot_id}",
+                notify=notify,
+                payload={
+                    "session_id": resolved_session,
+                    "snapshot_id": snapshot_id,
+                    "lock_id": admission_lock.id,
+                    "agent": resolved_agent,
+                    "container_name": inventory["container_name"],
+                    "container_id": inventory["container_id"],
+                    "critical_rules": [item.get("rule_id") for item in critical_findings],
+                    "reason": admission_reason,
+                    "recommendation": "移除特权模式、docker.sock 与危险 capability 后重建沙箱，再重新生成快照放行会话。",
+                },
+                db=db,
+            )
         db.commit()
 
     if notify:
@@ -739,6 +808,13 @@ def ingest_snapshot(
             "id": baseline.get("id"),
             "name": baseline.get("name"),
             "agent": baseline.get("agent"),
+        },
+        "admission": {
+            "blocked": admission_blocked,
+            "lock_id": admission_lock.id if admission_lock else None,
+            "status": admission_lock.status if admission_lock else None,
+            "reason": admission_reason or None,
+            "critical_rules": [item.get("rule_id") for item in critical_findings],
         },
         "source": snapshot_source,
         "captured_at": iso(captured_at),
