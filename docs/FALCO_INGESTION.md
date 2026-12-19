@@ -174,7 +174,7 @@ program_output:
 
 ## 10. 验证结果
 
-- 后端单测：新增 `backend/tests/test_falco_ingest.py` 7 个用例（多格式解析、优先级映射、会话 / Agent 提取、接口入库与审计关联、`?session_id=` 覆盖与 Trace 关联、禁用 / 校验 / 上限、CLI dry-run、Demo 种子），全量 `pytest` 56 passed。
+- 后端单测：新增 `backend/tests/test_falco_ingest.py` 7 个用例（多格式解析、优先级映射、会话 / Agent 提取、接口入库与审计关联、`?session_id=` 覆盖与 Trace 关联、禁用 / 校验 / 上限、CLI dry-run、Demo 种子），全量 `pytest` 57 passed。
 - 端到端冒烟：`backend/scripts/smoke_test.py` 新增第 14 步（7 项检查，总计 82 项），覆盖状态暴露、无效密钥 401、JSONL 导入、审计时间线严重级、`falco-alert` 发现、与模型 Trace 关联、集成统计聚合。
 - 容器验证：Docker 镜像 `modelguard:v6-local` 内运行 smoke test，82 项检查通过。
 - 控制台：浏览器验证 Integrations 页 Falco 卡片中英文展示、文件上传导入后统计更新（alerts / sessions / findings / last alert），以及审计会话页时间线与发现列表展示 `source=falco` 事件。

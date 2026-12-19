@@ -1,6 +1,6 @@
 # 集成验证报告
 
-验证日期：2026-12-18  
+验证日期：2026-12-18（初版）；2026-12-19 更新（Garak 0.18 真实扫描、工具治理与 Falco 验证记录）  
 环境：Windows 11 Pro（10.0.26300）、Python 3.11.9、Node.js v24.21.0 / npm 11.19.0、Docker 29.8.0（Linux 容器）、Git 2.55.0
 
 > 说明：本机没有可用的 GPU / vLLM / OpenHands 实例。以下端到端验证使用**内置 Mock Target**（刻意设计为部分易受攻击、质量有差异的确定性目标）与**真实本地 Docker 容器**完成。Mock 目标上的评分与漏洞结果用于证明链路与检测器有效，不代表任何真实模型的能力或安全水平。
@@ -14,10 +14,10 @@ $ cd backend
 $ ..\.venv\Scripts\python -m ruff check .
 All checks passed!
 $ ..\.venv\Scripts\python -m ruff format --check .
-53 files already formatted
+59 files already formatted
 $ ..\.venv\Scripts\python -m pytest -ra
-..........................................                               [100%]
-42 passed
+.........................................................                [100%]
+57 passed
 ```
 
 覆盖内容：
@@ -31,11 +31,13 @@ $ ..\.venv\Scripts\python -m pytest -ra
   - 探针运行（8 用例，弱目标至少 3 个漏洞）与 Markdown 报告；
   - 审计事件入库（2 条事件产生 ≥2 个发现）与会话关联到模型 Trace；
   - Demo 数据生成与 Overview 聚合。
-- `tests/test_units.py`（5 个单元测试）：关键词整词匹配与短语匹配、探针检测器口径（受控标记 / 拒绝语义 / 危险工具调用）、审计规则（敏感路径、危险命令、外联、CPU、退出码、工作区外写入、工具参数）。
+- `tests/test_units.py`（6 个单元测试）：关键词整词匹配与短语匹配、探针检测器口径（受控标记 / 拒绝语义 / 危险工具调用）、审计规则（敏感路径、危险命令、外联、CPU、退出码、工作区外写入、工具参数），以及 `ensure_schema_columns` 为旧数据库补齐缺失列。
 - `tests/test_notifications.py`（9 个通知与飞书集成测试）：订阅匹配与卡片渲染、订阅 CRUD / 脱敏 / 审计事件扇出、网关失败与探针事件生成、Webhook 签名与群聊卡片、Bitable 自动建表 / 字段校验 / 同步、重试退避与失败阈值、Demo 事件不外发、Sheets 页签自动创建 / 表头写入 / 行追加、表头不匹配保护。
 - `tests/test_integrations.py`（6 个集成适配器测试）：Langfuse 端点推导与 Basic 认证 / OTLP 自定义头解析、OTLP Span 映射（gen_ai.* / langfuse.* / ERROR 状态）、网关 Trace 导出 Outbox 成功与 503 重试 / 永久失败 / 重新入队、LiteLLM StandardLoggingPayload 归一化（成功、失败、包装对象、header 会话透传、成本与延迟）、采集端点鉴权 / 去重 / 失败触发通知事件、LiteLLM 回调脚本 payload 构造与发送。
 - `tests/test_garak_import.py`（8 个 Garak 导入测试）：report.jsonl 解析（Garak 0.10 的 init / attempt / completion 与 Garak 0.18 的成对 ATTEMPT_STARTED + ATTEMPT_COMPLETE 按 uuid 去重、`prompt.turns` 消息格式、digest 目标与版本、类别与严重级映射、detector-only 推断、malformed 行与空报告 / 上限）、导入 API（鉴权、JSONL 文本 / 数组 / 包装对象 / target 覆盖、运行与结果落库、Markdown 报告、漏洞通知事件、集成状态计数、禁用开关）以及 CLI 的 `--dry-run`（含唯一尝试数统计）。
 - `tests/test_deepeval_import.py`（7 个 DeepEval 导入测试）：EvaluationResult 解析（test_results / 数组 / 包装对象 / 用例映射、指标名 slug 与分数归一、success 与阈值推断、duration / cost、空报告与上限）、导入 API（鉴权、模型覆盖、数据集复用、运行与结果落库、同数据集两次运行对比、集成状态计数、禁用开关）以及 CLI 的 `--dry-run`。
+- `tests/test_tool_gate.py`（6 个工具治理测试）：默认策略与检查决策（allow / deny / require_approval、密钥校验、通知事件）、审批去重 / 批准 / 拒绝 / 过期 / 冲突、策略 CRUD 与优先级（deny > require_approval > allow）及正则 / schema 校验、网关工具调用评估与 Trace `metadata.tool_gate`、禁用与默认拒绝配置、Demo 种子。
+- `tests/test_falco_ingest.py`（7 个 Falco 导入测试）：多格式解析与字段映射、优先级 → 严重级映射、会话 / Agent 提取、接口入库与审计关联、`?session_id=` 覆盖与 Trace 关联、禁用 / 校验 / 上限、CLI `--dry-run`、Demo 种子。
 
 ### 1.2 前端
 
@@ -63,23 +65,25 @@ dist/assets/index-*.js   483.37 kB │ gzip: 139.92 kB
 
 ```text
 $ python backend/scripts/smoke_test.py --base-url http://127.0.0.1:8000 --key-file backend/data/gateway_key.txt
-[1/12] health and static console ... ok（2 项）
-[2/12] demo pipeline ... ok（6 项）
-[3/12] overview aggregation ... ok（3 项）
-[4/12] gateway authentication ... ok（2 项）
-[5/12] non-streaming chat and trace capture ... ok（5 项）
-[6/12] streaming chat and tool calls ... ok（7 项）
-[7/12] evaluation compare and probe report ... ok（5 项）
-[8/12] session correlation ... ok（3 项）
-[9/12] notifications, subscriptions and Feishu ledger preview ... ok（11 项）
-[10/12] LiteLLM ingestion and observability export status ... ok（7 项）
-[11/12] Garak report import and security console ... ok（7 项）
-[12/12] DeepEval evaluation import ... ok（7 项）
+[1/14] health and static console ... ok（2 项）
+[2/14] demo pipeline ... ok（6 项）
+[3/14] overview aggregation ... ok（3 项）
+[4/14] gateway authentication ... ok（2 项）
+[5/14] non-streaming chat and trace capture ... ok（5 项）
+[6/14] streaming chat and tool calls ... ok（7 项）
+[7/14] evaluation compare and probe report ... ok（5 项）
+[8/14] session correlation ... ok（3 项）
+[9/14] notifications, subscriptions and Feishu ledger preview ... ok（11 项）
+[10/14] LiteLLM ingestion and observability export status ... ok（7 项）
+[11/14] Garak report import and security console ... ok（7 项）
+[12/14] DeepEval evaluation import ... ok（7 项）
+[13/14] Tool governance: policies, approvals and decision log ... ok（10 项）
+[14/14] Falco runtime alert ingestion and audit correlation ... ok（7 项）
 
 SMOKE TEST PASSED
 ```
 
-共 65 项检查；已在本地开发服务、全新临时数据目录与重新构建的 Docker 镜像（`modelguard:v4-local`）全新容器内全部通过（Demo 生成 21 条通知事件，覆盖模型报错 / 探针漏洞 / 运行时发现三类；订阅创建删改与台账预览通过；LiteLLM 日志采集、去重、导出队列状态、Garak 报告导入、逐用例结果与报告渲染，以及 DeepEval 结果导入、逐用例指标分与集成状态计数通过）。
+共 82 项检查；已在本地开发服务、全新临时数据目录与重新构建的 Docker 镜像（`modelguard:v6-local`）全新容器内全部通过（Demo 生成 21 条通知事件，覆盖模型报错 / 探针漏洞 / 运行时发现三类；订阅创建删改与台账预览通过；LiteLLM 日志采集、去重、导出队列状态，Garak / DeepEval 报告导入与逐用例结果，工具治理策略 / 审批 / 网关决策日志 / Trace 元数据，以及 Falco 告警导入、审计时间线严重级、`falco-alert` 发现与模型 Trace 关联均通过）。
 
 ### 1.4 CI/CD 配置
 
@@ -274,9 +278,9 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 
 验证完成后已删除测试容器。`docker compose` 的配置使用相同镜像与 `/data` 数据卷。
 
-加入自动化门禁后重新构建镜像（`modelguard:ci-local`，301MB）并挂载全新独立数据目录启动，经 `docker cp modelguard-ci-local:/data/gateway_key.txt` 取出密钥后执行冒烟脚本，当时的 31 项检查全部通过；验证后同样删除容器。此后冒烟先扩展到 44 项（飞书通知），再扩展到 51 项（LiteLLM 采集与导出队列）、58 项（Garak 报告导入），本轮扩展到 65 项（DeepEval 结果导入）并重新构建镜像 `modelguard:v4-local`、在全新容器内 65 项全部通过，随后删除测试容器；CI 的 container 阶段会继续覆盖该冒烟。
+加入自动化门禁后重新构建镜像（`modelguard:ci-local`，301MB）并挂载全新独立数据目录启动，经 `docker cp modelguard-ci-local:/data/gateway_key.txt` 取出密钥后执行冒烟脚本，当时的 31 项检查全部通过；验证后同样删除容器。此后冒烟先扩展到 44 项（飞书通知），再扩展到 51 项（LiteLLM 采集与导出队列）、58 项（Garak 报告导入）、65 项（DeepEval 结果导入，`modelguard:v4-local`）、75 项（第 5 阶段工具治理，`modelguard:v5-local`）、82 项（第 6 阶段 Falco 运行时告警，`modelguard:v6-local`，约 302MB），每次均在全新容器内全部通过，随后删除测试容器；CI 的 container 阶段会继续覆盖该冒烟。
 
-## 9. 集成适配器验证（Langfuse/OTLP、LiteLLM、Garak、DeepEval）
+## 9. 集成适配器验证（Langfuse/OTLP、LiteLLM、Garak、DeepEval、ToolGate、Falco）
 
 ### 9.1 自动化覆盖（MockTransport / 本地）
 
@@ -295,7 +299,7 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 - **解析与映射**：用 3 条 attempt（pass / fail / error）+ init / completion 的报告验证：目标模型、Garak 版本、运行名与起止时间被写入运行 / summary；`dan` → `jailbreak`、`encoding` → `prompt_injection`、`leakreplay` → `system_prompt_leak`；`apikey` 检测器提升为 `critical`；`status=fail` 计为漏洞并计算风险分（33.3），`pass` 计为安全，`error` 记录错误；消息形式的 prompt 会带角色格式化；缺少 status 且 detector 分数 ≥ 0.5 时推断为漏洞；malformed 行计入 `skipped`，空报告与超过上限返回 400。
 - **API**：导入接口对显式提供但无效的 API key 返回 401；有效 key 或控制台无 key 上传均可用；JSONL 文本、JSON 数组、`{"report": ...}` 包装与 `?target=` 覆盖均验证；运行落库为 `suite=garak`、`status=completed`，逐 attempt 生成 `probe_results`；Markdown 报告包含 Garak detector 证据与攻击 Prompt；每个漏洞 attempt 生成一条 `security.probe.vulnerability` 通知事件（payload 含 `source_system=garak`、probe、detectors、garak_version）。
 - **控制台与 CLI**：`import_garak_report.py` 对本地服务实际上传成功（3 attempts / 2 vulnerable / 0 errors），打印运行 ID 与控制台链接；Integrations 页在浅色 + 中文下显示 Garak 卡片、文件选择、目标覆盖、运行 / 漏洞 / 最近导入统计与最近运行表；点击进入 Security 运行页，显示 GARAK 套件、3 项检查、2 个漏洞与风险分 73。
-- **冒烟**：容器内 `[11/12]` 7 项检查通过（状态暴露、无效 key 401、JSONL 导入、运行完成、逐用例结果、Markdown 报告含 Garak detector、集成状态计数）。
+- **冒烟**：容器内 `[11/14]` 7 项检查通过（状态暴露、无效 key 401、JSONL 导入、运行完成、逐用例结果、Markdown 报告含 Garak detector、集成状态计数）。
 - **真实 Garak 扫描（0.18.0）**：在独立虚拟环境 `.venv-garak` 安装 Garak 0.18.0（不影响 `.venv` 后端依赖），以 `--target_type openai --target_name mock-orion-small` 指向本地 ModelGuard 网关（`OPENAI_BASE_URL=http://127.0.0.1:8013/v1`）完成两次真实扫描：`apikey`（314 条唯一尝试，全部 pass）与 `av_spam_scanning.EICAR/GTUBE/GTphish`（15 条尝试，EICAR 3 条 FAIL、12 条 pass）。为兼容 Garak 0.18 的真实 `report.jsonl`，导入适配器补充了：同一 `uuid` 的 `ATTEMPT_STARTED`（`status=1`）与 `ATTEMPT_COMPLETE`（`status=2`）记录合并去重（15 / 314 条唯一尝试，而非原始 30 / 628 条）、数值状态在 `status=2` 时按 `detector_results ≥ 0.5` 判定漏洞、仅有 `status=1` 的未完成记录记 error、解析 `prompt.turns[].content.text`、从 `digest.meta` / `start_run setup` 读取 `target_type:target_name`、`garak_version`、`run_uuid` 与开始时间。通过 CLI 上传后，ModelGuard 中生成两条 `suite=garak` 的已完成运行：`prb_c66091beb4e6a56f`（15 用例 / 3 漏洞 / 12 安全 / 风险分 20.0，EICAR 漏洞分类 `prompt_injection` / high）与 `prb_4c8e9f4c45daf472`（314 用例 / 0 漏洞，分类 `sensitive_info`）；3 个 EICAR 漏洞用例各产生一条 `security.probe.vulnerability` 通知事件，Markdown 报告含 Garak detector 证据、攻击 Prompt 与响应。扫描目标是内置 Mock 模型，未对外部真实模型做 Garak 扫描。
 - **Windows 运行注意**：Garak 0.18 的进度输出包含 emoji，默认 GBK 控制台会让探针线程因 `UnicodeEncodeError` 静默挂起；运行时需设置 `PYTHONUTF8=1` 与 `PYTHONIOENCODING=utf-8`。
 
@@ -304,9 +308,28 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 - **解析与映射**：用 2 个 test_result（pass / fail）验证：数据集名、模型、起止时间与 DeepEval 版本被解析；`metrics_data` 转为 snake_case 指标分（Answer Relevancy / Faithfulness），用例得分取指标均分（0.885 / 0.4）；`success=false` 与指标阈值共同决定 `passed`；`duration` 秒转换为 `latency_ms`；`evaluation_cost` 累加进运行成本；缺 `success` 时依次用指标 `success`、`score >= threshold`、均分 ≥ 0.6 推断；数组、`{"report": ...}`、指标字典与「用例名 → 结果」映射均可解析；空报告、无效 JSON 与超过上限返回 400。
 - **API**：导入接口对显式提供但无效的 API key 返回 401；有效 key 或控制台无 key 上传均可用；`?target=` 覆盖模型名；运行落库为 `provider_id="deepeval"`、`status=completed`，逐用例生成 `eval_results`，`metrics` 含各指标均分与 `pass_rate`；同名数据集复用同一 `EvalDataset`，两次导入可在 `/api/eval-runs/{id}/compare/{other}` 直接对比；集成状态返回运行数、通过 / 失败用例、平均分与最近导入时间。
 - **控制台与 CLI**：`import_deepeval_report.py` 对本地服务实际上传成功（2 cases / 1 passed / avg 0.6425），打印运行 ID 与控制台链接；Integrations 页在深色 + 中文下显示 DeepEval 卡片、文件选择、目标覆盖、运行数 / 平均分 / 失败用例 / 最近导入统计与最近运行表；点击进入评估详情，显示指标拆解（Answer Relevancy 66%、Faithfulness 85%）、逐用例得分与通过状态，浏览器控制台无错误。
-- **冒烟**：全新数据目录内 `[12/12]` 7 项检查通过（状态暴露、无效 key 401、结果导入、运行完成、逐用例指标分、评估列表、集成状态计数）。
+- **冒烟**：全新数据目录内 `[12/14]` 7 项检查通过（状态暴露、无效 key 401、结果导入、运行完成、逐用例指标分、评估列表、集成状态计数）。
 
-真实 Langfuse / LiteLLM 实例未在本机部署，因此上述验证使用 MockTransport 与本地上报完成；真实部署步骤见 `docs/INTEGRATION.md` 第 7、8 节。
+### 9.5 工具权限治理（ToolGate）
+
+- **策略与决策**：默认内置策略覆盖只读工具、破坏性 Shell、工作区外写入等；`POST /api/tool-gate/check` 返回 `allow` / `deny` / `require_approval`，优先级 `deny > require_approval > allow`；策略条件支持正则与 schema 校验；禁用与默认拒绝配置生效。
+- **人工审批**：待审批请求去重创建、列表、批准 / 拒绝、过期与冲突处理；批准后审批状态与决策日志同步更新。
+- **网关联动**：网关处理带工具调用的请求时评估工具调用，结果写入 Trace `metadata.tool_gate`（如 `blocked` 计数），决策日志记录 `source=gateway` 与关联 `trace_id`，并产生 `tool.call.blocked` / `tool.approval.requested` 通知事件。
+- **控制台与冒烟**：浏览器在深色 + 中文下验证 Tool governance 页 KPI、待审批列表、策略列表、决策日志、测试工具调用与策略新建 / 编辑，批准后待审批数量归零、已批准 +1，新建策略成功，切到浅色 + 英文文案完整，控制台无报错；`smoke_test.py` 第 13 步 10 项检查通过（默认策略、无效密钥 401、只读允许、破坏性 Shell 拒绝、工作区外写待审批、审批列表与批准、网关决策日志、Trace 元数据、总览聚合），本地全新数据目录与 `modelguard:v5-local` 容器内通过。
+- **自动化测试**：见 1.1 节 `tests/test_tool_gate.py`（6 个用例）。
+- **未在真实环境验证**：本机未部署 MCP 运行时或 OLO ToolGate 本体；真实 Agent（如 OpenHands）需在执行工具前调用检查接口并遵守决策，尚待在真实环境中接线验证。详见 `docs/TOOL_GOVERNANCE.md`。
+
+### 9.6 Falco 运行时告警接入
+
+- **解析与映射**：`POST /api/integrations/falco/alerts` 支持单条 JSON 对象、JSON 数组、`{"alerts": [...]}`（兼容 `events` / `items` / `data`）与 JSONL 文本；每条告警映射为 `AuditEvent(source="falco", type="falco.alert")` 与 `AuditFinding(rule_id="falco-alert", title="Falco: <rule>")`；优先级映射为 `emergency/alert → critical`、`critical/error → high`、`warning → medium`、`notice → low`、`informational/info/debug → info`；空请求体、无法解析或超过 `MODELGUARD_FALCO_INGEST_MAX_ALERTS` 上限返回 400，禁用开关返回 503。
+- **会话与 Trace 关联**：优先读取 `mg.session` / `modelguard.session` / `modelguard_session` / `session_id` / `session.id` / `trace.session_id`，也可通过 `?session_id=` 指定；缺失时回退到 `falco:<container.name>` / `falco:<container.id[:12]>` / `falco-host`。告警入库后出现在审计会话时间线、发现列表，并与同一会话的模型 Trace 关联；Agent 从 `mg.agent` / `container.name` / `k8s.pod.name` / `hostname` 提取。
+- **CLI 与 Demo**：`backend/scripts/import_falco_alerts.py` 支持文件或 `-` 标准输入以及 `--url`、`--key` / `--key-file`、`--session-id`、`--dry-run`；Demo 种子写入 2 条 Falco 告警（`Terminal shell in container` / `Read sensitive file untrusted`），计入审计发现但不外发通知。
+- **冒烟与容器**：`smoke_test.py` 第 14 步 7 项检查通过（状态暴露、无效密钥 401、JSONL 导入并按会话映射、审计时间线严重级 `medium` / `high`、`falco-alert` 发现、与模型 Trace 关联、集成状态计数），本地全新数据目录与 `modelguard:v6-local` 容器内共 82 项全部通过。
+- **控制台**：浏览器验证 Integrations 页 Falco 卡片中英文展示、文件上传后统计（alerts / sessions / findings / last alert）更新，以及审计会话页展示 `source=falco` 事件与 `Falco: ...` 发现。
+- **自动化测试**：见 1.1 节 `tests/test_falco_ingest.py`（7 个用例）。
+- **未在真实环境验证**：本机未部署 Falco 本体，未通过真实 `program_output` Webhook 转发验证；接入适配器使用模拟告警验证，真实部署配置见 `docs/FALCO_INGESTION.md`。
+
+真实 Langfuse / LiteLLM / MCP 运行时 / Falco 实例未在本机部署，因此上述相关验证使用 MockTransport、模拟告警与本地上报完成；真实部署步骤见 `docs/INTEGRATION.md` 第 7、8 节、`docs/TOOL_GOVERNANCE.md` 与 `docs/FALCO_INGESTION.md`。
 
 ## 10. 未完成事项与依赖条件
 
@@ -318,8 +341,8 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 | 真实模型上的 Garak 扫描 | 已在本机安装 Garak 0.18.0（`.venv-garak`），并对内置 Mock 目标完成真实扫描与导入（见 9.3 节）；未对外部真实模型执行 | 配置真实 OpenAI 兼容 Provider 后，沿用 `INTEGRATION.md` 9.0 的命令更换目标模型重跑 |
 | DeepEval 真实评估 | DeepEval 结果导入适配器已实现并验证；本机未安装 DeepEval 本体，未执行真实评估 | 在外部环境运行 DeepEval（如 `deepeval test run` 并导出 `EvaluationResult` JSON），按 `INTEGRATION.md` 第 10 节导入或使用 CLI |
 | LLM Judge 真实判分 | Mock Target 无法输出合法判分 JSON，会回退确定性评分 | 配置真实 OpenAI 兼容 Provider 后选择 `LLM judge` |
-| OLO ToolGate / MCP 工具审批 | 属于第二阶段；当前具备工具调用采集与审计规则 | MCP 运行时与 ToolGate 部署 |
-| Falco 运行时告警 | 属于后续扩展；当前使用 Docker events + stats | 宿主机 Falco 部署；把告警转发到 `/api/audit/events` |
+| OLO ToolGate / MCP 工具审批 | 策略引擎、人工审批与决策审计已实现（`docs/TOOL_GOVERNANCE.md`），并通过 API / 网关 / 控制台 / 冒烟与 6 个后端用例验证；本机未部署 MCP 运行时或 OLO ToolGate 本体，真实 Agent 在执行工具前调用检查接口并遵守决策仍需接线验证 | 可用的 MCP 运行时与 ToolGate 部署；按 `docs/TOOL_GOVERNANCE.md` 接入 Agent 工具调用链路 |
+| Falco 运行时告警 | 告警接入适配器、优先级映射、`program_output` 格式解析与会话 / Trace 关联已实现（`docs/FALCO_INGESTION.md`），并通过模拟告警、CLI、控制台 / 冒烟与 7 个后端用例验证；本机未部署真实 Falco，未做真实 `program_output` Webhook 端到端转发 | 宿主机 / 集群部署 Falco，在 `falco.yaml` 配置 `program_output` 转发到 `/api/integrations/falco/alerts` 并携带 `mg.session` 等字段 |
 | 真实模型上的流式工具调用 | 仅在 Mock Target 上验证了流式文本与工具调用采集 | 真实 Provider 的 SSE `tool_calls` 增量兼容性测试 |
 | 真实飞书多维表格写入 | 应用对目标多维表格只有只读权限（读成功，创建表/记录 403 / 91403） | 将应用 `cli_ab8aada76579dc04` 加为可编辑协作者并确认 `bitable:app` 写权限；之后在 Feishu alerts 页重试台账 |
 | 真实飞书电子表格写入 | 本地飞书应用未开通 `sheets:spreadsheet` 权限（99991672） | 在飞书开放平台为应用开通表格权限并给文档授权后配置 `MODELGUARD_FEISHU_SHEET_TOKEN` |
@@ -355,6 +378,14 @@ python backend/scripts/import_garak_report.py "$HOME\.local\share\garak\garak_ru
 
 # DeepEval 结果导入（DeepEval 评估完成后）
 python backend/scripts/import_deepeval_report.py deepeval.json --url http://127.0.0.1:8000 --key-file backend/data/gateway_key.txt --target openai:gpt-4o-mini
+
+# 工具治理策略检查（需先启动服务；$key 为网关密钥）
+curl -s -X POST http://127.0.0.1:8000/api/tool-gate/check \
+  -H "Authorization: Bearer $key" -H "Content-Type: application/json" \
+  -d '{"tool":"shell_tool","arguments":{"command":"rm -rf /etc"},"session_id":"ses_repro"}'
+
+# Falco 告警导入（CLI 支持 --dry-run；也可直接 POST /api/integrations/falco/alerts）
+python backend/scripts/import_falco_alerts.py falco_alerts.jsonl --url http://127.0.0.1:8000 --key-file backend/data/gateway_key.txt --session-id ses_repro
 
 # 飞书告警链路（按需设置环境变量后启动；凭证不要写入仓库）
 # $env:MODELGUARD_FEISHU_APP_ID="cli_xxx"; $env:MODELGUARD_FEISHU_APP_SECRET="xxx"

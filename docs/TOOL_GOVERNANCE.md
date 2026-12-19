@@ -177,6 +177,6 @@ curl -X POST http://127.0.0.1:8000/api/tool-approvals/tap_xxx/approve \
 ## 11. 验证记录
 
 - **自动化测试**：`backend/tests/test_tool_gate.py` 6 个测试通过，覆盖默认策略与检查决策（allow / deny / require_approval、密钥校验、通知事件）、审批去重 / 批准 / 拒绝 / 过期 / 冲突、策略 CRUD 与优先级（deny > require_approval > allow）及正则 / schema 校验、网关工具调用评估与 Trace `metadata.tool_gate`、禁用与默认拒绝配置、Demo 数据。
-- **冒烟**：`backend/scripts/smoke_test.py` 扩展到 `[13/13]`，共 75 项检查（新增 10 项：默认策略、无效密钥 401、只读允许、破坏性 Shell 拒绝、工作区外写待审批、待审批列表、批准、网关决策日志、Trace 元数据、总览聚合），本地全新数据目录通过；Docker 镜像 `modelguard:v5-local` 全新容器内 75 项全部通过。
+- **冒烟**：`backend/scripts/smoke_test.py` 扩展到 `[13/14]`，共 75 项检查（新增 10 项：默认策略、无效密钥 401、只读允许、破坏性 Shell 拒绝、工作区外写待审批、待审批列表、批准、网关决策日志、Trace 元数据、总览聚合），本地全新数据目录通过；Docker 镜像 `modelguard:v5-local` 全新容器内 75 项全部通过（第 6 阶段加入 Falco 后总计 82 项）。
 - **控制台**：深色 + 中文下验证工具治理页面 KPI、待审批表格、策略列表、决策日志；点击「批准」后待审批数量归零、已批准 +1；新建策略弹窗创建成功后策略数 4→5；测试工具调用返回 Deny / critical / 命中策略；切到浅色 + 英文页面文案完整；浏览器控制台无报错。
 - **未在真实环境验证**：本机未部署 MCP 运行时或 OLO ToolGate 本体；策略引擎通过 API / 网关 / 控制台验证，真实 Agent 在执行工具前调用检查接口并遵守决策需要在 OpenHands / MCP 环境中接线验证。

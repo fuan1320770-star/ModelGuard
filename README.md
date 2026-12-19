@@ -298,7 +298,7 @@ python backend/scripts/smoke_test.py --base-url http://127.0.0.1:8000 --key-file
 
 当前验证结果见 [docs/VALIDATION.md](docs/VALIDATION.md)，包含：
 
-- 后端 56 个 pytest 用例全部通过（8 个端到端 API 测试 + 5 个规则 / 评分类单元测试 + 9 个通知 / 飞书订阅与台账同步测试 + 6 个 Langfuse/OTLP 导出与 LiteLLM 采集测试 + 8 个 Garak 导入与回调脚本测试 + 7 个 DeepEval 导入与 CLI 测试 + 6 个工具治理策略 / 审批 / 决策测试 + 7 个 Falco 告警解析 / 导入 / CLI 测试），Ruff lint 与格式检查通过；
+- 后端 57 个 pytest 用例全部通过（8 个端到端 API 测试 + 6 个规则 / 评分 / schema 单元测试 + 9 个通知 / 飞书订阅与台账同步测试 + 6 个 Langfuse/OTLP 导出与 LiteLLM 采集测试 + 8 个 Garak 导入与回调脚本测试 + 7 个 DeepEval 导入与 CLI 测试 + 6 个工具治理策略 / 审批 / 决策测试 + 7 个 Falco 告警解析 / 导入 / CLI 测试），Ruff lint 与格式检查通过；
 - 前端 11 个 Vitest 用例全部通过（格式化工具与 API 客户端），ESLint 0 警告与 Vite 生产构建通过；
 - 端到端冒烟脚本 82 项检查通过（健康检查、前端托管、Demo 生成、Overview 聚合、网关 401 / 非流式 / SSE 流式 / 工具调用、Trace 落库、评估对比、探针报告、会话关联、通知事件与订阅 CRUD、台账预览、LiteLLM 日志采集与去重、导出队列状态、Garak 报告导入与报告渲染、DeepEval 结果导入与评估详情、工具治理策略 / 审批 / 决策日志、Falco 告警导入与审计关联），已在本地全新数据目录与全新构建的 Docker 容器内验证；
 - 飞书集成：Webhook 签名、应用消息卡片、多维表格自动建表与字段校验、电子表格建页签 / 写表头 / 追加行、失败重试均通过 MockTransport 端到端测试；真实飞书多维表格的读取已验证，写入因应用对目标文档只有只读权限（403 / 91403）暂未完成，详见 VALIDATION 文档；
@@ -318,7 +318,7 @@ python backend/scripts/smoke_test.py --base-url http://127.0.0.1:8000 --key-file
 | 阶段 | 内容 | 门禁 |
 | --- | --- | --- |
 | **Static gates** | Ruff lint、Ruff format check、actionlint 校验全部工作流 | 任何告警即失败 |
-| **Backend tests** | Python 3.11 / 3.12 矩阵运行 pytest | 56 个用例全过 |
+| **Backend tests** | Python 3.11 / 3.12 矩阵运行 pytest | 57 个用例全过 |
 | **Frontend checks** | `npm ci` → ESLint（`--max-warnings=0`）→ `tsc --noEmit` → Vitest → Vite 构建 | 0 警告、11 个用例全过 |
 | **Container** | Buildx 构建镜像 → 启动容器 → 运行 `smoke_test.py` 端到端验证 → 失败时输出容器日志 | 82 项冒烟检查全过 |
 | **Publish** | 仅在 `main` / tag 推送时触发：推送镜像到 `ghcr.io/<owner>/modelguard`（`latest`、分支、语义化版本、`sha-*`），并用 cosign 进行无密钥签名 | 依赖前四个阶段全部通过 |
