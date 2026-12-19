@@ -22,6 +22,9 @@ import type {
   ProbeRun,
   ProbeSuite,
   Provider,
+  SandboxBaseline,
+  SandboxOverview,
+  SandboxSnapshot,
   SessionDetail,
   SystemInfo,
   ToolApproval,
@@ -149,6 +152,22 @@ export const api = {
     return http<{ items: AuditEvent[] }>(`/api/audit/events?${search.toString()}`);
   },
   auditFindings: (limit = 100) => http<{ items: import("./types").AuditFinding[] }>(`/api/audit/findings?limit=${limit}`),
+
+  sandboxOverview: () => http<SandboxOverview>("/api/sandbox/overview"),
+  sandboxSnapshots: (params: Record<string, string | number | undefined> = {}) => {
+    const search = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== "") search.set(key, String(value));
+    });
+    return http<{ items: SandboxSnapshot[] }>(`/api/sandbox/snapshots?${search.toString()}`);
+  },
+  sandboxSnapshot: (id: string) => http<SandboxSnapshot>(`/api/sandbox/snapshots/${encodeURIComponent(id)}`),
+  sandboxLeakProbes: (limit = 20) => http<{ items: ProbeRun[] }>(`/api/sandbox/leak-probes?limit=${limit}`),
+  sandboxBaselines: () => http<{ items: SandboxBaseline[]; default: SandboxBaseline }>("/api/sandbox/baselines"),
+  createSandboxBaseline: (body: Record<string, unknown>) =>
+    http<SandboxBaseline>("/api/sandbox/baselines", { method: "POST", body: JSON.stringify(body) }),
+  deleteSandboxBaseline: (id: string) =>
+    http<{ deleted: string }>(`/api/sandbox/baselines/${id}`, { method: "DELETE" }),
 
   notificationMeta: () => http<NotificationMeta>("/api/notifications/meta"),
   subscriptions: () => http<{ items: NotificationSubscription[] }>("/api/notifications/subscriptions"),

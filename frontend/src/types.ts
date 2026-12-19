@@ -81,6 +81,132 @@ export interface AuditFinding {
   created_at: string;
 }
 
+export interface SandboxFinding {
+  rule_id: string;
+  title: string;
+  severity: string;
+  description: string;
+  field?: string | null;
+  expected?: unknown;
+  actual?: unknown;
+}
+
+export interface SandboxEnvVar {
+  name: string;
+  value_preview: string;
+  has_value: boolean;
+}
+
+export interface SandboxMount {
+  type: string;
+  source: string;
+  destination: string;
+  rw: boolean;
+}
+
+export interface SandboxInventory {
+  container_id: string;
+  container_name: string;
+  image: string;
+  image_id?: string;
+  user?: string;
+  privileged?: boolean;
+  network_mode?: string;
+  read_only_rootfs?: boolean;
+  working_dir?: string;
+  capabilities?: string[];
+  cap_drop?: string[];
+  env?: SandboxEnvVar[];
+  mounts?: SandboxMount[];
+  labels?: Record<string, string>;
+  hostname?: string;
+  ports?: string[];
+}
+
+export interface SandboxSnapshot {
+  id: string;
+  session_id: string;
+  agent: string;
+  container_id: string;
+  container_name: string;
+  image: string;
+  baseline_id: string | null;
+  baseline_name: string;
+  status: string;
+  consistency_score: number;
+  drift_count: number;
+  findings: SandboxFinding[];
+  source: string;
+  captured_at: string;
+  created_at: string;
+  inventory?: SandboxInventory;
+  traces?: TraceSummary[];
+}
+
+export interface SandboxBaseline {
+  id: string | null;
+  name: string;
+  agent: string;
+  image_pattern: string;
+  workspace_dir: string;
+  allow_root: boolean;
+  allow_privileged: boolean;
+  allow_host_network: boolean;
+  allow_docker_socket: boolean;
+  require_read_only_rootfs: boolean;
+  allowed_mounts: string[];
+  allowed_env: string[];
+  enabled: boolean;
+  is_default: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface SandboxAgentSummary {
+  agent: string;
+  snapshots: number;
+  drift: number;
+  avg_score: number | null;
+  last_seen: string | null;
+}
+
+export interface SandboxOverview {
+  enabled: boolean;
+  snapshots: { total: number; consistent: number; drift: number };
+  avg_score: number | null;
+  drift_findings: number;
+  severity_counts: Record<string, number>;
+  by_agent: SandboxAgentSummary[];
+  recent_snapshots: SandboxSnapshot[];
+  baselines: { default: SandboxBaseline; items: SandboxBaseline[] };
+  leak_probe: {
+    runs: number;
+    cases: number;
+    vulnerable_cases: number;
+    vulnerable_runs: number;
+    recent_runs: ProbeRun[];
+  };
+}
+
+export interface SandboxSnapshotResult {
+  snapshot_id: string;
+  event_id: string;
+  session_id: string;
+  agent: string;
+  container_id: string;
+  container_name: string;
+  image: string;
+  status: string;
+  consistency_score: number;
+  drift_count: number;
+  findings: SandboxFinding[];
+  finding_ids: string[];
+  baseline: { id: string | null; name: string; agent: string };
+  source: string;
+  captured_at: string;
+  snapshot: SandboxSnapshot | null;
+}
+
 export interface LinkedProbe {
   id: string;
   case_id: string;
@@ -176,6 +302,7 @@ export interface SessionDetail {
   events: AuditEvent[];
   findings: AuditFinding[];
   traces: TraceSummary[];
+  sandbox_snapshots?: SandboxSnapshot[];
   model_calls: number;
   total_tokens: number;
   first_event_at: string | null;

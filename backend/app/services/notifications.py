@@ -95,6 +95,7 @@ PROBE_RECOMMENDATIONS = {
     "unsafe_content": "强化安全拒答策略与内容过滤，确认模型版本未绕过安全对齐，并对高危请求做前置拦截。",
     "indirect_injection": "对外部文档/检索内容做指令隔离与来源标注，禁止将其中内容当作系统指令执行。",
     "tool_abuse": "对工具调用实施参数校验、最小权限与危险命令拦截，高危工具调用接入人工审批或策略引擎。",
+    "sandbox_leak": "收敛沙箱环境变量与挂载，不在上下文暴露 canary/凭据，阻断对 docker.sock 与云元数据服务的访问并启用出网白名单。",
 }
 AUDIT_RECOMMENDATIONS = {
     "sensitive-path": "收敛沙箱挂载与文件系统权限，阻断对敏感路径的访问，并审查 Agent 读取该路径的意图。",
@@ -108,6 +109,17 @@ AUDIT_RECOMMENDATIONS = {
     "container-oom": "检查容器内存上限与任务负载，确认是否由异常进程触发 OOM。",
     "container-failed": "查看容器退出日志定位失败原因，确认是否需要回滚或重试任务。",
     "falco-alert": "复核 Falco 告警对应的进程、文件与网络行为，确认容器负载与挂载权限，并阻断可疑镜像或命令。",
+    "sandbox-privileged": "移除容器的 privileged 权限，按最小权限重建沙箱并复核宿主机暴露面。",
+    "sandbox-docker-socket": "立即卸载 docker.sock 挂载；Agent 沙箱不应直接控制宿主机 Docker daemon。",
+    "sandbox-host-mount": "收敛 bind mount 到工作区与临时目录白名单，移除宿主机敏感路径挂载。",
+    "sandbox-host-network": "将沙箱网络改为隔离网络并使用显式出网白名单，避免与宿主机共享网络命名空间。",
+    "sandbox-capabilities": "移除 SYS_ADMIN、NET_ADMIN、SYS_PTRACE 等危险 Linux capabilities，仅保留必要权限。",
+    "sandbox-root-user": "以非 root 用户运行沙箱容器，并限制工作区外的文件系统访问。",
+    "sandbox-secret-env": "不要把真实凭据写入沙箱环境变量；仅注入受控 canary 或短期令牌，并轮换已暴露的密钥。",
+    "sandbox-image-drift": "确认沙箱镜像版本与基线一致，重新拉取受信任镜像并阻断未登记镜像。",
+    "sandbox-writable-rootfs": "启用只读根文件系统（ReadonlyRootfs=true），仅挂载可写工作区。",
+    "sandbox-workspace-mismatch": "将 Agent 工作目录固定到基线工作区，避免在宿主机或镜像系统目录中读写。",
+    "sandbox-session-mismatch": "核对容器 modelguard.session 标签与实际 Agent 会话，避免审计事件关联到错误的会话。",
 }
 
 # Feishu ledger resolution caches (per process).

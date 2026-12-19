@@ -13,6 +13,7 @@ import { SecurityPage } from "./pages/SecurityPage";
 import { ProbeRunPage } from "./pages/ProbeRunPage";
 import { AuditPage } from "./pages/AuditPage";
 import { AuditSessionPage } from "./pages/AuditSessionPage";
+import { SandboxPage } from "./pages/SandboxPage";
 import { NotificationsPage } from "./pages/NotificationsPage";
 import { IntegrationsPage } from "./pages/IntegrationsPage";
 import { ToolGovernancePage } from "./pages/ToolGovernancePage";
@@ -45,6 +46,7 @@ export default function App() {
             <Route path="security/:runId" element={<ProbeRunPage />} />
             <Route path="audit" element={<AuditPage />} />
             <Route path="audit/:sessionId" element={<AuditSessionPage />} />
+            <Route path="sandbox" element={<SandboxPage />} />
             <Route path="tool-governance" element={<ToolGovernancePage />} />
             <Route path="notifications" element={<NotificationsPage />} />
             <Route path="integrations" element={<IntegrationsPage />} />

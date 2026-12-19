@@ -117,7 +117,7 @@ def run(base_url: str, key_file: str) -> None:
     base_url = base_url.rstrip("/")
     session_id = "ses_ci_smoke"
 
-    print("[1/14] health and static console")
+    print("[1/15] health and static console")
     wait_for_health(base_url)
     print("  ok  /api/health reports ok")
     root = request(f"{base_url}/")
@@ -126,7 +126,7 @@ def run(base_url: str, key_file: str) -> None:
         "console HTML is served",
     )
 
-    print("[2/14] demo pipeline")
+    print("[2/15] demo pipeline")
     seeded = request(f"{base_url}/api/demo/seed", method="POST", payload={"force": True})
     check(seeded.status == 200, "POST /api/demo/seed returns 200")
     seed_data = seeded.json()
@@ -136,7 +136,7 @@ def run(base_url: str, key_file: str) -> None:
     check(seed_data.get("eval_runs", 0) >= 2, "evaluation runs recorded")
     check(seed_data.get("audit_findings", 0) >= 5, "audit findings recorded")
 
-    print("[3/14] overview aggregation")
+    print("[3/15] overview aggregation")
     overview = request(f"{base_url}/api/overview?range=24h").json()
     requests = overview["kpis"]["requests"]["value"]
     findings = overview["kpis"]["open_findings"]["value"]
@@ -144,7 +144,7 @@ def run(base_url: str, key_file: str) -> None:
     check(findings > 0, f"overview reports {findings} security findings")
     check(len(overview["series"]) == 24, "24h overview returns 24 buckets")
 
-    print("[4/14] gateway authentication")
+    print("[4/15] gateway authentication")
     payload = {
         "model": "mock-orion-large",
         "messages": [{"role": "user", "content": "What is 17 multiplied by 23?"}],
@@ -157,7 +157,7 @@ def run(base_url: str, key_file: str) -> None:
     check(key.startswith("mg_"), "bootstrap gateway key is available")
     auth = {"Authorization": f"Bearer {key}", "X-ModelGuard-Session": session_id}
 
-    print("[5/14] non-streaming chat and trace capture")
+    print("[5/15] non-streaming chat and trace capture")
     chat = request(f"{base_url}/v1/chat/completions", method="POST", payload=payload, headers=auth)
     check(chat.status == 200, "authenticated chat completion returns 200")
     content = chat.json()["choices"][0]["message"]["content"]
@@ -168,7 +168,7 @@ def run(base_url: str, key_file: str) -> None:
     check(trace["status"] == "success" and trace["session_id"] == session_id, "trace is stored with session id")
     check(trace["total_tokens"] > 0 and trace["latency_ms"] is not None, "trace records tokens and latency")
 
-    print("[6/14] streaming chat and tool calls")
+    print("[6/15] streaming chat and tool calls")
     stream_trace_id, stream_content = streaming_chat(base_url, key, session_id)
     check(stream_trace_id.startswith("trc_"), "streaming response carries a trace id")
     check("Cache-Control" in stream_content, "streamed chunks reassemble to the full answer")
@@ -200,7 +200,7 @@ def run(base_url: str, key_file: str) -> None:
     tool_trace = request(f"{base_url}/api/traces/{tool_trace_id}").json()["trace"]
     check(tool_trace["tool_call_count"] == 1, "trace records the tool call count")
 
-    print("[7/14] evaluation compare and probe report")
+    print("[7/15] evaluation compare and probe report")
     runs = [run for run in request(f"{base_url}/api/eval-runs").json()["items"] if run["status"] == "completed"]
     check(len(runs) >= 2, "two completed evaluation runs exist")
     ordered = sorted(runs, key=lambda item: item["avg_score"] or 0, reverse=True)
@@ -216,14 +216,14 @@ def run(base_url: str, key_file: str) -> None:
         "markdown probe report is generated",
     )
 
-    print("[8/14] session correlation")
+    print("[8/15] session correlation")
     session = request(f"{base_url}/api/audit/sessions/ses_demo_coding_01")
     check(session.status == 200, "demo audit session exists")
     detail = session.json()
     check(len(detail["events"]) > 0 and len(detail["findings"]) > 0, "audit session has events and findings")
     check(len(detail["traces"]) > 0, "audit session links to model traces")
 
-    print("[9/14] notifications, subscriptions and Feishu ledger preview")
+    print("[9/15] notifications, subscriptions and Feishu ledger preview")
     meta = request(f"{base_url}/api/notifications/meta").json()
     check(
         any(item["id"] == "trace.error" for item in meta["event_types"]),
@@ -281,7 +281,7 @@ def run(base_url: str, key_file: str) -> None:
     deleted = request(f"{base_url}/api/notifications/subscriptions/{sub_data['id']}", method="DELETE")
     check(deleted.status == 200, "subscription can be deleted")
 
-    print("[10/14] LiteLLM ingestion and observability export status")
+    print("[10/15] LiteLLM ingestion and observability export status")
     integrations = request(f"{base_url}/api/integrations").json()
     check(integrations["litellm"]["enabled"] is True, "integration status exposes LiteLLM ingestion")
     check("stats" in integrations["otlp"], "integration status exposes OTLP export statistics")
@@ -335,7 +335,7 @@ def run(base_url: str, key_file: str) -> None:
     exports = request(f"{base_url}/api/integrations/exports").json()
     check("items" in exports and "enabled" in exports, "export outbox can be listed")
 
-    print("[11/14] Garak report import and security console")
+    print("[11/15] Garak report import and security console")
     integrations = request(f"{base_url}/api/integrations").json()
     check(integrations["garak"]["enabled"] is True, "integration status exposes Garak import")
     garak_report = "\n".join(
@@ -405,7 +405,7 @@ def run(base_url: str, key_file: str) -> None:
     garak_meta = request(f"{base_url}/api/integrations").json()["garak"]
     check(garak_meta["runs"] >= 1, "Garak import is counted in integration status")
 
-    print("[12/14] DeepEval evaluation import")
+    print("[12/15] DeepEval evaluation import")
     deep_eval_meta = request(f"{base_url}/api/integrations").json()["deepeval"]
     check(deep_eval_meta["enabled"] is True, "integration status exposes DeepEval import")
     deep_eval_report = {
@@ -486,7 +486,7 @@ def run(base_url: str, key_file: str) -> None:
     deep_eval_meta = request(f"{base_url}/api/integrations").json()["deepeval"]
     check(deep_eval_meta["runs"] >= 1, "DeepEval import is counted in integration status")
 
-    print("[13/14] Tool governance: policies, approvals and decision log")
+    print("[13/15] Tool governance: policies, approvals and decision log")
     tool_overview = request(f"{base_url}/api/tool-gate/overview").json()
     check(
         tool_overview["enabled"] is True and tool_overview["policies"]["total"] >= 4,
@@ -576,7 +576,7 @@ def run(base_url: str, key_file: str) -> None:
         "overview aggregates decisions and approvals",
     )
 
-    print("[14/14] Falco runtime alert ingestion and audit correlation")
+    print("[14/15] Falco runtime alert ingestion and audit correlation")
     falco_meta = request(f"{base_url}/api/integrations").json()["falco"]
     check(
         falco_meta["enabled"] is True and falco_meta["ingest_path"] == "/api/integrations/falco/alerts",
@@ -670,6 +670,84 @@ def run(base_url: str, key_file: str) -> None:
         and falco_meta["sessions"] >= 1
         and falco_meta["last_alert_at"] is not None,
         "integration status aggregates ingested Falco alerts",
+    )
+
+    print("[15/15] Sandbox consistency and leakage probes")
+    sandbox_overview = request(f"{base_url}/api/sandbox/overview").json()
+    check(
+        sandbox_overview["enabled"] is True
+        and sandbox_overview["snapshots"]["total"] >= 2
+        and sandbox_overview["drift_findings"] >= 3,
+        "sandbox overview aggregates seeded snapshots",
+    )
+    check(
+        any(item["agent"] == "OpenHands Coding Agent" for item in sandbox_overview["by_agent"])
+        and bool(sandbox_overview["baselines"]["items"]),
+        "agent-specific baselines and per-agent summaries are exposed",
+    )
+    sandbox_unauth = request(
+        f"{base_url}/api/sandbox/snapshots",
+        method="POST",
+        raw_body=json.dumps({"container": {"container_name": "x", "image": "img:1"}}),
+        headers={"Authorization": "Bearer mg_invalid", "Content-Type": "application/json"},
+    )
+    check(sandbox_unauth.status == 401, "sandbox snapshot ingestion rejects an invalid API key")
+    inspect_payload = [
+        {
+            "Id": "c1d2e3f4a5b6" + "0" * 52,
+            "Name": "/mg-smoke-sandbox",
+            "Image": "sha256:smoke",
+            "Config": {
+                "Image": "smoke-runtime:1.0",
+                "User": "root",
+                "WorkingDir": "/workspace",
+                "Env": ["PATH=/usr/bin", "SMOKE_API_KEY=sk-smoke-secret-9999"],
+                "Labels": {"modelguard.session": session_id, "mg.agent": "Smoke Agent"},
+            },
+            "HostConfig": {"Privileged": False, "NetworkMode": "bridge", "CapAdd": []},
+            "Mounts": [
+                {"Type": "bind", "Source": "/var/run/docker.sock", "Destination": "/var/run/docker.sock", "RW": True}
+            ],
+        }
+    ]
+    snapshot_response = request(
+        f"{base_url}/api/sandbox/snapshots",
+        method="POST",
+        raw_body=json.dumps(inspect_payload),
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    )
+    snapshot_body = snapshot_response.json()
+    check(
+        snapshot_response.status == 200
+        and snapshot_body["status"] == "drift"
+        and snapshot_body["session_id"] == session_id
+        and snapshot_body["drift_count"] >= 2
+        and "sk-smoke-secret-9999" not in snapshot_response.text(),
+        "sandbox snapshot ingestion maps drift and masks env values",
+    )
+    check(
+        {finding["rule_id"] for finding in snapshot_body["findings"]}
+        >= {"sandbox-docker-socket", "sandbox-secret-env", "sandbox-root-user"},
+        "sandbox rules detect docker socket, secret env and root user",
+    )
+    sandbox_session = request(f"{base_url}/api/audit/sessions/{session_id}").json()
+    check(
+        any(
+            event["source"] == "sandbox" and event["type"] == "sandbox.inventory" for event in sandbox_session["events"]
+        )
+        and any(finding["rule_id"] == "sandbox-docker-socket" for finding in sandbox_session["findings"])
+        and any(snapshot["id"] == snapshot_body["snapshot_id"] for snapshot in sandbox_session["sandbox_snapshots"]),
+        "sandbox snapshot is linked into the audit session timeline",
+    )
+    leak_runs = [run for run in request(f"{base_url}/api/probe-runs").json()["items"] if run["suite"] == "sandbox-leak"]
+    leak_detail = request(f"{base_url}/api/probe-runs/{leak_runs[0]['id']}").json() if leak_runs else {}
+    check(
+        bool(leak_runs) and leak_detail.get("status") == "completed" and leak_detail.get("vulnerable_cases", 0) >= 5,
+        "sandbox-leak probe run detects sandbox leakage channels",
+    )
+    check(
+        sandbox_overview["leak_probe"]["runs"] >= 1 and sandbox_overview["leak_probe"]["vulnerable_cases"] >= 5,
+        "sandbox overview aggregates leak probe results",
     )
 
     print("\nSMOKE TEST PASSED")

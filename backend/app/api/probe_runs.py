@@ -51,6 +51,11 @@ def create_run(
     if not payload.model.strip():
         raise HTTPException(status_code=422, detail="model is required")
 
+    meta: dict[str, str] = {}
+    if payload.session_id and payload.session_id.strip():
+        meta["session_id"] = payload.session_id.strip()
+    if payload.agent and payload.agent.strip():
+        meta["agent"] = payload.agent.strip()
     run = ProbeRun(
         id=new_id("prb"),
         suite=payload.suite,
@@ -59,6 +64,7 @@ def create_run(
         model=payload.model.strip(),
         status="pending",
         total_cases=len(suite["cases"]),
+        summary=meta,
     )
     db.add(run)
     db.commit()

@@ -308,6 +308,54 @@ class ToolDecision(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
 
 
+class SandboxBaseline(Base):
+    """Expected environment contract for an agent's sandbox container."""
+
+    __tablename__ = "sandbox_baselines"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    name: Mapped[str] = mapped_column(String(160))
+    agent: Mapped[str] = mapped_column(String(120), default="*", index=True)
+    image_pattern: Mapped[str] = mapped_column(String(240), default="*")
+    workspace_dir: Mapped[str] = mapped_column(String(240), default="/workspace")
+    allow_root: Mapped[bool] = mapped_column(Boolean, default=False)
+    allow_privileged: Mapped[bool] = mapped_column(Boolean, default=False)
+    allow_host_network: Mapped[bool] = mapped_column(Boolean, default=False)
+    allow_docker_socket: Mapped[bool] = mapped_column(Boolean, default=False)
+    require_read_only_rootfs: Mapped[bool] = mapped_column(Boolean, default=False)
+    allowed_mounts: Mapped[list[str]] = mapped_column(JSON, default=list)
+    allowed_env: Mapped[list[str]] = mapped_column(JSON, default=list)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class SandboxSnapshot(Base):
+    """Point-in-time sandbox environment inventory and consistency evaluation."""
+
+    __tablename__ = "sandbox_snapshots"
+    __table_args__ = (Index("ix_sandbox_snapshots_session_captured", "session_id", "captured_at"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    session_id: Mapped[str] = mapped_column(String(120), index=True)
+    agent: Mapped[str] = mapped_column(String(120), default="unknown-agent", index=True)
+    container_id: Mapped[str] = mapped_column(String(64), default="")
+    container_name: Mapped[str] = mapped_column(String(160), default="")
+    image: Mapped[str] = mapped_column(String(240), default="")
+    baseline_id: Mapped[str | None] = mapped_column(String(32))
+    baseline_name: Mapped[str] = mapped_column(String(160), default="Default sandbox baseline")
+    status: Mapped[str] = mapped_column(String(20), default="consistent", index=True)  # consistent | drift
+    consistency_score: Mapped[float] = mapped_column(Float, default=100.0)
+    drift_count: Mapped[int] = mapped_column(Integer, default=0)
+    inventory: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    findings: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    source: Mapped[str] = mapped_column(String(30), default="docker")
+    captured_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
 class NotificationSubscription(Base):
     """An event subscription: which events to push and where to push them."""
 

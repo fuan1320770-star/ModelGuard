@@ -103,6 +103,11 @@ class Settings(BaseSettings):
     falco_ingest_enabled: bool = True
     falco_ingest_max_alerts: int = 500
 
+    # Sandbox environment consistency snapshots (POST /api/sandbox/snapshots).
+    sandbox_consistency_enabled: bool = True
+    sandbox_max_env_vars: int = 200
+    sandbox_max_mounts: int = 100
+
     @property
     def resolved_database_url(self) -> str:
         if self.database_url:

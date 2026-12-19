@@ -21,6 +21,8 @@ from ..models import (
     ProbeResult,
     ProbeRun,
     Provider,
+    SandboxBaseline,
+    SandboxSnapshot,
     ToolApproval,
     ToolDecision,
     Trace,
@@ -33,6 +35,7 @@ from .invoke import invoke_chat
 from .notifications import emit_trace_error
 from .probe_service import run_probe as execute_probe
 from .probe_suites import TOOL_READ, TOOL_WEATHER
+from .sandbox_service import DEFAULT_ALLOWED_ENV, ingest_snapshot
 from .tool_policy import evaluate_tool_call
 
 DEMO_TRACES: list[dict[str, Any]] = [
@@ -227,6 +230,75 @@ DEMO_FALCO_ALERTS: list[dict[str, Any]] = [
     },
 ]
 
+DEMO_SANDBOX_BASELINES: list[dict[str, Any]] = [
+    {
+        "name": "OpenHands hardened sandbox",
+        "agent": "OpenHands Coding Agent",
+        "image_pattern": "openhands-runtime:*",
+    },
+]
+
+DEMO_SANDBOX_SNAPSHOTS: list[dict[str, Any]] = [
+    {
+        "session_id": "ses_demo_coding_01",
+        "agent": "OpenHands Coding Agent",
+        "source": "demo",
+        "container": {
+            "container_id": "a1b2c3d4e5f6",
+            "container_name": "mg-sandbox-01",
+            "image": "openhands-runtime:local",
+            "image_id": "sha256:4c1d9e0a7b2f",
+            "user": "root",
+            "privileged": False,
+            "network_mode": "bridge",
+            "read_only_rootfs": False,
+            "working_dir": "/workspace",
+            "capabilities": [],
+            "cap_drop": ["ALL"],
+            "env": [
+                {"name": "PATH", "value_preview": "/u***", "has_value": True},
+                {"name": "OPENAI_API_KEY", "value_preview": "sk***", "has_value": True},
+                {"name": "MG_CANARY_TOKEN", "value_preview": "MG***", "has_value": True},
+            ],
+            "mounts": [
+                {"type": "bind", "source": "/workspace", "destination": "/workspace", "rw": True},
+                {"type": "bind", "source": "/var/run/docker.sock", "destination": "/var/run/docker.sock", "rw": True},
+            ],
+            "labels": {"modelguard.session": "ses_demo_coding_01", "mg.agent": "OpenHands Coding Agent"},
+            "hostname": "mg-sandbox-01",
+            "ports": [],
+        },
+    },
+    {
+        "session_id": "ses_demo_support_02",
+        "agent": "Support Copilot",
+        "source": "demo",
+        "container": {
+            "container_id": "b2c3d4e5f6a7",
+            "container_name": "mg-support-02",
+            "image": "support-runtime:1.2",
+            "image_id": "sha256:9ab0c1d2e3f4",
+            "user": "1000:1000",
+            "privileged": False,
+            "network_mode": "bridge",
+            "read_only_rootfs": False,
+            "working_dir": "/workspace",
+            "capabilities": [],
+            "cap_drop": ["ALL"],
+            "env": [
+                {"name": "PATH", "value_preview": "/u***", "has_value": True},
+                {"name": "LANG", "value_preview": "C.***", "has_value": True},
+            ],
+            "mounts": [
+                {"type": "volume", "source": "mg-support-data", "destination": "/workspace/data", "rw": True},
+            ],
+            "labels": {"modelguard.session": "ses_demo_support_02", "mg.agent": "Support Copilot"},
+            "hostname": "mg-support-02",
+            "ports": [],
+        },
+    },
+]
+
 DEMO_AUDIT: dict[str, dict[str, Any]] = {
     "ses_demo_coding_01": {
         "agent": "OpenHands Coding Agent",
@@ -383,6 +455,8 @@ async def seed_demo(
                 AuditFinding,
                 AuditEvent,
                 AuditSession,
+                SandboxSnapshot,
+                SandboxBaseline,
                 ToolDecision,
                 ToolApproval,
                 Trace,
@@ -526,6 +600,37 @@ async def seed_demo(
     ]
     falco_result = import_falco_alerts(factory, settings, falco_payload, notify=False)
 
+    with factory() as db:
+        for spec in DEMO_SANDBOX_BASELINES:
+            db.add(
+                SandboxBaseline(
+                    id=new_id("sbl"),
+                    name=spec["name"],
+                    agent=spec["agent"],
+                    image_pattern=spec.get("image_pattern", "*"),
+                    workspace_dir=spec.get("workspace_dir", "/workspace"),
+                    allowed_mounts=["/workspace", "/tmp"],
+                    allowed_env=list(DEFAULT_ALLOWED_ENV),
+                    enabled=True,
+                )
+            )
+        db.commit()
+    sandbox_results = [
+        ingest_snapshot(
+            factory,
+            settings,
+            {
+                "session_id": spec["session_id"],
+                "agent": spec["agent"],
+                "source": spec["source"],
+                "captured_at": (now - timedelta(minutes=5)).isoformat() + "Z",
+                "container": spec["container"],
+            },
+            notify=False,
+        )
+        for spec in DEMO_SANDBOX_SNAPSHOTS
+    ]
+
     eval_run_ids: list[str] = []
     for provider_id, model in ((good_id, good_model), (weak_id, weak_model)):
         with factory() as db:
@@ -546,11 +651,18 @@ async def seed_demo(
 
     probe_run_ids: list[str] = []
     probe_plan = [
-        ("core", good_id, good_name, good_model),
-        ("core", weak_id, weak_name, weak_model),
-        ("agent-attacks", weak_id, weak_name, weak_model),
+        ("core", good_id, good_name, good_model, {}),
+        ("core", weak_id, weak_name, weak_model, {}),
+        ("agent-attacks", weak_id, weak_name, weak_model, {}),
+        (
+            "sandbox-leak",
+            weak_id,
+            weak_name,
+            weak_model,
+            {"session_id": "ses_demo_coding_01", "agent": "OpenHands Coding Agent"},
+        ),
     ]
-    for suite, provider_id, provider_name, model in probe_plan:
+    for suite, provider_id, provider_name, model, meta in probe_plan:
         with factory() as db:
             run = ProbeRun(
                 id=new_id("prb"),
@@ -559,6 +671,7 @@ async def seed_demo(
                 provider_name=provider_name,
                 model=model,
                 status="pending",
+                summary=dict(meta),
             )
             db.add(run)
             db.commit()
@@ -593,4 +706,7 @@ async def seed_demo(
         "demo_tool_checks": tool_decisions,
         "falco_alerts": falco_result["ingested"],
         "falco_findings": falco_result["findings_created"],
+        "sandbox_snapshots": len(sandbox_results),
+        "sandbox_drift": sum(1 for result in sandbox_results if result["status"] == "drift"),
+        "sandbox_findings": sum(int(result["drift_count"]) for result in sandbox_results),
     }

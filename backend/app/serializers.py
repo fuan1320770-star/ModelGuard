@@ -13,6 +13,7 @@ from .models import (
     ProbeResult,
     ProbeRun,
     Provider,
+    SandboxSnapshot,
     ToolApproval,
     ToolDecision,
     ToolPolicy,
@@ -219,6 +220,29 @@ def api_key_public(key: ApiKey) -> dict[str, Any]:
         "last_used_at": iso(key.last_used_at),
         "revoked": key.revoked,
     }
+
+
+def sandbox_snapshot_public(snapshot: SandboxSnapshot, *, with_inventory: bool = True) -> dict[str, Any]:
+    data = {
+        "id": snapshot.id,
+        "session_id": snapshot.session_id,
+        "agent": snapshot.agent,
+        "container_id": snapshot.container_id,
+        "container_name": snapshot.container_name,
+        "image": snapshot.image,
+        "baseline_id": snapshot.baseline_id,
+        "baseline_name": snapshot.baseline_name,
+        "status": snapshot.status,
+        "consistency_score": snapshot.consistency_score,
+        "drift_count": snapshot.drift_count,
+        "findings": snapshot.findings or [],
+        "source": snapshot.source,
+        "captured_at": iso(snapshot.captured_at),
+        "created_at": iso(snapshot.created_at),
+    }
+    if with_inventory:
+        data["inventory"] = snapshot.inventory or {}
+    return data
 
 
 def tool_policy_public(policy: ToolPolicy) -> dict[str, Any]:

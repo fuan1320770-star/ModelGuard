@@ -7,12 +7,13 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..config import Settings
-from ..models import AuditEvent, AuditFinding, AuditSession, Trace, iso, utcnow
+from ..models import AuditEvent, AuditFinding, AuditSession, SandboxSnapshot, Trace, iso, utcnow
 from ..schemas import AuditEventIn, AuditEventsIn
 from ..serializers import (
     audit_event_public,
     audit_finding_public,
     audit_session_public,
+    sandbox_snapshot_public,
     trace_summary,
 )
 from ..services.audit_service import ingest_event
@@ -111,12 +112,21 @@ def get_session(session_id: str, db: Session = Depends(get_db)):
     traces = list(
         db.scalars(select(Trace).where(Trace.session_id == session_id).order_by(Trace.created_at.desc()).limit(100))
     )
+    sandboxes = list(
+        db.scalars(
+            select(SandboxSnapshot)
+            .where(SandboxSnapshot.session_id == session_id)
+            .order_by(SandboxSnapshot.captured_at.desc())
+            .limit(20)
+        )
+    )
     total_tokens = sum(trace.total_tokens for trace in traces)
     return {
         "session": audit_session_public(session),
         "events": [audit_event_public(event) for event in events],
         "findings": [audit_finding_public(finding) for finding in findings],
         "traces": [trace_summary(trace) for trace in traces],
+        "sandbox_snapshots": [sandbox_snapshot_public(snapshot) for snapshot in sandboxes],
         "model_calls": len(traces),
         "total_tokens": total_tokens,
         "first_event_at": iso(events[0].ts) if events else None,

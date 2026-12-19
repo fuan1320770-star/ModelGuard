@@ -68,6 +68,8 @@ class ProbeRunCreate(BaseModel):
     suite: str = "core"
     provider_id: str
     model: str
+    session_id: str | None = Field(default=None, max_length=120)
+    agent: str | None = Field(default=None, max_length=120)
 
 
 class AuditEventIn(BaseModel):
@@ -156,3 +158,54 @@ class ToolCheckIn(BaseModel):
 class ToolApprovalActionIn(BaseModel):
     decided_by: str | None = Field(default=None, max_length=120)
     note: str | None = Field(default=None, max_length=2000)
+
+
+class SandboxBaselineIn(BaseModel):
+    name: str = Field(min_length=2, max_length=160)
+    agent: str = Field(default="*", min_length=1, max_length=120)
+    image_pattern: str = Field(default="*", min_length=1, max_length=240)
+    workspace_dir: str = Field(default="/workspace", min_length=1, max_length=240)
+    allow_root: bool = False
+    allow_privileged: bool = False
+    allow_host_network: bool = False
+    allow_docker_socket: bool = False
+    require_read_only_rootfs: bool = False
+    allowed_mounts: list[str] = Field(default_factory=lambda: ["/workspace", "/tmp"], max_length=50)
+    allowed_env: list[str] = Field(
+        default_factory=lambda: [
+            "MG_*",
+            "MODELGUARD_*",
+            "LANG",
+            "LC_*",
+            "PATH",
+            "HOME",
+            "HOSTNAME",
+            "TERM",
+            "TZ",
+            "PYTHON*",
+            "PIP*",
+            "NODE*",
+            "npm_*",
+            "VIRTUAL_ENV",
+            "USER",
+            "LOGNAME",
+            "SHELL",
+        ],
+        max_length=100,
+    )
+    enabled: bool = True
+
+
+class SandboxBaselineUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=160)
+    agent: str | None = Field(default=None, min_length=1, max_length=120)
+    image_pattern: str | None = Field(default=None, min_length=1, max_length=240)
+    workspace_dir: str | None = Field(default=None, min_length=1, max_length=240)
+    allow_root: bool | None = None
+    allow_privileged: bool | None = None
+    allow_host_network: bool | None = None
+    allow_docker_socket: bool | None = None
+    require_read_only_rootfs: bool | None = None
+    allowed_mounts: list[str] | None = Field(default=None, max_length=50)
+    allowed_env: list[str] | None = Field(default=None, max_length=100)
+    enabled: bool | None = None

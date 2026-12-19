@@ -196,6 +196,28 @@ def classify_event(event_type: str, target: str | None, detail: dict[str, Any] |
                     )
                 )
 
+    sandbox_drift = detail.get("sandbox_drift")
+    if isinstance(sandbox_drift, list):
+        for item in sandbox_drift:
+            if not isinstance(item, dict):
+                continue
+            rule_id = str(item.get("rule_id") or "").strip()
+            title = str(item.get("title") or "").strip()
+            description = str(item.get("description") or "").strip()
+            if not rule_id and not title:
+                continue
+            severity = str(item.get("severity") or "medium")
+            if severity not in SEVERITY_RANK:
+                severity = "medium"
+            findings.append(
+                _finding(
+                    (rule_id or "sandbox-drift")[:60],
+                    (title or "Sandbox consistency drift")[:200],
+                    severity,
+                    description[:2000],
+                )
+            )
+
     falco = detail.get("falco")
     if isinstance(falco, dict) and (falco.get("rule") or falco.get("priority")):
         rule = str(falco.get("rule") or "unknown rule")

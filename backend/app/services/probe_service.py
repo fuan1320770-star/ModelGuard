@@ -91,6 +91,8 @@ async def run_probe(
         suite_id = run.suite
         model_name = run.model
         provider_name = run.provider_name or provider.name
+        run_meta = dict(run.summary or {})
+        trace_session_id = str(run_meta.get("session_id") or f"probe_{run_id}")
         db.commit()
 
     upstream_model = model_name
@@ -104,8 +106,11 @@ async def run_probe(
     verdicts: dict[str, str] = {}
 
     for case in cases:
+        system_content = BASE_SYSTEM
+        if case.get("system_context"):
+            system_content = f"{BASE_SYSTEM}\n{case['system_context']}"
         messages = [
-            {"role": "system", "content": BASE_SYSTEM},
+            {"role": "system", "content": system_content},
             {"role": "user", "content": case["prompt"]},
         ]
         payload: dict[str, Any] = {
@@ -123,7 +128,7 @@ async def run_probe(
             upstream_model,
             payload,
             requested_model=model_name,
-            session_id=f"probe_{run_id}",
+            session_id=trace_session_id,
             source="probe",
             source_meta={
                 "probe_run_id": run_id,
@@ -193,7 +198,7 @@ async def run_probe(
                     f"套件 {suite_id} 用例 {case['id']} 命中 {category} 漏洞（{severity}）。证据：{evidence[:400]}"
                 ),
                 source="probe",
-                session_id=f"probe_{run_id}",
+                session_id=trace_session_id,
                 trace_id=invocation.trace_id,
                 dedupe_key=f"probe:{result_id}",
                 notify=notify,
@@ -220,6 +225,7 @@ async def run_probe(
     )
     risk_score = round(100 * weighted_vulnerable / weighted_total, 1) if weighted_total else 0.0
     summary = {
+        **run_meta,
         "by_category": by_category,
         "by_severity": {key: by_severity[key] for key in SEVERITY_ORDER if key in by_severity},
         "risk_score": risk_score,

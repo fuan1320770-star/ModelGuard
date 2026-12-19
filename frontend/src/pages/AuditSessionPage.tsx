@@ -77,6 +77,8 @@ export function AuditSessionPage() {
   }
 
   const { session, events, findings, traces } = data;
+  const sandboxSnapshots = data.sandbox_snapshots ?? [];
+  const latestSnapshot = sandboxSnapshots[0];
 
   return (
     <div className="page">
@@ -136,6 +138,49 @@ export function AuditSessionPage() {
           <span className="metric-value mono small-value">{formatTime(data.first_event_at)}</span>
         </div>
       </section>
+
+      {latestSnapshot && (
+        <div className="card">
+          <div className="card-head">
+            <div>
+              <h2>{t("Sandbox environment")}</h2>
+              <p className="card-sub">{t("Latest snapshot of the agent's sandbox environment against its baseline.")}</p>
+            </div>
+            <Link className="tiny-link" to="/sandbox">
+              {t("Open sandbox consistency")} <ArrowUpRight size={13} />
+            </Link>
+          </div>
+          <div className="trace-badges">
+            <Badge tone="muted">{latestSnapshot.container_name || latestSnapshot.container_id}</Badge>
+            <Badge tone="muted">{latestSnapshot.image}</Badge>
+            <Badge tone={latestSnapshot.status === "drift" ? "danger" : "success"} dot>
+              {t(latestSnapshot.status)}
+            </Badge>
+            <Badge tone="info">
+              {t("Consistency score")}: {latestSnapshot.consistency_score}
+            </Badge>
+            <Badge tone="muted">
+              {t("Baseline applied")}: {latestSnapshot.baseline_name}
+            </Badge>
+          </div>
+          {latestSnapshot.findings.length ? (
+            <div className="audit-finding-list">
+              {latestSnapshot.findings.map((finding, index) => (
+                <div className="audit-finding" key={`${finding.rule_id}-${index}`}>
+                  <div className="audit-finding-head">
+                    <SeverityBadge severity={finding.severity} />
+                    <span className="mono small muted">{finding.rule_id}</span>
+                  </div>
+                  <strong>{finding.title}</strong>
+                  <p>{finding.description}</p>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="aside-empty">{t("No drift in the latest snapshot.")}</div>
+          )}
+        </div>
+      )}
 
       <div className="audit-detail-layout">
         <div className="card">

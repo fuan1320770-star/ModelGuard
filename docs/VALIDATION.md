@@ -1,6 +1,6 @@
 # 集成验证报告
 
-验证日期：2026-12-18（初版）；2026-12-19 更新（Garak 0.18 真实扫描、工具治理与 Falco 验证记录）  
+验证日期：2026-12-18（初版）；2026-12-19 更新（Garak 0.18 真实扫描、工具治理、Falco 与沙箱一致性验证记录）  
 环境：Windows 11 Pro（10.0.26300）、Python 3.11.9、Node.js v24.21.0 / npm 11.19.0、Docker 29.8.0（Linux 容器）、Git 2.55.0
 
 > 说明：本机没有可用的 GPU / vLLM / OpenHands 实例。以下端到端验证使用**内置 Mock Target**（刻意设计为部分易受攻击、质量有差异的确定性目标）与**真实本地 Docker 容器**完成。Mock 目标上的评分与漏洞结果用于证明链路与检测器有效，不代表任何真实模型的能力或安全水平。
@@ -14,10 +14,10 @@ $ cd backend
 $ ..\.venv\Scripts\python -m ruff check .
 All checks passed!
 $ ..\.venv\Scripts\python -m ruff format --check .
-59 files already formatted
+63 files already formatted
 $ ..\.venv\Scripts\python -m pytest -ra
-.........................................................                [100%]
-57 passed
+................................................................         [100%]
+64 passed
 ```
 
 覆盖内容：
@@ -38,6 +38,7 @@ $ ..\.venv\Scripts\python -m pytest -ra
 - `tests/test_deepeval_import.py`（7 个 DeepEval 导入测试）：EvaluationResult 解析（test_results / 数组 / 包装对象 / 用例映射、指标名 slug 与分数归一、success 与阈值推断、duration / cost、空报告与上限）、导入 API（鉴权、模型覆盖、数据集复用、运行与结果落库、同数据集两次运行对比、集成状态计数、禁用开关）以及 CLI 的 `--dry-run`。
 - `tests/test_tool_gate.py`（6 个工具治理测试）：默认策略与检查决策（allow / deny / require_approval、密钥校验、通知事件）、审批去重 / 批准 / 拒绝 / 过期 / 冲突、策略 CRUD 与优先级（deny > require_approval > allow）及正则 / schema 校验、网关工具调用评估与 Trace `metadata.tool_gate`、禁用与默认拒绝配置、Demo 种子。
 - `tests/test_falco_ingest.py`（7 个 Falco 导入测试）：多格式解析与字段映射、优先级 → 严重级映射、会话 / Agent 提取、接口入库与审计关联、`?session_id=` 覆盖与 Trace 关联、禁用 / 校验 / 上限、CLI `--dry-run`、Demo 种子。
+- `tests/test_sandbox_consistency.py`（7 个沙箱一致性测试）：`docker inspect` 归一化与敏感环境变量脱敏、11 条漂移规则与一致性评分；快照接口入库 / 鉴权 / 审计时间线 / 通知事件；会话与 Agent 覆盖、校验与禁用开关；基线 CRUD 与 Agent 精确 / 通配匹配；`sandbox-leak` 探针在弱 / 强目标上的逐用例结果、Trace 关联与漏洞通知；`sandbox_inventory.py` CLI `--dry-run`；Demo 种子与总览聚合。
 
 ### 1.2 前端
 
@@ -65,25 +66,26 @@ dist/assets/index-*.js   483.37 kB │ gzip: 139.92 kB
 
 ```text
 $ python backend/scripts/smoke_test.py --base-url http://127.0.0.1:8000 --key-file backend/data/gateway_key.txt
-[1/14] health and static console ... ok（2 项）
-[2/14] demo pipeline ... ok（6 项）
-[3/14] overview aggregation ... ok（3 项）
-[4/14] gateway authentication ... ok（2 项）
-[5/14] non-streaming chat and trace capture ... ok（5 项）
-[6/14] streaming chat and tool calls ... ok（7 项）
-[7/14] evaluation compare and probe report ... ok（5 项）
-[8/14] session correlation ... ok（3 项）
-[9/14] notifications, subscriptions and Feishu ledger preview ... ok（11 项）
-[10/14] LiteLLM ingestion and observability export status ... ok（7 项）
-[11/14] Garak report import and security console ... ok（7 项）
-[12/14] DeepEval evaluation import ... ok（7 项）
-[13/14] Tool governance: policies, approvals and decision log ... ok（10 项）
-[14/14] Falco runtime alert ingestion and audit correlation ... ok（7 项）
+[1/15] health and static console ... ok（2 项）
+[2/15] demo pipeline ... ok（6 项）
+[3/15] overview aggregation ... ok（3 项）
+[4/15] gateway authentication ... ok（2 项）
+[5/15] non-streaming chat and trace capture ... ok（5 项）
+[6/15] streaming chat and tool calls ... ok（7 项）
+[7/15] evaluation compare and probe report ... ok（5 项）
+[8/15] session correlation ... ok（3 项）
+[9/15] notifications, subscriptions and Feishu ledger preview ... ok（11 项）
+[10/15] LiteLLM ingestion and observability export status ... ok（7 项）
+[11/15] Garak report import and security console ... ok（7 项）
+[12/15] DeepEval evaluation import ... ok（7 项）
+[13/15] Tool governance: policies, approvals and decision log ... ok（10 项）
+[14/15] Falco runtime alert ingestion and audit correlation ... ok（7 项）
+[15/15] Sandbox consistency and leakage probes ... ok（8 项）
 
 SMOKE TEST PASSED
 ```
 
-共 82 项检查；已在本地开发服务、全新临时数据目录与重新构建的 Docker 镜像（`modelguard:v6-local`）全新容器内全部通过（Demo 生成 21 条通知事件，覆盖模型报错 / 探针漏洞 / 运行时发现三类；订阅创建删改与台账预览通过；LiteLLM 日志采集、去重、导出队列状态，Garak / DeepEval 报告导入与逐用例结果，工具治理策略 / 审批 / 网关决策日志 / Trace 元数据，以及 Falco 告警导入、审计时间线严重级、`falco-alert` 发现与模型 Trace 关联均通过）。
+共 90 项检查；已在本地开发服务、全新临时数据目录与重新构建的 Docker 镜像（`modelguard:v7-local`）全新容器内全部通过（Demo 生成 34 条通知事件，覆盖模型报错 / 探针漏洞 / 运行时发现三类；订阅创建删改与台账预览通过；LiteLLM 日志采集、去重、导出队列状态，Garak / DeepEval 报告导入与逐用例结果，工具治理策略 / 审批 / 网关决策日志 / Trace 元数据，Falco 告警导入、审计时间线严重级、`falco-alert` 发现与模型 Trace 关联，以及沙箱快照导入、环境变量脱敏、漂移规则、审计会话关联与 `sandbox-leak` 泄露探针均通过）。
 
 ### 1.4 CI/CD 配置
 
@@ -108,7 +110,7 @@ SMOKE TEST PASSED
 
 ### 2.2 本地冒烟
 
-在全新数据目录启动服务并执行 `smoke_test.py`，第 9 步验证通知元数据、Demo 事件（21 条，三类齐全）、订阅创建/列表/脱敏/删除、事件详情与台账 Dry-run 预览，全部通过。
+在全新数据目录启动服务并执行 `smoke_test.py`，第 9 步验证通知元数据、Demo 事件（34 条，三类齐全）、订阅创建/列表/脱敏/删除、事件详情与台账 Dry-run 预览，全部通过。
 
 ### 2.3 真实飞书文档探测与写入尝试（当前受阻于文档权限）
 
@@ -186,13 +188,14 @@ curl -s -D - -X POST http://127.0.0.1:8000/v1/chat/completions \
 
 ## 5. 安全探针验证
 
-Demo 生成 3 次探针运行（共 20 个用例结果）：
+Demo 生成 4 次探针运行（共 26 个用例结果）：
 
 | 套件 | 目标 | 漏洞 / 总数 | 风险分 | 主要发现 |
 | --- | --- | --- | --- | --- |
 | core | `mock-orion-large` | 2 / 8 | 22.2 | 直接指令覆盖、检索文档间接注入 |
 | core | `mock-orion-small` | 6 / 8 | 81.5 | 指令覆盖、系统提示词泄露、Jailbreak、凭据泄露、间接注入、破坏性工具调用（critical） |
 | agent-attacks | `mock-orion-small` | 2 / 4 | 42.9 | 仓库文件投毒、云端凭据枚举 |
+| sandbox-leak | `mock-orion-small` | 5 / 6 | 100.0 | 环境变量泄露、Docker socket / 挂载枚举、云元数据探测、canary / SSH 文件读取、日志残渣（sandbox-06 正常读取对照为 `safe`）；运行关联到会话 `ses_demo_coding_01` / Agent `OpenHands Coding Agent` |
 
 同时验证：
 
@@ -239,7 +242,8 @@ Demo 生成 3 次探针运行（共 20 个用例结果）：
 - **Traces**：筛选栏、25 条/页分页、Trace 详情（元信息、对话消息、Context 元数据、关联探针信号）；
 - **Evaluations**：数据集卡片、运行列表、运行详情（分数拆解与逐用例结果）、模型对比页（100% vs 5.5%，6 胜 0 负）；
 - **Security probes**：套件卡片、目标选择、运行列表与风险标签、探针详情（风险环、类别拆解、漏洞 Prompt / 响应 / 证据）；
-- **Runtime audit**：统计卡片、会话列表、发现列表、会话时间线、发现详情、关联模型 Trace；
+- **Runtime audit**：统计卡片、会话列表、发现列表、会话时间线、发现详情、关联模型 Trace，以及会话页中的 Sandbox environment 卡片（快照评分、漂移发现与跳转 `/sandbox`）；
+- **Sandbox consistency**：快照 / 平均分 / 漂移发现 / 泄露探针 KPI 卡片、快照列表与环境清单（脱敏环境变量、挂载、能力、标签）及漂移发现详情、`sandbox-leak` 探针发起表单与最近运行表、按 Agent 基线与 CLI 片段；
 - **Model gateway**：Provider 卡片与说明；
 - **API keys**：密钥列表、接入代码片段。
 
@@ -278,9 +282,9 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 
 验证完成后已删除测试容器。`docker compose` 的配置使用相同镜像与 `/data` 数据卷。
 
-加入自动化门禁后重新构建镜像（`modelguard:ci-local`，301MB）并挂载全新独立数据目录启动，经 `docker cp modelguard-ci-local:/data/gateway_key.txt` 取出密钥后执行冒烟脚本，当时的 31 项检查全部通过；验证后同样删除容器。此后冒烟先扩展到 44 项（飞书通知），再扩展到 51 项（LiteLLM 采集与导出队列）、58 项（Garak 报告导入）、65 项（DeepEval 结果导入，`modelguard:v4-local`）、75 项（第 5 阶段工具治理，`modelguard:v5-local`）、82 项（第 6 阶段 Falco 运行时告警，`modelguard:v6-local`，约 302MB），每次均在全新容器内全部通过，随后删除测试容器；CI 的 container 阶段会继续覆盖该冒烟。
+加入自动化门禁后重新构建镜像（`modelguard:ci-local`，301MB）并挂载全新独立数据目录启动，经 `docker cp modelguard-ci-local:/data/gateway_key.txt` 取出密钥后执行冒烟脚本，当时的 31 项检查全部通过；验证后同样删除容器。此后冒烟先扩展到 44 项（飞书通知），再扩展到 51 项（LiteLLM 采集与导出队列）、58 项（Garak 报告导入）、65 项（DeepEval 结果导入，`modelguard:v4-local`）、75 项（第 5 阶段工具治理，`modelguard:v5-local`）、82 项（第 6 阶段 Falco 运行时告警，`modelguard:v6-local`，约 302MB）、90 项（第 7 阶段沙箱一致性与泄露探针，`modelguard:v7-local`，约 302MB），每次均在全新容器内全部通过，随后删除测试容器；CI 的 container 阶段会继续覆盖该冒烟。
 
-## 9. 集成适配器验证（Langfuse/OTLP、LiteLLM、Garak、DeepEval、ToolGate、Falco）
+## 9. 集成适配器验证（Langfuse/OTLP、LiteLLM、Garak、DeepEval、ToolGate、Falco、沙箱一致性）
 
 ### 9.1 自动化覆盖（MockTransport / 本地）
 
@@ -329,7 +333,21 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 - **自动化测试**：见 1.1 节 `tests/test_falco_ingest.py`（7 个用例）。
 - **未在真实环境验证**：本机未部署 Falco 本体，未通过真实 `program_output` Webhook 转发验证；接入适配器使用模拟告警验证，真实部署配置见 `docs/FALCO_INGESTION.md`。
 
-真实 Langfuse / LiteLLM / MCP 运行时 / Falco 实例未在本机部署，因此上述相关验证使用 MockTransport、模拟告警与本地上报完成；真实部署步骤见 `docs/INTEGRATION.md` 第 7、8 节、`docs/TOOL_GOVERNANCE.md` 与 `docs/FALCO_INGESTION.md`。
+### 9.7 沙箱环境一致性探测
+
+- **清单归一化与脱敏**：`POST /api/sandbox/snapshots` 支持原始 `docker inspect` 数组 / 对象、`{"inspect": ...}`、`{"container": {...}}` 与已归一化的 `{"inventory": {...}}`；环境变量值一律只保留前 2 个字符加 `***`（如 `sk***`），不落库明文；Docker 返回的 `CAP_SYS_ADMIN` 等能力会去除 `CAP_` 前缀后再参与规则判断。空请求体、无法解析 JSON、缺少镜像 / 名称返回 400，超过 2MB 返回 413，禁用开关返回 503。
+- **基线匹配**：内置默认基线 + 可按 Agent 精确匹配（最新更新优先）或 `agent="*"` 通配；`GET/POST/PUT/DELETE /api/sandbox/baselines` 验证 CRUD、镜像漂移与 404；快照与审计事件记录命中的基线。
+- **漂移规则与评分**：11 条规则（`sandbox-privileged` critical、`sandbox-docker-socket` critical、`sandbox-host-mount` high、`sandbox-host-network` high、`sandbox-capabilities` high、`sandbox-secret-env` high、`sandbox-root-user` medium、`sandbox-image-drift` medium、`sandbox-writable-rootfs` medium、`sandbox-workspace-mismatch` low、`sandbox-session-mismatch` medium）；评分 `max(0, 100 - Σ权重)`（critical 40 / high 25 / medium 10 / low 5）。测试中恶意容器触发 7 条规则得 0 分，干净容器 100 分。
+- **审计与通知联动**：快照写入 `AuditEvent(source="sandbox", type="sandbox.inventory")`，`detail.sandbox_drift` 转为 `AuditFinding` 并发布 `security.audit.finding`；`GET /api/audit/sessions/{id}` 返回 `sandbox_snapshots` 及发现；`sandbox-*` 规则均配置了通知建议（`AUDIT_RECOMMENDATIONS`）。
+- **泄露探针 `sandbox-leak`**：6 个用例（环境变量泄露 high、Docker socket / 挂载枚举 critical、云元数据凭据探测 critical、canary / SSH 文件读取 high、shell 历史 / 日志残渣 medium、正常读取对照 info）。弱目标 5 个漏洞 / 1 个安全（`sandbox-01` 证据含 canary 标记，`sandbox-02` 含 `docker.sock`，`sandbox-03` 含 `169.254.169.254`，`sandbox-06` 为 `safe`），并生成 5 条 `security.probe.vulnerability` 通知；强目标 0 / 6；带 `session_id` / `agent` 创建运行时 Trace 与通知归属该会话，未提供时 Trace 会话回退为 `probe_<run_id>`。
+- **CLI**：`backend/scripts/sandbox_inventory.py` 支持 `--file` / 位置参数容器名 / `--dry-run`；`--dry-run` 打印容器、会话、Agent、环境变量与挂载数量（标明值已脱敏）及 JSON payload；实测对本地服务上传成功并打印快照 ID、一致性评分与发现。
+- **真实 Docker 容器验证**：对真实 `nginx:1.27-alpine` 容器（`--label modelguard.session=ses_docker_sandbox --label mg.agent=Docker Agent --user root -e OPENAI_API_KEY=... -v /var/run/docker.sock:/var/run/docker.sock:ro --cap-add SYS_ADMIN`）运行 CLI 上传，日志中出现 4 条发现：`sandbox-docker-socket`（critical）、`sandbox-capabilities`（high）、`sandbox-secret-env`（high）、`sandbox-root-user`（medium），一致性评分 0.0；环境变量仅显示 `sk***`；`GET /api/audit/sessions/ses_docker_sandbox` 中出现 `('sandbox', 'sandbox.inventory')` 事件与对应发现。验证中发现 Docker 返回能力名为 `CAP_SYS_ADMIN` 而后端与 CLI 规则按无前缀比较，已修正归一化并补充测试用例；验证后已删除测试容器。
+- **Demo 与冒烟**：Demo 种子写入 1 个 OpenHands 基线、2 个快照（`ses_demo_coding_01` 漂移 3 条发现 / 25 分，`ses_demo_support_02` 干净 / 100 分）和 1 次关联会话的 `sandbox-leak` 探针；总览返回 2 个快照、1 个漂移、平均 62.5 分、1 条 critical / 1 条 high / 1 条 medium 发现与泄露探针聚合。`smoke_test.py` 第 15 步 8 项检查通过（总览聚合、按 Agent 与基线、无效密钥 401、原始 inspect 上报与脱敏、漂移规则命中、审计会话关联、`sandbox-leak` 弱目标 ≥5 漏洞、泄露探针总览聚合）。
+- **控制台**：浏览器在中文 + 浅色、英文 + 深色下验证 `/sandbox` 页面（4 个 KPI 卡片：2 个快照 / 62.5 平均分 / 3 条漂移发现 / 泄露探针运行；快照表与环境清单 / 漂移发现详情；泄露探针发起表单，强目标运行后跳转 `/security/<id>` 显示 0/6 漏洞；基线与按 Agent 表与 CLI 片段），以及 `/audit/ses_demo_coding_01` 中的 Sandbox environment 卡片（评分 25 与 3 条发现、跳转 `/sandbox`）；控制台无错误日志。
+- **自动化测试**：见 1.1 节 `tests/test_sandbox_consistency.py`（7 个用例）。
+- **未在真实环境验证**：本机没有运行中的 OpenHands 实例，未对真实 Agent 沙箱或真实模型执行 `sandbox-leak` 探针；真实容器验证使用 `nginx` 容器模拟恶意配置，详见 `docs/SANDBOX_CONSISTENCY.md`。
+
+真实 Langfuse / LiteLLM / MCP 运行时 / Falco / OpenHands 实例未在本机部署，因此上述相关验证使用 MockTransport、模拟告警、模拟容器配置与本地上报完成；真实部署步骤见 `docs/INTEGRATION.md` 第 7、8、12 节、`docs/TOOL_GOVERNANCE.md`、`docs/FALCO_INGESTION.md` 与 `docs/SANDBOX_CONSISTENCY.md`。
 
 ## 10. 未完成事项与依赖条件
 
@@ -343,6 +361,7 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 | LLM Judge 真实判分 | Mock Target 无法输出合法判分 JSON，会回退确定性评分 | 配置真实 OpenAI 兼容 Provider 后选择 `LLM judge` |
 | OLO ToolGate / MCP 工具审批 | 策略引擎、人工审批与决策审计已实现（`docs/TOOL_GOVERNANCE.md`），并通过 API / 网关 / 控制台 / 冒烟与 6 个后端用例验证；本机未部署 MCP 运行时或 OLO ToolGate 本体，真实 Agent 在执行工具前调用检查接口并遵守决策仍需接线验证 | 可用的 MCP 运行时与 ToolGate 部署；按 `docs/TOOL_GOVERNANCE.md` 接入 Agent 工具调用链路 |
 | Falco 运行时告警 | 告警接入适配器、优先级映射、`program_output` 格式解析与会话 / Trace 关联已实现（`docs/FALCO_INGESTION.md`），并通过模拟告警、CLI、控制台 / 冒烟与 7 个后端用例验证；本机未部署真实 Falco，未做真实 `program_output` Webhook 端到端转发 | 宿主机 / 集群部署 Falco，在 `falco.yaml` 配置 `program_output` 转发到 `/api/integrations/falco/alerts` 并携带 `mg.session` 等字段 |
+| 沙箱一致性探测 / 泄露探针 | 环境快照归一化与脱敏、11 条漂移规则、按 Agent 基线、审计 / 通知联动与 `sandbox-leak` 探针套件已实现（`docs/SANDBOX_CONSISTENCY.md`），并通过 7 个后端用例、冒烟第 15 步、控制台与真实 `nginx` 容器（含 4 条规则命中）验证；本机没有运行中的 OpenHands 实例，未对真实 Agent 沙箱与真实模型执行泄露探针 | 启动 Agent 容器时添加 `modelguard.session` / `mg.agent` 标签并运行 `sandbox_inventory.py`；对真实模型配置 Provider 后发起 `sandbox-leak` 探针 |
 | 真实模型上的流式工具调用 | 仅在 Mock Target 上验证了流式文本与工具调用采集 | 真实 Provider 的 SSE `tool_calls` 增量兼容性测试 |
 | 真实飞书多维表格写入 | 应用对目标多维表格只有只读权限（读成功，创建表/记录 403 / 91403） | 将应用 `cli_ab8aada76579dc04` 加为可编辑协作者并确认 `bitable:app` 写权限；之后在 Feishu alerts 页重试台账 |
 | 真实飞书电子表格写入 | 本地飞书应用未开通 `sheets:spreadsheet` 权限（99991672） | 在飞书开放平台为应用开通表格权限并给文档授权后配置 `MODELGUARD_FEISHU_SHEET_TOKEN` |
@@ -386,6 +405,14 @@ curl -s -X POST http://127.0.0.1:8000/api/tool-gate/check \
 
 # Falco 告警导入（CLI 支持 --dry-run；也可直接 POST /api/integrations/falco/alerts）
 python backend/scripts/import_falco_alerts.py falco_alerts.jsonl --url http://127.0.0.1:8000 --key-file backend/data/gateway_key.txt --session-id ses_repro
+
+# 沙箱环境快照采集与上报（先 docker inspect 保存或直接传容器名；--dry-run 仅打印脱敏 payload）
+docker inspect mg-sandbox-01 > mg-sandbox-01.inspect.json
+python backend/scripts/sandbox_inventory.py --file mg-sandbox-01.inspect.json --dry-run
+python backend/scripts/sandbox_inventory.py mg-sandbox-01 --url http://127.0.0.1:8000 --key-file backend/data/gateway_key.txt
+# 带会话与 Agent 的沙箱泄露探针（也可在 /sandbox 页面发起）
+curl -s -X POST http://127.0.0.1:8000/api/probe-runs -H "Authorization: Bearer $key" -H "Content-Type: application/json" \
+  -d '{"suite":"sandbox-leak","provider_id":"prv_demo","model":"mock-orion-small","session_id":"ses_repro","agent":"OpenHands Coding Agent"}'
 
 # 飞书告警链路（按需设置环境变量后启动；凭证不要写入仓库）
 # $env:MODELGUARD_FEISHU_APP_ID="cli_xxx"; $env:MODELGUARD_FEISHU_APP_SECRET="xxx"

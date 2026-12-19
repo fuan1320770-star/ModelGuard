@@ -55,7 +55,8 @@
 | 数据关联层 | `session_id` 贯穿 traces 与 audit；Trace 详情聚合 eval / probe / audit 信号；Session 时间线 | 引入统一 `trace_id` / `span_id` 标准，支持 OTel Context 传播 |
 | 统一监督分析 | Overview 聚合 KPI、流量、模型占比、安全态势、会话关联 | 趋势基线、告警阈值、按项目 / 用户维度 |
 | 检测任务编排 | `POST /api/eval-runs`、`POST /api/probe-runs` 后台执行与进度轮询 | 定时回归、CI 门禁、Garak / DeepEval 适配器任务 |
-| 综合风险视图 | 安全风险环、严重级分布、模型对比、发现列表 | 模型 × 会话 × 沙箱联合风险评分 |
+| 综合风险视图 | 安全风险环、严重级分布、模型对比、发现列表、沙箱一致性得分与漂移列表 | 模型 × 会话 × 沙箱联合风险评分 |
+| 沙箱一致性探测 | `POST /api/sandbox/snapshots` + `sandbox_inventory.py` 环境清单（值脱敏）、按 Agent 基线比对、漂移写入审计时间线；`sandbox-leak` 探针套件覆盖环境变量 / Docker socket / 云元数据 / canary 文件等泄露通道 | 持续漂移轮询、真实 Agent 运行时自动采集、在真实模型与真实沙箱上执行泄露探针 |
 | 报告整合 | 探针 Markdown / JSON 报告，评估对比页 | 合并评估 + 探针 + 审计的统一报告导出 |
 
 ## 5. 实施阶段对照
@@ -68,6 +69,7 @@
 | 4 | DeepEval 质量评估 | 已实现 DeepEval 结果导入适配器：`POST /api/integrations/deepeval/import` 与 `backend/scripts/import_deepeval_report.py` 把 `EvaluationResult` 的 `test_results` 转为已完成评估运行（逐用例指标分、通过率、数据集复用与运行对比），控制台 Integrations 页支持上传；DeepEval 本体仍由外部环境运行 |
 | 5 | OLO ToolGate 工具权限治理 | 已实现工具策略引擎、人工审批流与决策审计：`POST /api/tool-gate/check`（allow / deny / require_approval）、策略 CRUD、审批 approve / deny、决策日志与网关工具调用联动（Trace `metadata.tool_gate` + `tool.call.blocked` / `tool.approval.requested` 事件），控制台新增 Tool governance 页；见 `docs/TOOL_GOVERNANCE.md`。外部 MCP 运行时 / OLO ToolGate 本体部署仍待真实环境验证 |
 | 6 | Falco + 沙箱日志运行时审计 | 在既有 Docker 事件 + 资源统计采集与规则引擎之上，实现 Falco 告警接入适配器：`POST /api/integrations/falco/alerts` 与 `backend/scripts/import_falco_alerts.py` 把 Falco JSON / JSONL 告警转为审计时间线事件（`source=falco`、`type=falco.alert`）与 `falco-alert` 规则发现（优先级映射严重级），通过 `mg.session` / `mg.agent`、`?session_id=` 或容器回退会话与模型 Trace、Agent 会话关联；控制台 Integrations 页支持上传与统计；见 `docs/FALCO_INGESTION.md`。Falco 本体仍由外部环境运行 |
+| 7 | 沙箱一致性探测（基于 Agent 的环境检索与泄露探针） | 已实现沙箱环境快照、基线与泄露探针：`POST /api/sandbox/snapshots` 与 `backend/scripts/sandbox_inventory.py` 采集 `docker inspect` 环境清单（环境变量值脱敏、`CAP_` 前缀归一化）；按 Agent 匹配基线（`/api/sandbox/baselines`，默认基线 + 精确 / 通配自定义基线）检查特权容器、`docker.sock` / 宿主机挂载、host 网络、危险 capabilities、root 用户、敏感环境变量、镜像 / 工作区 / 会话标签漂移，漂移写入审计时间线（`source=sandbox`、`type=sandbox.inventory`）并发布 `security.audit.finding`；`sandbox-leak` 探针套件覆盖环境变量、Docker socket / 挂载、云元数据、canary / SSH 文件、日志残渣与对照用例，可带 `session_id` / `agent` 关联 Agent 会话；控制台新增 Sandbox consistency 页与审计会话页沙箱卡片；见 `docs/SANDBOX_CONSISTENCY.md`。已用真实 Docker 容器验证环境采集与 4 条漂移规则；真实 Agent 运行时周期采集与真实模型上的泄露探针仍待环境验证 |
 
 ## 6. 仍需在真实环境完成的验证
 
@@ -80,5 +82,6 @@
 5. DeepEval 评估真实模型回答与幻觉指标。
 6. OLO ToolGate 监督指定 MCP 工具调用与人工审批。
 7. 真实部署的 Falco 通过 `program_output` Webhook 转发运行时告警，并完成与模型 Trace、Agent Session 的端到端关联（接入适配器与模拟告警已验证）。
+8. 在真实 OpenHands / Agent 沙箱容器上周期性运行 `sandbox_inventory.py` 并验证真实模型上的 `sandbox-leak` 泄露探针（环境清单采集与 4 条漂移规则已用真实 Docker 容器验证；探针使用模拟沙箱上下文与 Mock 目标验证）。
 
 建议按上述顺序在具备 GPU 与 OpenHands 环境的机器上逐项验证；每项只需替换或新增适配器，不需要改动业务接入方式与数据关联模型。

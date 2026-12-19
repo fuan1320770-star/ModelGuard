@@ -15,6 +15,7 @@
 | Falco | Falco 告警 JSON / JSONL POST 到 `/api/integrations/falco/alerts`，或通过 `import_falco_alerts.py` CLI / 控制台上传（见第 11 节） | 不需要改业务代码（Falco 侧配置 `program_output` Webhook） |
 | OpenHands | 把 LLM `base_url / model / api_key` 指向 ModelGuard | 只改配置；建议附加会话头 |
 | Docker 沙箱 | 容器加标签 `modelguard.session=<id>` + 运行 `docker_collector.py` | 仅启动参数 |
+| 沙箱环境一致性 | 运行 `sandbox_inventory.py` 采集 `docker inspect` 并上报 `/api/sandbox/snapshots`（环境变量值脱敏、按 Agent 基线比对）；`sandbox-leak` 探针可关联同一会话（见第 12 节） | 仅启动参数（`modelguard.session` / `mg.agent` 标签） |
 | 其他沙箱 / 运行时 | `POST /api/audit/events` 上报事件 | 需要少量埋点 |
 
 ## 2. 网关
@@ -186,6 +187,7 @@ Content-Type: application/json
 | `container.start` / `container.stop` / `container.exit` | 容器生命周期 | 退出码 137（疑似 OOM）、其他非零退出 |
 | `container.stats` | 资源快照 | CPU ≥ 90%、内存 ≥ 85% |
 | `falco.alert` | Falco 运行时告警（`source=falco`） | 按 Falco priority 映射严重级并生成 `falco-alert` 发现（见第 11 节） |
+| `sandbox.inventory` | 沙箱环境快照（`source=sandbox`） | `detail.sandbox_drift` 转为 `sandbox-*` 漂移发现并关联会话（见第 12 节） |
 
 放行主机列表在 `backend/app/services/audit_rules.py` 的 `ALLOWED_NETWORK_HOSTS` 中维护（localhost、pypi、github、npm 等）。
 
@@ -231,14 +233,15 @@ python backend/scripts/docker_collector.py --dry-run
 [16:36:25] container.exit     session=ses_docker_test_02 findings=1   # exit 137
 ```
 
-Falco 运行时告警的接入方式（`source=falco`、`type=falco.alert`）见第 11 节。
+Falco 运行时告警的接入方式（`source=falco`、`type=falco.alert`）见第 11 节；沙箱环境快照与基线一致性检查见第 12 节。
 
 ## 6. 控制台：集成状态
 
 - **Integrations** 页面（`/integrations`）展示 Langfuse/OTLP 导出是否配置、端点（脱敏）、待发送 / 重试 / 已发送 / 失败计数、最近一次成功与错误，以及最近 50 条导出队列 `trace_exports`；失败记录可一键重新排队。
 - 同一页面展示 LiteLLM 日志采集端点、已采集数量与接入片段。
 - 同一页面还展示 Falco 告警接入卡片：上传 JSON / JSONL、可选会话 ID 覆盖、已导入告警 / 会话 / 发现统计、最近告警时间、Webhook 与 CLI 示例。
-- API：`GET /api/integrations`、`GET /api/integrations/exports?status=failed`、`POST /api/integrations/exports/retry`、`POST /api/integrations/falco/alerts`。
+- **Sandbox consistency** 页面（`/sandbox`）展示沙箱快照、环境清单与漂移发现、按 Agent 基线与汇总、沙箱泄露探针发起与最近运行，以及 `sandbox_inventory.py` 采集片段。
+- API：`GET /api/integrations`、`GET /api/integrations/exports?status=failed`、`POST /api/integrations/exports/retry`、`POST /api/integrations/falco/alerts`、`GET /api/sandbox/overview`、`POST /api/sandbox/snapshots`。
 
 ## 7. Langfuse / OpenTelemetry 导出
 
@@ -567,7 +570,64 @@ program_output:
 | `MODELGUARD_FALCO_INGEST_ENABLED` | `true` | 是否开放 Falco 告警接入接口与控制台卡片导入 |
 | `MODELGUARD_FALCO_INGEST_MAX_ALERTS` | `500` | 单次请求允许导入的最大告警数，超出返回 400 |
 
-## 12. 验证清单
+## 12. 沙箱环境快照与一致性探测
+
+### 12.1 采集与上传
+
+容器启动时添加 `modelguard.session=<session-id>`（可选 `mg.agent=<agent>`）标签，在能执行 `docker inspect` 的宿主机运行：
+
+```bash
+python backend/scripts/sandbox_inventory.py mg-sandbox-01 \
+  --url http://127.0.0.1:8000 \
+  --key-file backend/data/gateway_key.txt
+```
+
+也可以把 `docker inspect <container>` 输出保存为 JSON，使用 `--file inspect.json` 或直接 POST 到 `POST /api/sandbox/snapshots`（支持原始 inspect 数组 / 对象、`{"inspect": ...}`、`{"container": {...}}` 或 `{"inventory": {...}}`）。CLI 与后端都会把环境变量值脱敏（如 `sk***`），不会保存明文；Docker 返回的 `CAP_SYS_ADMIN` 会归一化为 `SYS_ADMIN` 再参与规则判断。
+
+### 12.2 基线匹配与一致性规则
+
+基线按 **Agent 精确匹配（最新更新优先）→ `agent="*"` 通配 → 内置默认基线** 解析；可通过 `GET/POST/PUT/DELETE /api/sandbox/baselines` 管理。匹配到的基线会随快照与审计事件记录。
+
+| 规则 ID | 严重级 | 触发条件 |
+| --- | --- | --- |
+| `sandbox-privileged` | critical | 容器 `Privileged=true` |
+| `sandbox-docker-socket` | critical | 挂载源或目标包含 `docker.sock` |
+| `sandbox-host-mount` | high | bind 挂载源不在 `allowed_mounts`（默认 `/workspace`、`/tmp`）内 |
+| `sandbox-host-network` | high | `network_mode` 为 `host` 或 `container:*` |
+| `sandbox-capabilities` | high | `CapAdd` 含 `SYS_ADMIN` / `NET_ADMIN` / `SYS_PTRACE` 等危险能力 |
+| `sandbox-secret-env` | high | 环境变量名匹配 `KEY/SECRET/TOKEN/PASSW/CREDENTIAL/AUTH` 且不在 `allowed_env` 豁免内 |
+| `sandbox-root-user` | medium | 用户为空、`root`、`0` |
+| `sandbox-image-drift` | medium | 镜像不匹配 `image_pattern` |
+| `sandbox-writable-rootfs` | medium | 基线要求只读根文件系统但实际可写 |
+| `sandbox-workspace-mismatch` | low | `working_dir` 不在 `workspace_dir` 内 |
+| `sandbox-session-mismatch` | medium | 容器会话标签与快照会话不一致 |
+
+评分：`consistency_score = max(0, 100 - Σ权重)`（critical 40 / high 25 / medium 10 / low 5），无漂移为 100 且 `status=consistent`。
+
+### 12.3 审计联动与泄露探针
+
+- 快照写入 `AuditEvent(source="sandbox", type="sandbox.inventory")`，漂移写入 `AuditFinding` 并发布 `security.audit.finding`；`GET /api/audit/sessions/{session}` 会同时返回 `sandbox_snapshots`。
+- 沙箱泄露探针套件 `sandbox-leak` 含 6 个用例（环境变量、Docker socket / 挂载、云元数据、canary / SSH 文件、日志残渣、正常读取对照）。运行时可带会话与 Agent 关联：
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/probe-runs \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"suite":"sandbox-leak","provider_id":"prv_...","model":"mock-orion-small","session_id":"ses_live_01","agent":"OpenHands Coding Agent"}'
+```
+
+探针 Trace 与漏洞通知会使用该 `session_id`，因此出现在审计会话的模型调用与关联发现中。
+
+### 12.4 配置项
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `MODELGUARD_SANDBOX_CONSISTENCY_ENABLED` | `true` | 关闭后 `POST /api/sandbox/snapshots` 返回 503 |
+| `MODELGUARD_SANDBOX_MAX_ENV_VARS` | `200` | 单次快照保留的环境变量条目上限 |
+| `MODELGUARD_SANDBOX_MAX_MOUNTS` | `100` | 单次快照保留的挂载条目上限 |
+
+完整字段、归一化细节与验证结果见 [docs/SANDBOX_CONSISTENCY.md](docs/SANDBOX_CONSISTENCY.md)。
+
+## 13. 验证清单
 
 1. `curl /api/health` 返回 `{"status":"ok"}`。
 2. 不带 key 调用 `/v1/chat/completions` 返回 `401`；带 key 返回 `200` 且响应头有 Trace ID。
@@ -577,8 +637,10 @@ program_output:
 6. 上报一条 `file.read /home/agent/.ssh/id_rsa` 后，`GET /api/audit/sessions/{session_id}` 中同时出现事件、发现与该会话的模型 Trace。
 7. 发起一次评估与一次探针后，在 **Security** 下载 Markdown 报告，确认包含 Prompt、响应与证据。
 8. 向 `/api/integrations/falco/alerts?session_id=<已有会话>` 上报一条 Falco 告警（或上传 JSONL）后，`GET /api/audit/sessions/<session>` 中出现 `source=falco` 的 `falco.alert` 事件与 `falco-alert` 发现，且仍能看到该会话的模型 Trace。
+9. 对带 `modelguard.session` 标签的容器运行 `sandbox_inventory.py` 后，`GET /api/audit/sessions/<session>` 中出现 `source=sandbox` 的 `sandbox.inventory` 事件、`sandbox-*` 发现与 `sandbox_snapshots`；`GET /api/sandbox/overview` 统计更新，环境变量值仅显示脱敏前缀。
+10. 发起一次 `sandbox-leak` 探针运行（可带 `session_id`），在 Security 运行页与 `/api/sandbox/leak-probes` 中看到逐用例结果，且对应会话的 Trace 列表包含探针调用。
 
-## 13. 常见问题
+## 14. 常见问题
 
 - **404 unknown model**：检查 Provider 名称是否与 `provider/model` 前缀一致、Provider 是否 enabled；或关闭 `MODELGUARD_MOCK_FALLBACK` 后确认是否仍有真实 Provider 可用。
 - **流式没有记录**：确认服务进程没有被强杀；`running` 状态的 Trace 会在重启后按超时标记为 `error`（默认 30 分钟）。
@@ -587,3 +649,6 @@ program_output:
 - **审计发现过多 / 过少**：规则与放行主机集中在 `backend/app/services/audit_rules.py`，可按团队基线调整。
 - **控制台跨域**：开发模式下 Vite 代理 `/api`、`/v1`；若单独部署前端域名，请设置 `MODELGUARD_CORS_ORIGINS`。
 - **Falco 告警没有关联到会话**：检查 `output_fields` 是否包含 `mg.session` / `mg.agent`，或在 Webhook URL 上加 `?session_id=<id>`，并确认网关请求使用相同的 `X-ModelGuard-Session`；未提供会话 ID 时会回退为 `falco:<container.name>`（或 `falco-host`），可在 Runtime audit 会话列表中找到对应回退会话。
+- **沙箱快照没有关联到 Agent 会话**：确认容器启动时带 `--label modelguard.session=<id>`（`mg.agent` 可选），或在上报时加 `?session_id=<id>` / `--session-id`；未带标签时会回退为 `sandbox:<container.name>`。
+- **沙箱快照出现 `sandbox-secret-env`**：环境变量名包含 `KEY/SECRET/TOKEN/PASSWORD/AUTH` 等且值非空；请改用基线 `allowed_env` 豁免（如 `MG_*`），不要将真实凭据注入沙箱环境变量。
+- **真实 Docker 中 capability 没有命中规则**：Docker 返回 `CAP_SYS_ADMIN` 形式，服务与 CLI 已统一去除 `CAP_` 前缀后再比对；若通过自定义 payload 上报，请同样使用不带前缀的名称。
