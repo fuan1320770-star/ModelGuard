@@ -2,12 +2,12 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, inspect, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from .config import Settings
 from .ids import new_api_key, new_id
-from .models import ApiKey, EvalDataset, EvalRun, ProbeRun, Provider, Trace, Workspace, utcnow
+from .models import ApiKey, Base, EvalDataset, EvalRun, ProbeRun, Provider, Trace, Workspace, utcnow
 from .security import api_key_prefix, hash_api_key
 from .services.tool_policy import seed_default_tool_policies
 
@@ -156,10 +156,43 @@ def mark_stale(db: Session, minutes: int = 30) -> None:
         trace.error = trace.error or "Trace was interrupted before completion"
 
 
-def bootstrap(engine, factory: sessionmaker[Session], settings: Settings) -> dict:
-    from .models import Base
+def ensure_schema_columns(engine) -> list[str]:
+    """Additive SQLite migration: ``create_all`` creates new tables but never new columns on old ones."""
+    if engine.dialect.name != "sqlite":
+        return []
+    inspector = inspect(engine)
+    existing_tables = set(inspector.get_table_names())
+    added: list[str] = []
+    with engine.begin() as conn:
+        for table in Base.metadata.sorted_tables:
+            if table.name not in existing_tables:
+                continue
+            existing_columns = {column["name"] for column in inspector.get_columns(table.name)}
+            for column in table.columns:
+                if column.name in existing_columns:
+                    continue
+                ddl = f'ALTER TABLE "{table.name}" ADD COLUMN "{column.name}" {column.type.compile(dialect=engine.dialect)}'
+                default = column.default
+                if default is not None and default.is_scalar and default.arg is not None:
+                    value = default.arg
+                    if isinstance(value, bool):
+                        literal = "1" if value else "0"
+                    elif isinstance(value, int | float):
+                        literal = str(value)
+                    elif isinstance(value, str):
+                        literal = "'" + value.replace("'", "''") + "'"
+                    else:
+                        literal = None
+                    if literal is not None:
+                        ddl += f" DEFAULT {literal}"
+                conn.execute(text(ddl))
+                added.append(f"{table.name}.{column.name}")
+    return added
 
+
+def bootstrap(engine, factory: sessionmaker[Session], settings: Settings) -> dict:
     Base.metadata.create_all(engine)
+    added_columns = ensure_schema_columns(engine)
     with factory() as db:
         ensure_workspace(db)
         providers = ensure_providers(db)
@@ -173,4 +206,5 @@ def bootstrap(engine, factory: sessionmaker[Session], settings: Settings) -> dic
         "datasets": len(datasets),
         "tool_policies": len(policies),
         "bootstrap_key_created": bool(key),
+        "added_columns": added_columns,
     }

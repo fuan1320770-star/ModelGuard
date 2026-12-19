@@ -93,3 +93,29 @@ def test_audit_rules_cover_sensitive_paths_commands_and_resources():
     )
     assert findings
     assert max_severity("info", "medium", "critical") == "critical"
+
+
+def test_ensure_schema_columns_adds_missing_columns(tmp_path):
+    from app.bootstrap import ensure_schema_columns
+    from app.models import FeishuBitableSync
+    from sqlalchemy import create_engine, inspect, text
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'schema.db'}")
+    FeishuBitableSync.__table__.create(engine)
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE feishu_bitable_syncs DROP COLUMN target_kind"))
+        conn.execute(
+            text(
+                "INSERT INTO feishu_bitable_syncs (id, event_id, status, attempts, max_attempts, table_id, created_at, updated_at) "
+                "VALUES ('s1', 'e1', 'pending', 0, 3, '', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+            )
+        )
+    assert "target_kind" not in {column["name"] for column in inspect(engine).get_columns("feishu_bitable_syncs")}
+
+    added = ensure_schema_columns(engine)
+
+    assert added == ["feishu_bitable_syncs.target_kind"]
+    with engine.connect() as conn:
+        value = conn.execute(text("SELECT target_kind FROM feishu_bitable_syncs WHERE id = 's1'")).scalar_one()
+    assert value == "bitable"
+    assert ensure_schema_columns(engine) == []
