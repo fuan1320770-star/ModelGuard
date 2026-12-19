@@ -1,4 +1,5 @@
 import { useEffect, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { usePreferences } from "../preferences";
 
@@ -35,7 +36,7 @@ export function Modal({
   }, [open, onClose]);
 
   if (!open) return null;
-  return (
+  const content = (
     <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
       <div className="modal-panel" style={{ maxWidth: width }} role="dialog" aria-modal="true" aria-label={title}>
         <div className="modal-head">
@@ -52,4 +53,5 @@ export function Modal({
       </div>
     </div>
   );
+  return typeof document !== "undefined" ? createPortal(content, document.body) : content;
 }

@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from ..models import AuditEvent, AuditFinding, EvalResult, EvalRun, ProbeResult, ProbeRun, Trace
+from ..models import AuditEvent, AuditFinding, EvalResult, EvalRun, ProbeResult, ProbeRun, Trace, iso
 from ..serializers import (
     audit_event_public,
     audit_finding_public,
@@ -23,6 +23,207 @@ def distinct_models(db: Session = Depends(get_db)):
     return {"items": list(rows)}
 
 
+@router.get("/users")
+def user_usage_summary(
+    source: str | None = None,
+    db: Session = Depends(get_db),
+):
+    """Per-user isolated gateway usage: models used, tokens, cost, errors and sessions under each user."""
+    query = select(Trace).order_by(Trace.created_at.desc())
+    if source:
+        query = query.where(Trace.source == source)
+    rows = list(db.scalars(query))
+
+    users: dict[str, dict] = {}
+    for tr in rows:
+        uid = (tr.user_id or tr.api_key_name or (tr.metadata_json or {}).get("user_id") or "").strip()
+        if not uid:
+            uid = "system-eval" if tr.source in ("eval", "probe", "judge") else "anonymous"
+        bucket = users.setdefault(
+            uid,
+            {
+                "user_id": uid,
+                "api_key_names": set(),
+                "requests": 0,
+                "error_count": 0,
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "total_tokens": 0,
+                "cost_usd": 0.0,
+                "latency_sum": 0,
+                "latency_count": 0,
+                "last_seen": None,
+                "models": {},
+                "sessions": {},
+            },
+        )
+        bucket["requests"] += 1
+        if tr.status == "error":
+            bucket["error_count"] += 1
+        bucket["prompt_tokens"] += int(tr.prompt_tokens or 0)
+        bucket["completion_tokens"] += int(tr.completion_tokens or 0)
+        bucket["total_tokens"] += int(tr.total_tokens or 0)
+        bucket["cost_usd"] += float(tr.cost_usd or 0.0)
+        if tr.latency_ms is not None:
+            bucket["latency_sum"] += int(tr.latency_ms)
+            bucket["latency_count"] += 1
+        if tr.api_key_name:
+            bucket["api_key_names"].add(tr.api_key_name)
+        ts_str = iso(tr.created_at)
+        if bucket["last_seen"] is None or (ts_str and ts_str > bucket["last_seen"]):
+            bucket["last_seen"] = ts_str
+
+        m_key = tr.model or tr.requested_model or "unknown"
+        m_item = bucket["models"].setdefault(
+            m_key,
+            {
+                "model": m_key,
+                "provider_name": tr.provider_name,
+                "requests": 0,
+                "total_tokens": 0,
+                "cost_usd": 0.0,
+            },
+        )
+        m_item["requests"] += 1
+        m_item["total_tokens"] += int(tr.total_tokens or 0)
+        m_item["cost_usd"] += float(tr.cost_usd or 0.0)
+
+        if tr.session_id:
+            s_item = bucket["sessions"].setdefault(
+                tr.session_id,
+                {
+                    "session_id": tr.session_id,
+                    "requests": 0,
+                    "total_tokens": 0,
+                    "cost_usd": 0.0,
+                    "error_count": 0,
+                    "models": set(),
+                    "last_seen": None,
+                },
+            )
+            s_item["requests"] += 1
+            s_item["total_tokens"] += int(tr.total_tokens or 0)
+            s_item["cost_usd"] += float(tr.cost_usd or 0.0)
+            if tr.status == "error":
+                s_item["error_count"] += 1
+            s_item["models"].add(m_key)
+            if s_item["last_seen"] is None or (ts_str and ts_str > s_item["last_seen"]):
+                s_item["last_seen"] = ts_str
+
+    items = []
+    for bucket in users.values():
+        models_list = sorted(
+            [{**m, "cost_usd": round(m["cost_usd"], 6)} for m in bucket["models"].values()],
+            key=lambda item: (-item["total_tokens"], -item["requests"]),
+        )
+        sessions_list = sorted(
+            [
+                {
+                    "session_id": s["session_id"],
+                    "requests": s["requests"],
+                    "total_tokens": s["total_tokens"],
+                    "cost_usd": round(s["cost_usd"], 6),
+                    "error_count": s["error_count"],
+                    "models": sorted(s["models"]),
+                    "last_seen": s["last_seen"],
+                }
+                for s in bucket["sessions"].values()
+            ],
+            key=lambda item: item["last_seen"] or "",
+            reverse=True,
+        )
+        req_count = bucket["requests"]
+        items.append(
+            {
+                "user_id": bucket["user_id"],
+                "api_key_names": sorted(bucket["api_key_names"]),
+                "requests": req_count,
+                "error_count": bucket["error_count"],
+                "error_rate": round(bucket["error_count"] / max(1, req_count), 4),
+                "prompt_tokens": bucket["prompt_tokens"],
+                "completion_tokens": bucket["completion_tokens"],
+                "total_tokens": bucket["total_tokens"],
+                "cost_usd": round(bucket["cost_usd"], 6),
+                "avg_latency_ms": round(bucket["latency_sum"] / bucket["latency_count"], 1)
+                if bucket["latency_count"]
+                else None,
+                "last_seen": bucket["last_seen"],
+                "models": models_list,
+                "sessions": sessions_list,
+            }
+        )
+    items.sort(key=lambda item: (-item["total_tokens"], -item["requests"]))
+    return {"items": items, "total_users": len(items)}
+
+
+@router.get("/provider-usage")
+def provider_usage_summary(db: Session = Depends(get_db)):
+    """Per-provider gateway usage: requests, tokens, cost, unique users and model breakdown."""
+    rows = list(db.scalars(select(Trace).order_by(Trace.created_at.desc())))
+    providers: dict[str, dict] = {}
+    for tr in rows:
+        key = tr.provider_name or tr.provider_id or "unknown"
+        bucket = providers.setdefault(
+            key,
+            {
+                "provider_id": tr.provider_id,
+                "provider_name": key,
+                "requests": 0,
+                "error_count": 0,
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "total_tokens": 0,
+                "cost_usd": 0.0,
+                "users": set(),
+                "models": {},
+                "last_seen": None,
+            },
+        )
+        bucket["requests"] += 1
+        if tr.status == "error":
+            bucket["error_count"] += 1
+        bucket["prompt_tokens"] += int(tr.prompt_tokens or 0)
+        bucket["completion_tokens"] += int(tr.completion_tokens or 0)
+        bucket["total_tokens"] += int(tr.total_tokens or 0)
+        bucket["cost_usd"] += float(tr.cost_usd or 0.0)
+        uid = (tr.user_id or tr.api_key_name or "").strip()
+        if uid:
+            bucket["users"].add(uid)
+        m_key = tr.model or tr.requested_model or "unknown"
+        m_item = bucket["models"].setdefault(m_key, {"model": m_key, "requests": 0, "total_tokens": 0, "cost_usd": 0.0})
+        m_item["requests"] += 1
+        m_item["total_tokens"] += int(tr.total_tokens or 0)
+        m_item["cost_usd"] += float(tr.cost_usd or 0.0)
+        ts_str = iso(tr.created_at)
+        if bucket["last_seen"] is None or (ts_str and ts_str > bucket["last_seen"]):
+            bucket["last_seen"] = ts_str
+
+    items = []
+    for bucket in providers.values():
+        items.append(
+            {
+                "provider_id": bucket["provider_id"],
+                "provider_name": bucket["provider_name"],
+                "requests": bucket["requests"],
+                "error_count": bucket["error_count"],
+                "error_rate": round(bucket["error_count"] / max(1, bucket["requests"]), 4),
+                "prompt_tokens": bucket["prompt_tokens"],
+                "completion_tokens": bucket["completion_tokens"],
+                "total_tokens": bucket["total_tokens"],
+                "cost_usd": round(bucket["cost_usd"], 6),
+                "unique_users": len(bucket["users"]),
+                "users": sorted(bucket["users"]),
+                "models": sorted(
+                    [{**m, "cost_usd": round(m["cost_usd"], 6)} for m in bucket["models"].values()],
+                    key=lambda item: (-item["total_tokens"], -item["requests"]),
+                ),
+                "last_seen": bucket["last_seen"],
+            }
+        )
+    items.sort(key=lambda item: (-item["total_tokens"], -item["requests"]))
+    return {"items": items}
+
+
 @router.get("")
 def list_traces(
     limit: int = Query(default=50, ge=1, le=200),
@@ -32,6 +233,7 @@ def list_traces(
     status: str | None = None,
     source: str | None = None,
     session_id: str | None = None,
+    user_id: str | None = None,
     q: str | None = None,
     db: Session = Depends(get_db),
 ):
@@ -46,6 +248,8 @@ def list_traces(
         filters.append(Trace.source == source)
     if session_id:
         filters.append(Trace.session_id == session_id)
+    if user_id:
+        filters.append(or_(Trace.user_id == user_id, Trace.api_key_name == user_id))
     if q:
         pattern = f"%{q}%"
         filters.append(
@@ -53,6 +257,7 @@ def list_traces(
                 Trace.response_text.ilike(pattern),
                 Trace.requested_model.ilike(pattern),
                 Trace.session_id.ilike(pattern),
+                Trace.user_id.ilike(pattern),
                 Trace.id.ilike(pattern),
             )
         )

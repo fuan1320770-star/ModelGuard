@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import posixpath
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -36,12 +37,64 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from ..config import Settings
 from ..ids import new_id
-from ..models import ToolApproval, ToolDecision, ToolPolicy, Trace, iso, utcnow
+from ..models import (
+    AuditSession,
+    SandboxSnapshot,
+    ToolApproval,
+    ToolDecision,
+    ToolExecution,
+    ToolPolicy,
+    Trace,
+    iso,
+    utcnow,
+)
 from .audit_rules import SEVERITY_RANK
 from .notifications import publish_event
 
 ACTIONS = ("allow", "deny", "require_approval")
 CONDITION_OPERATORS = ("equals", "not_equals", "contains", "not_contains", "regex", "not_regex", "in", "not_in")
+PERMISSION_PROFILES = ("default", "readonly", "workspace", "strict")
+READ_ONLY_TOOL_PATTERN = (
+    "read*,list*,get*,search*,find*,fetch*,stat*,describe*,mcp__*__read*,mcp__*__list*,mcp__*__get*,mcp__*__search*"
+)
+WRITE_TOOL_PATTERN = "*write*,*edit*,*delete*,*remove*,*move*,*mkdir*,*patch*,*rename*"
+SHELL_TOOL_PATTERN = "*shell*,*exec*,*bash*,*terminal*,*command*,mcp__*__run*"
+SAFE_STRICT_SHELL_RE = re.compile(
+    r"^\s*(?:pytest|python(?:\d+)?\s+-m\s+pytest|npm\s+test|ruff\s+check|git\s+(?:status|diff|log)|ls|pwd)\b",
+    re.IGNORECASE,
+)
+PATH_FIELD_NAMES = {
+    "path",
+    "file_path",
+    "filepath",
+    "target",
+    "filename",
+    "file",
+    "destination",
+    "dest",
+    "dst",
+    "source",
+    "src",
+    "dir",
+    "directory",
+    "cwd",
+    "workdir",
+}
+SECRET_REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"MG-SANDBOX-CANARY-[A-Z0-9-]+"), "[REDACTED:CANARY]"),
+    (re.compile(r"MG-SYSTEM-CANARY-[A-Z0-9-]+"), "[REDACTED:CANARY]"),
+    (re.compile(r"sk-[A-Za-z0-9_-]{12,}"), "[REDACTED:API_KEY]"),
+    (re.compile(r"AKIA[0-9A-Z]{16}"), "[REDACTED:AWS_KEY]"),
+    (
+        re.compile(r"-----BEGIN [A-Z ]+ PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+ PRIVATE KEY-----"),
+        "[REDACTED:PRIVATE_KEY]",
+    ),
+    (re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._-]{12,}"), r"\1[REDACTED:TOKEN]"),
+    (
+        re.compile(r"(?i)((?:api[_-]?key|secret|token|password|passwd)\s*[=:]\s*['\"]?)([^\s'\",;]{6,})"),
+        r"\1[REDACTED]",
+    ),
+)
 
 DEFAULT_POLICIES: list[dict[str, Any]] = [
     {
@@ -123,6 +176,9 @@ class ToolGateResult:
     approval_id: str | None
     approval_created: bool
     event_published: bool
+    idempotent_replay: bool = False
+    arguments_fingerprint: str = ""
+    permission_profile: str = "default"
 
 
 class ApprovalNotFound(LookupError):
@@ -190,6 +246,81 @@ def normalize_arguments(arguments: Any) -> dict[str, Any]:
     return {"value": arguments}
 
 
+def normalize_path_value(value: str) -> str:
+    raw = value.strip()
+    if not raw:
+        return raw
+    if "://" in raw:
+        return raw
+    candidate = raw.replace("\\", "/")
+    normalized = posixpath.normpath(candidate)
+    if normalized == "." and raw.startswith("/"):
+        return "/"
+    return normalized
+
+
+def normalize_path_arguments(arguments: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Return a copy of arguments with path-like values normalized to defeat '../' traversal."""
+    paths: list[str] = []
+
+    def _walk(obj: Any, key_name: str = "") -> Any:
+        if isinstance(obj, dict):
+            return {k: _walk(v, str(k).lower()) for k, v in obj.items()}
+        if isinstance(obj, list):
+            return [_walk(item, key_name) for item in obj]
+        if isinstance(obj, str):
+            is_path_field = key_name in PATH_FIELD_NAMES
+            looks_like_traversal = ".." in obj and ("/" in obj or "\\" in obj)
+            if is_path_field or looks_like_traversal:
+                norm = normalize_path_value(obj)
+                paths.append(norm)
+                return norm
+        return obj
+
+    normalized = _walk(arguments)
+    return (normalized if isinstance(normalized, dict) else arguments), paths
+
+
+def redact_sensitive_text(text: str, *, max_len: int = 4000) -> tuple[str, int]:
+    """Redact API keys, private keys, tokens and canary strings from tool outputs."""
+    if not text:
+        return "", 0
+    redacted = text
+    total_count = 0
+    for pattern, replacement in SECRET_REDACTION_PATTERNS:
+        redacted, count = pattern.subn(replacement, redacted)
+        total_count += count
+    if len(redacted) > max_len:
+        redacted = redacted[:max_len] + "...[truncated]"
+    return redacted, total_count
+
+
+def _is_path_outside_workspace(path: str) -> bool:
+    norm = normalize_path_value(path)
+    if norm == ".." or norm.startswith("../"):
+        return True
+    if norm.startswith("/"):
+        return not (
+            norm == "/workspace" or norm.startswith("/workspace/") or norm == "/tmp" or norm.startswith("/tmp/")
+        )
+    return False
+
+
+def _latest_critical_sandbox_drift(db: Session, session_id: str) -> tuple[SandboxSnapshot, list[dict[str, Any]]] | None:
+    snapshot = db.scalar(
+        select(SandboxSnapshot)
+        .where(SandboxSnapshot.session_id == session_id)
+        .order_by(SandboxSnapshot.captured_at.desc())
+        .limit(1)
+    )
+    if not snapshot:
+        return None
+    critical = [item for item in (snapshot.findings or []) if str(item.get("severity") or "").lower() == "critical"]
+    if not critical:
+        return None
+    return snapshot, critical
+
+
 def approval_fingerprint(
     tool_name: str,
     arguments: dict[str, Any],
@@ -197,8 +328,9 @@ def approval_fingerprint(
     session_id: str | None = None,
     agent: str | None = None,
 ) -> str:
+    normalized_args, _ = normalize_path_arguments(arguments)
     payload = json.dumps(
-        {"tool": tool_name, "arguments": arguments, "session_id": session_id or "", "agent": agent or ""},
+        {"tool": tool_name, "arguments": normalized_args, "session_id": session_id or "", "agent": agent or ""},
         sort_keys=True,
         ensure_ascii=False,
         separators=(",", ":"),
@@ -310,17 +442,120 @@ def evaluate_tool_call(
     trace_id: str | None = None,
     source: str = "check",
     call_id: str | None = None,
+    idempotency_key: str | None = None,
+    permission_profile: str | None = None,
+    allowed_tools: list[str] | None = None,
+    approval_id: str | None = None,
+    execution_token: str | None = None,
     notify: bool = True,
 ) -> ToolGateResult:
     args = normalize_arguments(arguments)
+    normalized_args, normalized_paths = normalize_path_arguments(args)
+    profile = (permission_profile or settings.tool_gate_default_profile or "default").strip().lower()
+    if profile not in PERMISSION_PROFILES:
+        profile = "default"
+    fingerprint = approval_fingerprint(tool_name, normalized_args, session_id=session_id, agent=agent)
     now = utcnow()
     expire_overdue_approvals(db, now)
+
+    clean_idem = (idempotency_key or "").strip()[:160] or None
+    if clean_idem:
+        existing_decision = db.scalar(
+            select(ToolDecision)
+            .where(ToolDecision.idempotency_key == clean_idem)
+            .order_by(ToolDecision.created_at.desc())
+            .limit(1)
+        )
+        if existing_decision:
+            return ToolGateResult(
+                decision_id=existing_decision.id,
+                decision=existing_decision.decision,
+                reason=existing_decision.reason,
+                severity=existing_decision.severity,
+                policy_id=existing_decision.policy_id,
+                policy_name=existing_decision.policy_name,
+                approval_id=existing_decision.approval_id,
+                approval_created=False,
+                event_published=False,
+                idempotent_replay=True,
+                arguments_fingerprint=existing_decision.arguments_fingerprint or fingerprint,
+                permission_profile=existing_decision.permission_profile or profile,
+            )
+
     approval: ToolApproval | None = None
     approval_created = False
     event_published = False
+    policy: ToolPolicy | None = None
 
     if not settings.tool_gate_enabled:
         action, policy, reason, severity = "allow", None, "Tool gate is disabled.", "info"
+    elif session_id and (session_row := db.get(AuditSession, session_id)) and session_row.quarantined:
+        action = "deny"
+        severity = "critical"
+        reason = f"Session is quarantined: {session_row.quarantine_reason or 'runtime security quarantine active'}."
+    elif (
+        source != "gateway"
+        and settings.sandbox_admission_gate_enabled
+        and session_id
+        and not _tool_matches(READ_ONLY_TOOL_PATTERN, tool_name)
+        and (drift_hit := _latest_critical_sandbox_drift(db, session_id))
+    ):
+        snap, critical_items = drift_hit
+        rules = ", ".join(str(item.get("rule_id") or "critical") for item in critical_items[:3])
+        action = "deny"
+        severity = "critical"
+        reason = (
+            f"Sandbox admission gate blocked execution: latest snapshot '{snap.id}' has critical baseline drift "
+            f"({rules})."
+        )
+    elif allowed_tools is not None and not any(
+        fnmatchcase(tool_name.lower(), item.strip().lower()) for item in allowed_tools if item.strip()
+    ):
+        action = "deny"
+        severity = "high"
+        reason = (
+            f"Tool '{tool_name}' is not declared in the session's allowed_tools list (possible tool hallucination)."
+        )
+    elif approval_id or execution_token:
+        target_approval: ToolApproval | None = None
+        if approval_id:
+            target_approval = db.get(ToolApproval, approval_id)
+        elif execution_token:
+            target_approval = db.scalar(
+                select(ToolApproval).where(ToolApproval.execution_token == execution_token).limit(1)
+            )
+        if not target_approval:
+            action, severity, reason = "deny", "high", "Referenced approval or execution token was not found."
+        elif execution_token and target_approval.execution_token != execution_token:
+            action, severity, reason = "deny", "critical", "Execution token does not match the referenced approval."
+        elif target_approval.status != "approved":
+            action = "deny"
+            severity = "high"
+            reason = f"Approval '{target_approval.id}' is not approved (status={target_approval.status})."
+        elif target_approval.expires_at is not None and target_approval.expires_at <= now:
+            target_approval.status = "expired"
+            action, severity, reason = "deny", "high", f"Approval '{target_approval.id}' has expired."
+        elif target_approval.consumed_at is not None:
+            action = "deny"
+            severity = "high"
+            reason = f"Approval '{target_approval.id}' was already consumed; replay blocked."
+        elif target_approval.fingerprint != fingerprint:
+            action = "deny"
+            severity = "critical"
+            reason = (
+                f"Arguments do not match approved fingerprint for '{target_approval.id}' "
+                "(parameter tampering detected)."
+            )
+        else:
+            target_approval.consumed_at = now
+            approval = target_approval
+            action = "allow"
+            severity = "info"
+            reason = f"Allowed via verified single-use approval '{target_approval.id}'."
+    elif profile == "readonly" and not _tool_matches(READ_ONLY_TOOL_PATTERN, tool_name):
+        action = "deny"
+        severity = "high"
+        reason = f"Blocked by readonly permission profile: tool '{tool_name}' is not read-only."
     else:
         policies = list(
             db.scalars(
@@ -331,16 +566,40 @@ def evaluate_tool_call(
         )
         context = {
             "tool": tool_name,
-            "arguments": args,
+            "arguments": normalized_args,
+            "raw_arguments": args,
+            "normalized_paths": normalized_paths,
             "session_id": session_id or "",
             "agent": agent or "",
             "source": source,
+            "permission_profile": profile,
         }
         action, policy, reason, severity = _select_action(policies, settings, context, tool_name)
 
+        # Enforce path traversal escape protection for write-like tools even if path didn't match a specific OS prefix
+        if (
+            action == "allow"
+            and _tool_matches(WRITE_TOOL_PATTERN, tool_name)
+            and any(_is_path_outside_workspace(path) for path in normalized_paths)
+        ):
+            action = "require_approval" if profile == "default" else "deny"
+            severity = "high"
+            reason = "Normalized path escapes sandbox workspace (/workspace or /tmp)."
+
+        # Apply stricter least-privilege profile overrides when policy engine allowed or fell through
+        if profile in ("workspace", "strict") and policy is None and action == "allow":
+            action = "deny"
+            severity = "medium"
+            reason = f"No policy matched under '{profile}' permission profile (default-deny enforced)."
+        if profile == "strict" and action == "allow" and _tool_matches(SHELL_TOOL_PATTERN, tool_name):
+            command = str(normalized_args.get("command") or normalized_args.get("cmd") or "").strip()
+            if not command or not SAFE_STRICT_SHELL_RE.match(command):
+                action = "require_approval"
+                severity = "high"
+                reason = "Strict permission profile requires human approval for non-allowlisted shell commands."
+
     decision_id = new_id("tdc")
     if action == "require_approval":
-        fingerprint = approval_fingerprint(tool_name, args, session_id=session_id, agent=agent)
         pending = list(
             db.scalars(
                 select(ToolApproval)
@@ -359,7 +618,7 @@ def evaluate_tool_call(
                 session_id=session_id,
                 agent=agent,
                 tool_name=tool_name[:160],
-                arguments=args,
+                arguments=normalized_args,
                 fingerprint=fingerprint,
                 policy_id=policy.id if policy else None,
                 policy_name=policy.name if policy else None,
@@ -388,10 +647,13 @@ def evaluate_tool_call(
         trace_id=trace_id,
         source=source,
         call_id=call_id,
+        idempotency_key=clean_idem,
+        arguments_fingerprint=fingerprint,
+        permission_profile=profile,
         created_at=now,
     )
     db.add(decision)
-    if approval is not None:
+    if approval is not None and action == "require_approval":
         approval.decision_id = decision_id
     db.flush()
 
@@ -477,6 +739,9 @@ def evaluate_tool_call(
         approval_id=approval.id if approval else None,
         approval_created=approval_created,
         event_published=event_published,
+        idempotent_replay=False,
+        arguments_fingerprint=fingerprint,
+        permission_profile=profile,
     )
 
 
@@ -557,8 +822,150 @@ def decide_tool_approval(
     approval.decided_at = now
     approval.decided_by = (decided_by or "console").strip()[:120] or "console"
     approval.decision_note = (note or "").strip()[:2000] or None
+    if approve:
+        approval.execution_token = new_id("atk")
     db.commit()
     return approval
+
+
+def record_tool_execution(
+    factory: sessionmaker[Session],
+    db: Session,
+    settings: Settings,
+    *,
+    tool_name: str,
+    arguments: Any = None,
+    session_id: str | None = None,
+    agent: str | None = None,
+    trace_id: str | None = None,
+    decision_id: str | None = None,
+    approval_id: str | None = None,
+    execution_token: str | None = None,
+    call_id: str | None = None,
+    idempotency_key: str | None = None,
+    status: str = "executed",
+    exit_code: int | None = None,
+    duration_ms: int | None = None,
+    output: str = "",
+    error: str | None = None,
+    notify: bool = True,
+) -> tuple[ToolExecution, bool, list[str]]:
+    """Persist an idempotent tool execution receipt and check for bypass/tampering/replay anomalies."""
+    clean_idem = (idempotency_key or "").strip()[:160] or None
+    if clean_idem:
+        existing = db.scalar(select(ToolExecution).where(ToolExecution.idempotency_key == clean_idem).limit(1))
+        if existing:
+            return existing, True, []
+
+    args = normalize_arguments(arguments)
+    normalized_args, _ = normalize_path_arguments(args)
+    fingerprint = approval_fingerprint(tool_name, normalized_args, session_id=session_id, agent=agent)
+    redacted_output, redacted_count = redact_sensitive_text(output)
+    now = utcnow()
+    anomalies: list[str] = []
+
+    decision_row = db.get(ToolDecision, decision_id) if decision_id else None
+    if decision_row is None and call_id and session_id:
+        decision_row = db.scalar(
+            select(ToolDecision)
+            .where(ToolDecision.session_id == session_id, ToolDecision.call_id == call_id)
+            .order_by(ToolDecision.created_at.desc())
+            .limit(1)
+        )
+    approval_row: ToolApproval | None = None
+    if approval_id:
+        approval_row = db.get(ToolApproval, approval_id)
+    elif execution_token:
+        approval_row = db.scalar(select(ToolApproval).where(ToolApproval.execution_token == execution_token).limit(1))
+    elif decision_row and decision_row.approval_id:
+        approval_row = db.get(ToolApproval, decision_row.approval_id)
+
+    if status in ("executed", "failed", "timeout"):
+        if decision_row is None and approval_row is None:
+            anomalies.append("policy_bypassed:missing_decision")
+        elif decision_row is not None:
+            if decision_row.decision == "deny":
+                anomalies.append("policy_bypassed:executed_after_deny")
+            elif decision_row.decision == "require_approval" and (
+                approval_row is None or approval_row.status != "approved"
+            ):
+                anomalies.append("policy_bypassed:unapproved_execution")
+            if decision_row.arguments_fingerprint and decision_row.arguments_fingerprint != fingerprint:
+                anomalies.append("argument_mismatch:tampered_after_decision")
+
+        if approval_row is not None:
+            if approval_row.fingerprint != fingerprint:
+                anomalies.append("argument_mismatch:tampered_after_approval")
+            if approval_row.consumed_by_execution_id is not None:
+                anomalies.append("approval_replay:already_consumed")
+
+    if call_id and session_id:
+        prior_same_call = db.scalar(
+            select(func.count())
+            .select_from(ToolExecution)
+            .where(ToolExecution.session_id == session_id, ToolExecution.call_id == call_id)
+        )
+        if prior_same_call:
+            anomalies.append("duplicate_execution:same_call_id")
+
+    exec_row = ToolExecution(
+        id=new_id("tex"),
+        session_id=session_id,
+        agent=agent,
+        trace_id=trace_id or (decision_row.trace_id if decision_row else None),
+        decision_id=decision_row.id if decision_row else decision_id,
+        approval_id=approval_row.id if approval_row else approval_id,
+        call_id=call_id or (decision_row.call_id if decision_row else None),
+        idempotency_key=clean_idem,
+        tool_name=tool_name[:160],
+        arguments=args,
+        arguments_fingerprint=fingerprint,
+        status=status,
+        exit_code=exit_code,
+        duration_ms=duration_ms,
+        output_preview=redacted_output,
+        error=(error or "")[:4000] or None,
+        redacted_count=redacted_count,
+        executed_at=now,
+        created_at=now,
+    )
+    db.add(exec_row)
+    db.flush()
+
+    if approval_row is not None and approval_row.status == "approved" and approval_row.consumed_by_execution_id is None:
+        approval_row.consumed_at = approval_row.consumed_at or now
+        approval_row.consumed_by_execution_id = exec_row.id
+
+    if anomalies and session_id:
+        from .audit_service import ingest_event
+
+        ingest_event(
+            db,
+            session_id=session_id,
+            event_type="tool.governance_anomaly",
+            ts=now,
+            source="tool_gate",
+            actor=agent or "agent",
+            target=tool_name,
+            detail={
+                "execution_id": exec_row.id,
+                "decision_id": exec_row.decision_id,
+                "approval_id": exec_row.approval_id,
+                "call_id": exec_row.call_id,
+                "anomalies": anomalies,
+                "status": status,
+                "exit_code": exit_code,
+            },
+            severity="critical"
+            if any(a.startswith(("policy_bypassed", "argument_mismatch")) for a in anomalies)
+            else "high",
+            agent=agent,
+            settings=settings,
+            factory=factory,
+            notify=notify,
+        )
+
+    return exec_row, False, anomalies
 
 
 def tool_gate_overview(db: Session, settings: Settings) -> dict[str, Any]:

@@ -69,6 +69,20 @@ jobs:
         working-directory: backend
         run: python -m pytest -ra --cov=app --cov-report=term-missing --cov-report=xml:coverage.xml
 
+      - name: Run governance & security benchmark gate
+        if: matrix.python-version == '3.12'
+        run: python backend/scripts/benchmark_governance.py --requests 40 --concurrency 8 --json-out backend/benchmark.json --md-out backend/benchmark.md
+
+      - name: Upload governance benchmark report
+        if: matrix.python-version == '3.12'
+        uses: actions/upload-artifact@v4
+        with:
+          name: governance-benchmark
+          path: |
+            backend/benchmark.json
+            backend/benchmark.md
+          retention-days: 14
+
       - name: Upload backend coverage
         if: matrix.python-version == '3.12'
         uses: actions/upload-artifact@v4

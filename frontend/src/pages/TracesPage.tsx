@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { Activity, ChevronLeft, ChevronRight, RefreshCw, Search, SlidersHorizontal } from "lucide-react";
+import { Activity, ChevronLeft, ChevronRight, RefreshCw, Search, SlidersHorizontal, Users } from "lucide-react";
 import { api } from "../api";
-import type { TraceSummary } from "../types";
-import { formatNumber } from "../format";
+import type { TraceSummary, UserUsageItem } from "../types";
+import { formatNumber, formatTokens } from "../format";
 import { PageHeader } from "../components/Layout";
 import { TraceTable } from "../components/TraceTable";
 import { EmptyState, LoadingBlock, Spinner } from "../components/EmptyState";
@@ -21,9 +21,11 @@ export function TracesPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [models, setModels] = useState<string[]>([]);
+  const [users, setUsers] = useState<UserUsageItem[]>([]);
   const [search, setSearch] = useState(params.get("q") || "");
 
   const page = Number(params.get("page") || "0");
+  const userId = params.get("user_id") || "";
   const sessionId = params.get("session_id") || "";
   const model = params.get("model") || "";
   const status = params.get("status") || "";
@@ -39,6 +41,7 @@ export function TracesPage() {
         model: model || undefined,
         status: status || undefined,
         source: source || undefined,
+        user_id: userId || undefined,
         session_id: sessionId || undefined,
         q: query || undefined,
       });
@@ -55,10 +58,11 @@ export function TracesPage() {
   useEffect(() => {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, model, status, source, sessionId, query]);
+  }, [page, model, status, source, userId, sessionId, query]);
 
   useEffect(() => {
     api.traceModels().then((result) => setModels(result.items)).catch(() => undefined);
+    api.traceUsers().then((result) => setUsers(result.items)).catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -77,7 +81,8 @@ export function TracesPage() {
     setParams(next, { replace: true });
   };
 
-  const hasFilters = Boolean(sessionId || model || status || source || query);
+  const hasFilters = Boolean(userId || sessionId || model || status || source || query);
+  const selectedUser = users.find((u) => u.user_id === userId) || null;
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   return (
@@ -92,11 +97,81 @@ export function TracesPage() {
         }
       />
 
-      {sessionId && (
+      {users.length > 0 && (
+        <div className="card filter-card" style={{ marginBottom: 14 }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
+            <span className="small" style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
+              <Users size={14} /> {t("Users & conversations")}
+            </span>
+            {(userId || sessionId) && (
+              <button
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  const next = new URLSearchParams(params);
+                  next.delete("user_id");
+                  next.delete("session_id");
+                  next.delete("page");
+                  setParams(next, { replace: true });
+                }}
+              >
+                {t("All users")}
+              </button>
+            )}
+          </div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+            {users.map((u) => (
+              <button
+                key={u.user_id}
+                className={`btn btn-sm ${userId === u.user_id ? "btn-primary" : "btn-ghost"}`}
+                onClick={() => {
+                  const next = new URLSearchParams(params);
+                  if (userId === u.user_id) {
+                    next.delete("user_id");
+                    next.delete("session_id");
+                  } else {
+                    next.set("user_id", u.user_id);
+                    next.delete("session_id");
+                  }
+                  next.delete("page");
+                  setParams(next, { replace: true });
+                }}
+              >
+                <span className="mono">{u.user_id}</span>
+                <span className="small" style={{ opacity: 0.78 }}>
+                  {u.requests} · {formatTokens(u.total_tokens)}
+                </span>
+              </button>
+            ))}
+          </div>
+          {selectedUser && selectedUser.sessions.length > 0 && (
+            <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid var(--border)" }}>
+              <div className="muted small" style={{ marginBottom: 6 }}>
+                {t("Sessions under {user}", { user: selectedUser.user_id })} ({selectedUser.sessions.length})
+              </div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                {selectedUser.sessions.map((ses) => (
+                  <button
+                    key={ses.session_id}
+                    className={`btn btn-sm ${sessionId === ses.session_id ? "btn-secondary" : "btn-ghost"}`}
+                    onClick={() => updateParam("session_id", sessionId === ses.session_id ? "" : ses.session_id)}
+                  >
+                    <span className="mono">{ses.session_id}</span>
+                    <span className="small" style={{ opacity: 0.75 }}>
+                      ({ses.requests} req · {formatTokens(ses.total_tokens)})
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {(userId || sessionId) && (
         <div className="filter-context">
           <Activity size={14} />
           <span>
-            {t("Filtering by {session}", { session: sessionId })}
+            {userId ? `user=${userId}` : ""} {sessionId ? `session=${sessionId}` : ""}
           </span>
           <Link className="tiny-link" to="/traces">
             {t("Clear")}

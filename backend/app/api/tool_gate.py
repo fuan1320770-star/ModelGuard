@@ -9,9 +9,9 @@ from sqlalchemy.orm import Session
 from ..config import Settings
 from ..gateway import authorize_request
 from ..ids import new_id
-from ..models import ToolApproval, ToolDecision, ToolPolicy
-from ..schemas import ToolApprovalActionIn, ToolCheckIn, ToolPolicyIn, ToolPolicyUpdate
-from ..serializers import tool_approval_public, tool_decision_public, tool_policy_public
+from ..models import ToolApproval, ToolDecision, ToolExecution, ToolPolicy
+from ..schemas import ToolApprovalActionIn, ToolCheckIn, ToolExecutionIn, ToolPolicyIn, ToolPolicyUpdate
+from ..serializers import tool_approval_public, tool_decision_public, tool_execution_public, tool_policy_public
 from ..services.notifications import kick_dispatchers
 from ..services.tool_policy import (
     ApprovalConflict,
@@ -19,6 +19,7 @@ from ..services.tool_policy import (
     decide_tool_approval,
     evaluate_tool_call,
     expire_overdue_approvals,
+    record_tool_execution,
     tool_gate_overview,
     validate_conditions,
 )
@@ -104,6 +105,7 @@ def check_tool_call(
     tool_name = payload.tool.strip()
     if not tool_name:
         raise HTTPException(status_code=422, detail="Field 'tool' must not be blank")
+    idem_key = payload.idempotency_key or (request.headers.get("idempotency-key") or "").strip() or None
     result = evaluate_tool_call(
         request.app.state.session_factory,
         db,
@@ -115,6 +117,11 @@ def check_tool_call(
         trace_id=payload.trace_id,
         source="check",
         call_id=payload.call_id,
+        idempotency_key=idem_key,
+        permission_profile=payload.permission_profile,
+        allowed_tools=payload.allowed_tools,
+        approval_id=payload.approval_id,
+        execution_token=payload.execution_token,
     )
     db.commit()
     if result.event_published:
@@ -127,9 +134,73 @@ def check_tool_call(
         "requires_approval": result.decision == "require_approval",
         "reason": result.reason,
         "severity": result.severity,
+        "idempotent_replay": result.idempotent_replay,
+        "arguments_fingerprint": result.arguments_fingerprint,
+        "permission_profile": result.permission_profile,
         "policy": {"id": result.policy_id, "name": result.policy_name} if result.policy_id else None,
         "approval": tool_approval_public(approval) if approval else None,
     }
+
+
+@router.post("/executions", status_code=201)
+def create_tool_execution(
+    payload: ToolExecutionIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_runtime_settings),
+):
+    _authorize_if_present(request, db, settings)
+    tool_name = payload.tool.strip()
+    if not tool_name:
+        raise HTTPException(status_code=422, detail="Field 'tool' must not be blank")
+    idem_key = payload.idempotency_key or (request.headers.get("idempotency-key") or "").strip() or None
+    execution, replayed, anomalies = record_tool_execution(
+        request.app.state.session_factory,
+        db,
+        settings,
+        tool_name=tool_name,
+        arguments=payload.arguments,
+        session_id=payload.session_id,
+        agent=payload.agent,
+        trace_id=payload.trace_id,
+        decision_id=payload.decision_id,
+        approval_id=payload.approval_id,
+        execution_token=payload.execution_token,
+        call_id=payload.call_id,
+        idempotency_key=idem_key,
+        status=payload.status,
+        exit_code=payload.exit_code,
+        duration_ms=payload.duration_ms,
+        output=payload.output,
+        error=payload.error,
+    )
+    db.commit()
+    if anomalies:
+        kick_dispatchers()
+    return {
+        "execution": tool_execution_public(execution),
+        "idempotent_replay": replayed,
+        "anomalies": anomalies,
+    }
+
+
+@router.get("/executions")
+def list_tool_executions(
+    session_id: str | None = None,
+    call_id: str | None = None,
+    status: str | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    db: Session = Depends(get_db),
+):
+    query = select(ToolExecution).order_by(ToolExecution.executed_at.desc()).limit(limit)
+    if session_id:
+        query = query.where(ToolExecution.session_id == session_id)
+    if call_id:
+        query = query.where(ToolExecution.call_id == call_id)
+    if status:
+        query = query.where(ToolExecution.status == status)
+    rows = list(db.scalars(query))
+    return {"items": [tool_execution_public(row) for row in rows]}
 
 
 @router.get("/decisions")

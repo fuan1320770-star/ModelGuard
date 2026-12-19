@@ -5,6 +5,7 @@ import json
 import time
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 from sqlalchemy import select
@@ -141,6 +142,8 @@ def create_trace_row(
     source_meta: dict[str, Any] | None,
     client: str | None,
     streamed: bool,
+    user_id: str | None = None,
+    api_key_name: str | None = None,
     endpoint: str = "/v1/chat/completions",
     created_at=None,
 ) -> str:
@@ -159,6 +162,8 @@ def create_trace_row(
             request_json=_compact_request(payload),
             client=client,
             session_id=session_id,
+            user_id=user_id,
+            api_key_name=api_key_name,
             metadata_json={"source": source, **(source_meta or {})},
             created_at=created_at or utcnow(),
         )
@@ -276,6 +281,8 @@ async def invoke_chat(
     *,
     requested_model: str | None = None,
     session_id: str | None = None,
+    user_id: str | None = None,
+    api_key_name: str | None = None,
     source: str = "gateway",
     source_meta: dict[str, Any] | None = None,
     client: str | None = None,
@@ -291,6 +298,8 @@ async def invoke_chat(
         upstream_model=upstream_model,
         payload=payload,
         session_id=session_id,
+        user_id=user_id,
+        api_key_name=api_key_name,
         source=source,
         source_meta=source_meta,
         client=client,
@@ -322,8 +331,10 @@ async def invoke_chat(
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
         url = f"{(provider.base_url or '').rstrip('/')}/chat/completions"
+        host = (urlparse(url).hostname or "").lower()
+        trust_env = host not in {"127.0.0.1", "localhost", "::1"}
         try:
-            async with httpx.AsyncClient(timeout=settings.upstream_timeout_seconds) as http:
+            async with httpx.AsyncClient(timeout=settings.upstream_timeout_seconds, trust_env=trust_env) as http:
                 response = await http.post(url, json=upstream_payload, headers=headers)
             status_code = response.status_code
             try:

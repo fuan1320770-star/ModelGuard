@@ -96,6 +96,7 @@ class Settings(BaseSettings):
     # Tool permission gate: policy engine, approvals and gateway tool-call checks.
     tool_gate_enabled: bool = True
     tool_gate_default_action: str = "allow"  # action when no policy matches: allow | deny
+    tool_gate_default_profile: str = "default"  # default | readonly | workspace | strict
     tool_gate_approval_ttl_minutes: int = 60
     tool_gate_gateway_notify: bool = True
 
@@ -107,6 +108,9 @@ class Settings(BaseSettings):
     sandbox_consistency_enabled: bool = True
     sandbox_max_env_vars: int = 200
     sandbox_max_mounts: int = 100
+    sandbox_admission_gate_enabled: bool = True
+    session_auto_quarantine_on_critical: bool = False
+    kill_switch_docker_enabled: bool = False
 
     @property
     def resolved_database_url(self) -> str:

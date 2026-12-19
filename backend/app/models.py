@@ -78,6 +78,8 @@ class Trace(Base):
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
     workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
     session_id: Mapped[str | None] = mapped_column(String(120), index=True)
+    user_id: Mapped[str | None] = mapped_column(String(120), index=True)
+    api_key_name: Mapped[str | None] = mapped_column(String(120), index=True)
     provider_id: Mapped[str | None] = mapped_column(String(32), index=True)
     provider_name: Mapped[str | None] = mapped_column(String(80))
     requested_model: Mapped[str] = mapped_column(String(160))
@@ -114,6 +116,8 @@ class EvalDataset(Base):
     workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
     name: Mapped[str] = mapped_column(String(160))
     description: Mapped[str] = mapped_column(Text, default="")
+    version: Mapped[str] = mapped_column(String(32), default="v1")
+    kind: Mapped[str] = mapped_column(String(30), default="qa")  # qa | agent | benchmark
     cases: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
@@ -134,6 +138,10 @@ class EvalRun(Base):
     status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
     total_cases: Mapped[int] = mapped_column(Integer, default=0)
     passed_cases: Mapped[int] = mapped_column(Integer, default=0)
+    trials: Mapped[int] = mapped_column(Integer, default=1)
+    pass_at_1: Mapped[float | None] = mapped_column(Float)
+    pass_at_k: Mapped[float | None] = mapped_column(Float)
+    pass_pow_k: Mapped[float | None] = mapped_column(Float)
     avg_score: Mapped[float | None] = mapped_column(Float)
     metrics: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     total_tokens: Mapped[int] = mapped_column(Integer, default=0)
@@ -154,8 +162,12 @@ class EvalResult(Base):
     expected: Mapped[str] = mapped_column(Text, default="")
     output: Mapped[str] = mapped_column(Text, default="")
     scores: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    process_metrics: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    trial_results: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     score: Mapped[float] = mapped_column(Float, default=0.0)
     passed: Mapped[bool] = mapped_column(Boolean, default=False)
+    human_verdict: Mapped[str | None] = mapped_column(String(20))
+    human_note: Mapped[str | None] = mapped_column(Text)
     latency_ms: Mapped[int | None] = mapped_column(Integer)
     trace_id: Mapped[str | None] = mapped_column(String(32))
     error: Mapped[str | None] = mapped_column(Text)
@@ -210,6 +222,9 @@ class AuditSession(Base):
     finding_count: Mapped[int] = mapped_column(Integer, default=0)
     started_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     last_event_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    quarantined: Mapped[bool] = mapped_column(Boolean, default=False)
+    quarantine_reason: Mapped[str | None] = mapped_column(Text)
+    quarantined_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
 class AuditEvent(Base):
@@ -224,6 +239,7 @@ class AuditEvent(Base):
     target: Mapped[str | None] = mapped_column(String(500))
     detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     severity: Mapped[str] = mapped_column(String(20), default="info")
+    idempotency_key: Mapped[str | None] = mapped_column(String(160), index=True)
 
 
 class AuditFinding(Base):
@@ -283,6 +299,9 @@ class ToolApproval(Base):
     decided_at: Mapped[datetime | None] = mapped_column(DateTime)
     decided_by: Mapped[str | None] = mapped_column(String(120))
     decision_note: Mapped[str | None] = mapped_column(Text)
+    execution_token: Mapped[str | None] = mapped_column(String(64), index=True)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    consumed_by_execution_id: Mapped[str | None] = mapped_column(String(32))
 
 
 class ToolDecision(Base):
@@ -305,7 +324,38 @@ class ToolDecision(Base):
     trace_id: Mapped[str | None] = mapped_column(String(32), index=True)
     source: Mapped[str] = mapped_column(String(30), default="check", index=True)
     call_id: Mapped[str | None] = mapped_column(String(120))
+    idempotency_key: Mapped[str | None] = mapped_column(String(160), index=True)
+    arguments_fingerprint: Mapped[str | None] = mapped_column(String(64))
+    permission_profile: Mapped[str | None] = mapped_column(String(30))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class ToolExecution(Base):
+    """Execution receipt reported after an agent tool actually runs (or fails/blocks)."""
+
+    __tablename__ = "tool_executions"
+    __table_args__ = (Index("ix_tool_executions_session_executed", "session_id", "executed_at"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    session_id: Mapped[str | None] = mapped_column(String(120), index=True)
+    agent: Mapped[str | None] = mapped_column(String(120))
+    trace_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    decision_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    approval_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    call_id: Mapped[str | None] = mapped_column(String(120), index=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(160), unique=True, index=True)
+    tool_name: Mapped[str] = mapped_column(String(160), index=True)
+    arguments: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    arguments_fingerprint: Mapped[str] = mapped_column(String(64), default="")
+    status: Mapped[str] = mapped_column(String(20), default="executed", index=True)  # executed|failed|blocked|timeout
+    exit_code: Mapped[int | None] = mapped_column(Integer)
+    duration_ms: Mapped[int | None] = mapped_column(Integer)
+    output_preview: Mapped[str] = mapped_column(Text, default="")
+    error: Mapped[str | None] = mapped_column(Text)
+    redacted_count: Mapped[int] = mapped_column(Integer, default=0)
+    executed_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class SandboxBaseline(Base):

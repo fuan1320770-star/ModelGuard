@@ -7,8 +7,9 @@ from sqlalchemy.orm import Session
 from ..config import Settings
 from ..ids import new_id
 from ..models import EvalDataset, EvalResult, EvalRun, Provider
-from ..schemas import EvalRunCreate
+from ..schemas import EvalHumanReviewIn, EvalRunCreate
 from ..serializers import dataset_public, eval_result_public, eval_run_public
+from ..services.eval_service import review_eval_result
 from ..services.eval_service import run_eval as execute_eval
 from .deps import get_db, get_runtime_settings
 
@@ -43,7 +44,7 @@ def create_run(
         raise HTTPException(status_code=422, detail="model is required")
 
     judge_provider_id = payload.judge_provider_id
-    if payload.judge_mode == "llm" and judge_provider_id:
+    if payload.judge_mode in ("llm", "hybrid") and judge_provider_id:
         judge_provider = db.get(Provider, judge_provider_id)
         if not judge_provider or not judge_provider.enabled:
             raise HTTPException(status_code=404, detail="Judge provider not found or disabled")
@@ -55,10 +56,11 @@ def create_run(
         provider_name=provider.name,
         model=payload.model.strip(),
         judge_mode=payload.judge_mode,
-        judge_model=(payload.judge_model or payload.model).strip() if payload.judge_mode == "llm" else None,
-        judge_provider_id=judge_provider_id if payload.judge_mode == "llm" else None,
+        judge_model=(payload.judge_model or payload.model).strip() if payload.judge_mode in ("llm", "hybrid") else None,
+        judge_provider_id=judge_provider_id if payload.judge_mode in ("llm", "hybrid") else None,
         status="pending",
         total_cases=len(dataset.cases or []),
+        trials=payload.trials,
     )
     db.add(run)
     db.commit()
@@ -136,6 +138,20 @@ def compare_runs(run_id: str, other_id: str, db: Session = Depends(get_db)):
         "ties": len(cases) - left_wins - right_wins,
         "cases": cases,
     }
+
+
+@router.post("/{run_id}/results/{result_id}/review")
+def human_review_result(
+    run_id: str,
+    result_id: str,
+    payload: EvalHumanReviewIn,
+    db: Session = Depends(get_db),
+):
+    try:
+        result = review_eval_result(db, run_id, result_id, verdict=payload.verdict, note=payload.note)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return eval_result_public(result)
 
 
 @router.delete("/{run_id}")

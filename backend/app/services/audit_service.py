@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..config import Settings
@@ -24,11 +25,21 @@ def ingest_event(
     severity: str = "info",
     agent: str | None = None,
     status: str | None = None,
+    idempotency_key: str | None = None,
     settings: Settings | None = None,
     factory: sessionmaker[Session] | None = None,
     notify: bool = True,
 ) -> tuple[AuditEvent, list[AuditFinding]]:
     detail = detail or {}
+    clean_idem = (idempotency_key or "").strip()[:160] or None
+    if clean_idem:
+        existing_event = db.scalar(
+            select(AuditEvent)
+            .where(AuditEvent.session_id == session_id, AuditEvent.idempotency_key == clean_idem)
+            .limit(1)
+        )
+        if existing_event:
+            return existing_event, []
     session = db.get(AuditSession, session_id)
     if not session:
         session = AuditSession(
@@ -61,6 +72,7 @@ def ingest_event(
         target=target,
         detail=detail,
         severity=final_severity,
+        idempotency_key=clean_idem,
     )
     db.add(event)
     db.flush()
@@ -113,4 +125,22 @@ def ingest_event(
 
     session.event_count += 1
     session.finding_count += len(findings)
+
+    if (
+        settings is not None
+        and settings.session_auto_quarantine_on_critical
+        and not session.quarantined
+        and any(record.severity == "critical" for record in findings)
+    ):
+        from .governance_service import quarantine_session
+
+        crit = next(record for record in findings if record.severity == "critical")
+        quarantine_session(
+            db,
+            session_id,
+            reason=f"Auto-quarantined on critical finding '{crit.rule_id}': {crit.title}",
+            settings=settings,
+            agent=agent or session.agent,
+        )
+
     return event, findings
