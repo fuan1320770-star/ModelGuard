@@ -40,8 +40,30 @@ def provider_public(provider: Provider, *, has_key: bool | None = None) -> dict[
     }
 
 
+def _extract_input_preview(request_json: dict[str, Any] | None) -> str:
+    if not isinstance(request_json, dict):
+        return ""
+    messages = request_json.get("messages")
+    if not isinstance(messages, list):
+        return ""
+    for msg in reversed(messages):
+        if isinstance(msg, dict) and msg.get("role") == "user":
+            content = msg.get("content")
+            if isinstance(content, str):
+                return content.strip().replace("\n", " ")[:180]
+            if isinstance(content, list):
+                parts = [
+                    str(part.get("text", ""))
+                    for part in content
+                    if isinstance(part, dict) and part.get("type") == "text"
+                ]
+                return " ".join(parts).strip().replace("\n", " ")[:180]
+    return ""
+
+
 def trace_summary(trace: Trace) -> dict[str, Any]:
     preview = (trace.response_text or trace.error or "").strip().replace("\n", " ")
+    input_preview = _extract_input_preview(trace.request_json)
     return {
         "id": trace.id,
         "session_id": trace.session_id,
@@ -59,6 +81,7 @@ def trace_summary(trace: Trace) -> dict[str, Any]:
         "cost_usd": trace.cost_usd,
         "tool_call_count": trace.tool_call_count,
         "created_at": iso(trace.created_at),
+        "input_preview": input_preview,
         "preview": preview[:180],
     }
 

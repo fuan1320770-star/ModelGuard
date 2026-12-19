@@ -36,6 +36,7 @@ export interface TraceSummary {
   cost_usd: number;
   tool_call_count: number;
   created_at: string;
+  input_preview?: string;
   preview: string;
 }
 
@@ -297,6 +298,37 @@ export interface AuditSession {
   finding_count: number;
   started_at: string;
   last_event_at: string;
+}
+
+export interface SessionGovernance {
+  session_id: string;
+  quarantined: boolean;
+  quarantine_reason: string | null;
+  overall_status: string;
+  counts: {
+    traces: number;
+    decisions: number;
+    approvals: number;
+    executions: number;
+    audit_events: number;
+    findings: number;
+    sandbox_snapshots: number;
+    anomalies: number;
+    by_closed_loop_status: Record<string, number>;
+  };
+  calls: Array<{
+    call_id: string | null;
+    trace_id: string | null;
+    tool_name: string;
+    decision_id: string | null;
+    decision: string | null;
+    approval_status: string | null;
+    execution_status: string | null;
+    exit_code: number | null;
+    closed_loop_status: string;
+  }>;
+  anomalies: Array<{ type: string; message: string; trace_id?: string; call_id?: string }>;
+  findings: AuditFinding[];
 }
 
 export interface SessionDetail {

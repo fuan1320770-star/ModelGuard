@@ -27,6 +27,7 @@ import type {
   SandboxOverview,
   SandboxSnapshot,
   SessionDetail,
+  SessionGovernance,
   SystemInfo,
   ToolApproval,
   ToolCheckResult,
@@ -171,6 +172,8 @@ export const api = {
 
   auditSessions: () => http<{ items: AuditSession[] }>("/api/audit/sessions"),
   auditSession: (id: string) => http<SessionDetail>(`/api/audit/sessions/${encodeURIComponent(id)}`),
+  sessionGovernance: (id: string) =>
+    http<SessionGovernance>(`/api/audit/sessions/${encodeURIComponent(id)}/governance`),
   auditEvents: (params: Record<string, string | number | undefined> = {}) => {
     const search = new URLSearchParams();
     Object.entries(params).forEach(([key, value]) => {
