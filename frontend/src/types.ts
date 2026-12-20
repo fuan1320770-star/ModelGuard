@@ -813,6 +813,7 @@ export interface EvalResult {
 export interface EvalRunDetail extends EvalRun {
   dataset: EvalDataset | null;
   results: EvalResult[];
+  trial_details?: Array<Record<string, unknown>>;
 }
 
 export interface CompareCase {
@@ -1201,4 +1202,379 @@ export interface ToolCheckResult {
   observed?: boolean;
   observed_action?: string | null;
   session_locked?: boolean;
+}
+
+// Prompt & Skill asset governance (phases 10.1 - 10.5)
+export interface PromptVersion {
+  id: string;
+  asset_id: string;
+  version: string;
+  content: string;
+  content_hash: string;
+  package_manifest: Array<Record<string, unknown> & { path: string }>;
+  package_ref: string | null;
+  token_count: number;
+  tokenizer_id: string;
+  trigger_description: string;
+  trigger_keywords: string[];
+  declared_tools: string[];
+  change_note: string;
+  created_by: string;
+  created_at: string;
+}
+
+export interface PromptAsset {
+  id: string;
+  workspace_id: string;
+  name: string;
+  asset_type: "prompt" | "skill";
+  description: string;
+  active_version_id: string | null;
+  canary_version_id: string | null;
+  canary_percent: number;
+  routing_key: "session_id" | "user_id" | string;
+  current_release_id: string | null;
+  current_experiment_id: string | null;
+  routing_revision: number;
+  emergency_override_version_id: string | null;
+  status: string;
+  created_at: string;
+  updated_at: string;
+  versions?: PromptVersion[];
+  version_count?: number;
+}
+
+export interface PromptFileDiff {
+  path: string;
+  status: "added" | "removed" | "modified" | string;
+  binary: boolean;
+  old_sha256: string | null;
+  new_sha256: string | null;
+  old_size: number | null;
+  new_size: number | null;
+  lines_added: number;
+  lines_removed: number;
+  unified: string[];
+  truncated: boolean;
+}
+
+export interface PromptDiff {
+  asset_id?: string;
+  from: { id: string; version: string; content_hash: string; token_count: number; package_ref: string | null };
+  to: { id: string; version: string; content_hash: string; token_count: number; package_ref: string | null };
+  token_count_delta: number;
+  content_changed: boolean;
+  content_diff: { unified: string[]; lines_added: number; lines_removed: number; truncated: boolean };
+  files: PromptFileDiff[];
+  summary: { added: number; removed: number; modified: number; unchanged: number; total: number };
+  metadata_changes: Array<{ field: string; from: unknown; to: unknown }>;
+}
+
+export interface PromptPackageFile {
+  path: string;
+  size: number;
+  sha256: string;
+  media_type: string;
+  executable: boolean;
+  content_base64: string;
+  text: string | null;
+}
+
+export interface PromptPackage {
+  asset_id: string;
+  version_id: string;
+  version: string;
+  package_ref: string;
+  package_hash: string;
+  manifest: Array<Record<string, unknown> & { path: string }>;
+  files: PromptPackageFile[];
+}
+
+export interface PromptRelease {
+  id: string;
+  asset_id: string;
+  action: string;
+  experiment_id: string | null;
+  previous_release_id: string | null;
+  rollback_target_release_id: string | null;
+  routing_revision: number;
+  from_active_version_id: string | null;
+  to_active_version_id: string | null;
+  canary_version_id: string | null;
+  canary_percent: number;
+  routing_key: string;
+  emergency_override_version_id: string | null;
+  gate_report_id: string | null;
+  eval_experiment_id: string | null;
+  gate_report: Record<string, unknown> | null;
+  online_config: Record<string, unknown>;
+  operator: string;
+  note: string;
+  created_at: string;
+}
+
+export interface PromptReleaseResponse {
+  release: PromptRelease;
+  asset: PromptAsset | null;
+  impact: { affects_existing_sessions: boolean; closed_bindings: number };
+}
+
+export interface PromptReleaseRequest {
+  expected_routing_revision: number;
+  gate_report_id?: string | null;
+  gate_report?: Record<string, unknown> | null;
+  eval_experiment_id?: string | null;
+  operator?: string;
+  note?: string;
+}
+
+export interface PromptRolloutRequest extends PromptReleaseRequest {
+  version: string;
+  canary_percent: number;
+  routing_key?: "session_id" | "user_id";
+  online_observation_minutes?: number;
+  online_min_traffic?: number;
+  online_max_error_rate?: number;
+  online_max_p95_latency_ms?: number;
+  online_max_avg_tokens?: number;
+  online_max_cost_per_request_usd?: number;
+  online_require_quality_labels?: boolean;
+  online_min_quality_samples?: number;
+  online_min_pass_rate?: number;
+  online_max_security_findings?: number;
+  online_max_bypassed_calls?: number;
+}
+
+export interface PromptExperimentArm {
+  key: string;
+  run_id: string;
+  arm: string;
+  role: string;
+  skill_mode: string | null;
+  version_id: string | null;
+  status: string;
+  error: string | null;
+  passed_cases?: number;
+  total_cases?: number;
+  trials?: number;
+  pass_at_1?: number | null;
+  pass_at_k?: number | null;
+  pass_pow_k?: number | null;
+  avg_score?: number | null;
+  total_tokens?: number;
+  cost_usd?: number;
+  finished_at?: string | null;
+  progress?: {
+    case_count: number;
+    trials: number;
+    expected_trials: number;
+    stored_trials: number;
+    missing_trials: number;
+    completed_cases: number;
+    status: string | null;
+  };
+  run?: EvalRun;
+}
+
+export interface PromptExperiment {
+  id: string;
+  workspace_id: string;
+  asset_id: string;
+  asset_type: string;
+  design: string;
+  status: string;
+  dataset_id: string;
+  provider_id: string;
+  model: string;
+  trials: number;
+  seed: number;
+  executor_mode: string;
+  baseline_version_id: string | null;
+  candidate_version_id: string | null;
+  skill_modes: string[];
+  snapshot_hash: string;
+  arms: PromptExperimentArm[];
+  metrics: Record<string, unknown>;
+  error: string | null;
+  created_by: string;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  snapshot?: Record<string, unknown>;
+}
+
+export interface PromptExperimentCreate {
+  dataset_id: string;
+  provider_id: string;
+  model: string;
+  baseline_version?: string | null;
+  candidate_version?: string | null;
+  skill_modes?: Array<"forced" | "autonomous">;
+  trials?: number;
+  seed?: number;
+  bootstrap_samples?: number;
+  confidence?: number;
+  executor_mode?: "simulated" | "sandbox" | null;
+  gate_config?: Record<string, unknown>;
+  created_by?: string;
+}
+
+export interface GateCheck {
+  name: string;
+  layer: string;
+  status: string;
+  observed?: unknown;
+  threshold?: unknown;
+  numerator?: number | null;
+  denominator?: number | null;
+  sample_size?: number | null;
+  delta?: number | null;
+  ci?: Array<number | null> | null;
+  comparison?: string | null;
+  message?: string;
+  evidence?: Array<Record<string, unknown>>;
+  warning?: boolean;
+  blocking?: boolean;
+  scope?: string | null;
+  [key: string]: unknown;
+}
+
+export interface GateLayer {
+  status: string;
+  checks: GateCheck[];
+}
+
+export interface GateReport {
+  id: string;
+  experiment_id: string;
+  workspace_id: string;
+  asset_id: string;
+  asset_type: string;
+  asset_name?: string;
+  design: string;
+  status: string;
+  layer_status: Record<string, string>;
+  layers: Record<string, GateLayer>;
+  checks: GateCheck[];
+  warnings: string[];
+  target?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface AbStatsLatency {
+  p50: number | null;
+  p95: number | null;
+  avg: number | null;
+  numerator: number;
+  denominator: number;
+  coverage: number | null;
+  note?: string;
+}
+
+export interface AbStatsVariant {
+  version_id: string;
+  version: string | null;
+  original_variant: string;
+  target_config_share: number | null;
+  actual_request_share: number | null;
+  actual_user_share: number | null;
+  actual_session_share: number | null;
+  actual_assignment_share: number | null;
+  actual_assignment_count: number | null;
+  first_assigned_at: string | null;
+  last_assigned_at: string | null;
+  requests: number;
+  unique_users: number;
+  unique_sessions: number;
+  latency_ms: AbStatsLatency;
+  tokens: {
+    avg_total_tokens: number | null;
+    total_tokens: number;
+    avg_prompt_tokens: number | null;
+    avg_completion_tokens: number | null;
+    numerator: number;
+    denominator: number;
+    coverage: number | null;
+  };
+  cost: {
+    avg_cost_usd: number | null;
+    total_cost_usd: number;
+    numerator: number;
+    denominator: number;
+    coverage: number | null;
+  };
+  error_rate: { value: number | null; numerator: number; denominator: number; note?: string };
+  task_metrics: {
+    status: string;
+    reason: string | null;
+    pass_rate: number | null;
+    numerator: number;
+    denominator: number;
+    coverage: number | null;
+    note?: string;
+  };
+  security: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface AbStatsExperiment {
+  experiment_id: string;
+  status: string;
+  target_config: {
+    canary_version_id: string | null;
+    stable_version_id: string | null;
+    canary_percent: number;
+    routing_key: string;
+    frozen_at: string | null;
+  };
+  release_revisions: Array<{
+    release_id: string;
+    action: string;
+    routing_revision: number;
+    canary_version_id: string | null;
+    canary_percent: number;
+    created_at: string;
+    operator: string;
+    note: string;
+  }>;
+  requests: number;
+  unique_users: number;
+  unique_sessions: number;
+  variants: AbStatsVariant[];
+  comparison: Record<string, unknown> | null;
+  strata_by_routing_revision: Array<Record<string, unknown>>;
+  archived_sessions_kept_in_original_experiment: boolean;
+}
+
+export interface PromptAbStats {
+  asset_id: string;
+  asset_name: string;
+  asset_type: string;
+  workspace_id: string;
+  generated_at: string;
+  filters: Record<string, string | null>;
+  release_changes: PromptRelease[];
+  experiments: AbStatsExperiment[];
+  non_experiment: {
+    requests: number;
+    variants: AbStatsVariant[];
+    note: string;
+  };
+  multi_asset: {
+    target_asset_id: string;
+    dedupe_unit: string;
+    global_unique_security_events: number;
+    per_asset_security_event_counts: Record<string, number>;
+    event_type_rows_scanned: Record<string, number>;
+    note: string;
+    combinations: Array<{
+      assets: Array<{ asset_id: string; asset: string; version_id: string }>;
+      requests: number;
+      target_asset_present: boolean;
+      other_assets: Array<{ asset_id: string; version_id: string }>;
+    }>;
+    fixed_other_assets: boolean;
+    causal_attribution: string;
+  };
+  metric_notes: Record<string, string>;
 }

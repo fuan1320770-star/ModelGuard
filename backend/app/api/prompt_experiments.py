@@ -8,7 +8,14 @@ from sqlalchemy.orm import Session
 
 from ..config import Settings
 from ..models import EvalRun, EvalTrialResult, PromptExperiment
-from ..serializers import prompt_experiment_public
+from ..serializers import gate_report_public, prompt_experiment_public
+from ..services.gate_service import (
+    GateReportError,
+    GateReportNotFound,
+    GateReportNotReady,
+    GateValidationError,
+    get_or_create_gate_report,
+)
 from ..services.prompt_experiments import (
     ExperimentConflictError,
     ExperimentNotFoundError,
@@ -102,6 +109,35 @@ def get_experiment(experiment_id: str, db: Session = Depends(get_db)):
     if experiment is None:
         raise HTTPException(status_code=404, detail="Prompt experiment not found")
     return _experiment_detail(db, experiment, include_snapshot=True)
+
+
+@router.get("/{experiment_id}/gate-report")
+def get_gate_report(
+    experiment_id: str,
+    created_by: str = "",
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_runtime_settings),
+):
+    experiment = db.get(PromptExperiment, experiment_id)
+    if experiment is None:
+        raise HTTPException(status_code=404, detail="Prompt experiment not found")
+    try:
+        report = get_or_create_gate_report(
+            db,
+            experiment.id,
+            settings=settings,
+            workspace_id=experiment.workspace_id,
+            created_by=created_by or experiment.created_by or "",
+        )
+    except GateReportNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (GateReportNotReady, GateValidationError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except GateReportError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    db.commit()
+    db.refresh(report)
+    return gate_report_public(report)
 
 
 @router.post("/{experiment_id}/retry", status_code=202)

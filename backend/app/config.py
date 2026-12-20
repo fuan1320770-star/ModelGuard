@@ -141,7 +141,21 @@ class Settings(BaseSettings):
     agent_eval_token_budget: int = 0  # 0 disables the per-trial token cutoff
     agent_eval_timeout_seconds: float = 30.0
     agent_eval_max_concurrency: int = 2
-    agent_eval_executor_mode: str = "simulated"  # simulated (deterministic) | sandbox (not yet available)
+    agent_eval_executor_mode: str = "simulated"  # simulated (deterministic) | sandbox (local controlled directory)
+    # Automated four-layer release gate and online observation window (phase 10.5).
+    # When disabled, rollout/promote only run structural validation (isolated routing development/tests).
+    prompt_gate_enforce: bool = True
+    prompt_online_min_observation_minutes: int = 0
+    prompt_online_min_traffic: int = 1
+    prompt_online_max_error_rate: float = 0.05
+    prompt_online_max_p95_latency_ms: int = 0  # 0 disables the latency ceiling
+    prompt_online_max_avg_tokens: int = 0  # 0 disables the token ceiling
+    prompt_online_max_cost_per_request_usd: float = 0.0  # 0 disables the cost ceiling
+    prompt_online_max_security_findings: int = 0
+    prompt_online_max_bypassed_calls: int = 0
+    prompt_online_require_quality_labels: bool = False
+    prompt_online_min_quality_samples: int = 0
+    prompt_online_min_pass_rate: float = 0.0
 
     @property
     def resolved_database_url(self) -> str:

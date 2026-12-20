@@ -837,9 +837,41 @@ class PromptRelease(Base):
     emergency_override_version_id: Mapped[str | None] = mapped_column(String(32))
     gate_report_id: Mapped[str | None] = mapped_column(String(32))
     eval_experiment_id: Mapped[str | None] = mapped_column(String(64))
-    gate_report: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    gate_report: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=dict)
+    online_config: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     operator: Mapped[str] = mapped_column(String(120), default="")
     note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class GateReport(Base):
+    """Immutable four-layer release gate report bound to an experiment snapshot and asset versions."""
+
+    __tablename__ = "gate_reports"
+    __table_args__ = (
+        Index("ix_gate_reports_experiment_created", "experiment_id", "created_at"),
+        Index("ix_gate_reports_asset_created", "asset_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    experiment_id: Mapped[str] = mapped_column(String(64), index=True)
+    asset_id: Mapped[str] = mapped_column(String(32), index=True)
+    asset_type: Mapped[str] = mapped_column(String(20), default="prompt")
+    design: Mapped[str] = mapped_column(String(30), default="prompt_ab")
+    candidate_version_id: Mapped[str | None] = mapped_column(String(32))
+    candidate_content_hash: Mapped[str | None] = mapped_column(String(64))
+    baseline_version_id: Mapped[str | None] = mapped_column(String(32))
+    baseline_content_hash: Mapped[str | None] = mapped_column(String(64))
+    stable_version_id: Mapped[str | None] = mapped_column(String(32))
+    stable_content_hash: Mapped[str | None] = mapped_column(String(64))
+    snapshot_hash: Mapped[str] = mapped_column(String(64), default="")
+    metrics_hash: Mapped[str] = mapped_column(String(64), default="")
+    gate_config_hash: Mapped[str] = mapped_column(String(64), default="")
+    binding_hash: Mapped[str] = mapped_column(String(64), default="", index=True)
+    status: Mapped[str] = mapped_column(String(30), default="insufficient_evidence", index=True)
+    report: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_by: Mapped[str] = mapped_column(String(120), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
 
 

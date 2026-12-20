@@ -18,6 +18,7 @@ DELTA_METRICS = (
     "pass_at_1",
     "pass_at_k",
     "pass_pow_k",
+    "task_completion_rate",
     "avg_score",
     "avg_tokens",
     "p95_latency_ms",
@@ -622,6 +623,10 @@ def metric_value(
             / len(summaries),
             6,
         )
+    if name == "task_completion_rate":
+        completed = sum(1 for summary in summaries for flag in summary["completed"] if flag)
+        total = sum(max(0, len(summary["completed"])) for summary in summaries)
+        return round(completed / total, 6) if total else None
     if name == "avg_score":
         values = []
         for summary in summaries:
@@ -959,6 +964,11 @@ def _bootstrap_group(
                 continue
             point = treat_point - base_point
             observed = [value for value in delta_samples[label][name] if value is not None]
+            p_value = None
+            if observed:
+                neg = sum(1 for value in observed if value <= 0) / len(observed)
+                pos = sum(1 for value in observed if value >= 0) / len(observed)
+                p_value = round(min(1.0, 2 * min(neg, pos)), 8)
             delta_entries[label] = {
                 "point": round(point, 6),
                 "ci_low": round(percentile(observed, (1 - confidence) / 2), 6) if observed else None,
@@ -966,6 +976,7 @@ def _bootstrap_group(
                 "baseline": round(base_point, 6),
                 "treatment": round(treat_point, 6),
                 "samples": len(observed),
+                "p_value": p_value,
             }
         if any_point:
             metrics[name] = {"arms": arm_entries, "deltas": delta_entries}
@@ -985,6 +996,7 @@ def _flat_point(arm_metrics: dict[str, Any], name: str) -> float | None:
         "pass_at_1",
         "pass_at_k",
         "pass_pow_k",
+        "task_completion_rate",
         "avg_score",
     }:
         return arm_metrics["quality"].get(name)

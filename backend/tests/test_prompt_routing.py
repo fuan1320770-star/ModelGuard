@@ -31,6 +31,8 @@ def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
         "allow_anonymous": False,
         "notification_worker_enabled": False,
         "otlp_worker_enabled": False,
+        # Routing lifecycle tests isolate sticky bindings from the phase 10.5 release gate.
+        "prompt_gate_enforce": False,
     }
     values.update(overrides)
     return Settings(**values)

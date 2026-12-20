@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 import time
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select, update
@@ -13,8 +13,17 @@ from sqlalchemy.orm import Session
 
 from ..config import Settings
 from ..ids import new_id
-from ..models import AssetUsage, PromptAsset, PromptRelease, PromptSessionBinding, PromptVersion, utcnow
+from ..models import AssetUsage, PromptAsset, PromptRelease, PromptSessionBinding, PromptVersion, iso, utcnow
 from ..schemas import PromptClearOverrideIn, PromptPromoteIn, PromptRollbackIn, PromptRolloutIn
+from .gate_service import (
+    GateReportError,
+    GateValidationError,
+    find_rollout_release_for_experiment,
+    gate_report_summary,
+    online_config_for_rollout,
+    resolve_gate_report,
+    validate_online_promotion,
+)
 from .prompt_service import (
     PromptConflictError,
     PromptNotFoundError,
@@ -511,6 +520,7 @@ def _commit_release(
         gate_report_id=release_fields.get("gate_report_id"),
         eval_experiment_id=release_fields.get("eval_experiment_id"),
         gate_report=release_fields.get("gate_report"),
+        online_config=release_fields.get("online_config") or {},
         operator=release_fields.get("operator") or "",
         note=release_fields.get("note") or "",
         created_at=now,
@@ -520,6 +530,18 @@ def _commit_release(
     db.refresh(asset)
     db.refresh(release)
     return release
+
+
+def _parse_iso_dt(value: Any):
+    if not value:
+        return None
+    text = str(value).strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    parsed = datetime.fromisoformat(text)
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(UTC).replace(tzinfo=None)
+    return parsed
 
 
 def _gate_fields(
@@ -545,7 +567,9 @@ def rollout_prompt(
     payload: PromptRolloutIn,
     *,
     workspace_id: str = "ws_default",
+    settings: Settings | None = None,
 ) -> tuple[PromptRelease, dict[str, Any]]:
+    settings = settings or Settings()
     asset = _get_asset(db, asset_id, workspace_id)
     _check_expected_revision(asset, payload.expected_routing_revision)
     if asset.emergency_override_version_id:
@@ -599,6 +623,61 @@ def rollout_prompt(
             "routing_key": routing_key,
         }
     release_fields.update(_gate_fields(payload))
+    if percent > 0:
+        experiment = None
+        report_row = None
+        if settings.prompt_gate_enforce:
+            try:
+                experiment, report_row = resolve_gate_report(
+                    db,
+                    settings,
+                    payload,
+                    asset,
+                    target,
+                    stage="rollout",
+                )
+            except GateReportError as exc:
+                raise PromptConflictError(str(exc)) from exc
+        existing_release = None
+        if same_combo and old_experiment_id:
+            existing_release = find_rollout_release_for_experiment(db, asset.id, old_experiment_id)
+            if (
+                existing_release is not None
+                and (asset.canary_percent or 0) > 0
+                and percent > (asset.canary_percent or 0)
+            ):
+                existing_cfg = (
+                    existing_release.online_config if isinstance(existing_release.online_config, dict) else {}
+                )
+                observation_minutes = int(existing_cfg.get("observation_minutes") or 0)
+                started_at = _parse_iso_dt(existing_cfg.get("started_at")) or existing_release.created_at
+                elapsed_minutes = (now - started_at).total_seconds() / 60.0
+                if observation_minutes > 0 and elapsed_minutes < observation_minutes:
+                    raise PromptConflictError(
+                        "online observation window is incomplete "
+                        f"({elapsed_minutes:.2f}/{observation_minutes} minutes); "
+                        "cannot increase canary traffic before the frozen window completes"
+                    )
+        existing_cfg = (
+            existing_release.online_config
+            if existing_release is not None
+            and isinstance(existing_release.online_config, dict)
+            and existing_release.online_config
+            else None
+        )
+        online_cfg = online_config_for_rollout(experiment, payload, settings, existing=existing_cfg)
+        if not online_cfg.get("started_at"):
+            online_cfg["started_at"] = iso(now)
+        release_fields["online_config"] = online_cfg
+        if settings.prompt_gate_enforce and report_row is not None:
+            release_fields["gate_report_id"] = report_row.id
+            release_fields["eval_experiment_id"] = (
+                experiment.id if experiment is not None else release_fields.get("eval_experiment_id")
+            )
+            if payload.gate_report is None:
+                release_fields["gate_report"] = gate_report_summary(report_row)
+    else:
+        release_fields["online_config"] = {}
     release = _commit_release(
         db,
         asset,
@@ -617,7 +696,9 @@ def promote_prompt(
     payload: PromptPromoteIn,
     *,
     workspace_id: str = "ws_default",
+    settings: Settings | None = None,
 ) -> tuple[PromptRelease, dict[str, Any]]:
+    settings = settings or Settings()
     asset = _get_asset(db, asset_id, workspace_id)
     _check_expected_revision(asset, payload.expected_routing_revision)
     if asset.emergency_override_version_id:
@@ -639,6 +720,63 @@ def promote_prompt(
         "routing_key": asset.routing_key,
         **_gate_fields(payload),
     }
+    if settings.prompt_gate_enforce:
+        try:
+            experiment, report_row = resolve_gate_report(
+                db,
+                settings,
+                payload,
+                asset,
+                target,
+                stage="promote",
+            )
+            rollout_release = find_rollout_release_for_experiment(db, asset.id, old_experiment_id or "")
+            if rollout_release is None:
+                raise GateValidationError(
+                    "no canary rollout release with frozen online observation policy exists for this experiment"
+                )
+            if rollout_release.eval_experiment_id and rollout_release.eval_experiment_id != experiment.id:
+                raise GateValidationError(
+                    "gate report experiment does not match the offline experiment approved at rollout"
+                )
+            existing_cfg = (
+                rollout_release.online_config
+                if isinstance(rollout_release.online_config, dict) and rollout_release.online_config
+                else None
+            )
+            online_cfg = online_config_for_rollout(experiment, payload, settings, existing=existing_cfg)
+            started_at = _parse_iso_dt((existing_cfg or {}).get("started_at")) or rollout_release.created_at
+            online_cfg["started_at"] = iso(started_at)
+            online_summary = validate_online_promotion(
+                db,
+                settings,
+                asset,
+                experiment,
+                report_row,
+                target,
+                online_config=online_cfg,
+                started_at=started_at,
+            )
+        except GateValidationError as exc:
+            raise PromptConflictError(str(exc)) from exc
+        except GateReportError as exc:
+            raise PromptConflictError(str(exc)) from exc
+        release_fields["gate_report_id"] = report_row.id
+        release_fields["eval_experiment_id"] = experiment.id
+        if payload.gate_report is None:
+            summary = gate_report_summary(report_row)
+            summary["online_gate"] = {
+                key: online_summary.get(key)
+                for key in (
+                    "status",
+                    "experiment_id",
+                    "started_at",
+                    "elapsed_minutes",
+                    "failed_checks",
+                    "insufficient_checks",
+                )
+            }
+            release_fields["gate_report"] = summary
     release = _commit_release(
         db,
         asset,

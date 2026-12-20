@@ -11,6 +11,7 @@ from .models import (
     EvalDataset,
     EvalResult,
     EvalRun,
+    GateReport,
     ProbeResult,
     ProbeRun,
     PromptAsset,
@@ -585,10 +586,40 @@ def prompt_release_public(release: PromptRelease) -> dict[str, Any]:
         "gate_report_id": release.gate_report_id,
         "eval_experiment_id": release.eval_experiment_id,
         "gate_report": release.gate_report,
+        "online_config": release.online_config or {},
         "operator": release.operator or "",
         "note": release.note or "",
         "created_at": iso(release.created_at),
     }
+
+
+def gate_report_public(report: GateReport) -> dict[str, Any]:
+    payload = dict(report.report or {})
+    payload.update(
+        {
+            "id": report.id,
+            "workspace_id": report.workspace_id,
+            "experiment_id": report.experiment_id,
+            "asset_id": report.asset_id,
+            "asset_type": report.asset_type,
+            "design": report.design,
+            "status": report.status,
+            "snapshot_hash": report.snapshot_hash,
+            "metrics_hash": report.metrics_hash,
+            "gate_config_hash": report.gate_config_hash,
+            "binding_hash": report.binding_hash,
+            "candidate_version_id": report.candidate_version_id,
+            "candidate_content_hash": report.candidate_content_hash,
+            "baseline_version_id": report.baseline_version_id,
+            "baseline_content_hash": report.baseline_content_hash,
+            "stable_version_id": report.stable_version_id,
+            "stable_content_hash": report.stable_content_hash,
+            "created_by": report.created_by or "",
+            "created_at": iso(report.created_at),
+            "generated_at": payload.get("generated_at") or iso(report.created_at),
+        }
+    )
+    return payload
 
 
 def prompt_resolution_public(resolution: dict[str, Any]) -> dict[str, Any]:

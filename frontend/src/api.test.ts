@@ -77,4 +77,71 @@ describe("api client", () => {
 
     await expect(api.providers()).rejects.toThrow("Cannot reach the ModelGuard API at /api/providers");
   });
+
+  it("builds prompt A/B stats filters and gate report URLs", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ experiments: [] }))
+      .mockResolvedValueOnce(jsonResponse({ id: "grt_1" }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await api.promptAbStats("pa_1", {
+      experiment_id: "exp_1",
+      version_id: "pv_2",
+      variant: "canary",
+      model: "mock-orion-large",
+      app: "",
+    });
+    await api.promptGateReport("pex_1");
+
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      "/api/prompts/pa_1/ab-stats?experiment_id=exp_1&version_id=pv_2&variant=canary&model=mock-orion-large",
+    );
+    expect(fetchMock.mock.calls[1][0]).toBe("/api/prompt-experiments/pex_1/gate-report");
+  });
+
+  it("sends gate report identifiers with rollout and promote payloads", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ release: { id: "prl_1" } }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await api.rolloutPrompt("pa_1", {
+      version: "v2",
+      canary_percent: 10,
+      expected_routing_revision: 3,
+      gate_report_id: "grt_1",
+      eval_experiment_id: "pex_1",
+      online_observation_minutes: 30,
+      online_min_traffic: 20,
+    });
+    await api.promotePrompt("pa_1", {
+      expected_routing_revision: 4,
+      gate_report_id: "grt_1",
+      eval_experiment_id: "pex_1",
+    });
+    await api.rollbackPrompt("pa_1", {
+      expected_routing_revision: 5,
+      target_version: "v1",
+      mode: "emergency",
+    });
+
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/prompts/pa_1/rollout");
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
+      version: "v2",
+      canary_percent: 10,
+      gate_report_id: "grt_1",
+      eval_experiment_id: "pex_1",
+      online_observation_minutes: 30,
+      online_min_traffic: 20,
+    });
+    expect(fetchMock.mock.calls[1][0]).toBe("/api/prompts/pa_1/promote");
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toMatchObject({
+      expected_routing_revision: 4,
+      gate_report_id: "grt_1",
+    });
+    expect(fetchMock.mock.calls[2][0]).toBe("/api/prompts/pa_1/rollback");
+    expect(JSON.parse(fetchMock.mock.calls[2][1].body)).toMatchObject({
+      target_version: "v1",
+      mode: "emergency",
+    });
+  });
 });

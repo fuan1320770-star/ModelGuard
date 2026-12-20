@@ -1264,56 +1264,6 @@ def run(base_url: str, key_file: str) -> None:
         "stored skill package can be retrieved and matches its hash",
     )
 
-    prompt_detail = request(f"{base_url}/api/prompts/{prompt_id}", headers=closed_auth).json()
-    rollout = request(
-        f"{base_url}/api/prompts/{prompt_id}/rollout",
-        method="POST",
-        payload={
-            "version": "v2",
-            "canary_percent": 100,
-            "expected_routing_revision": prompt_detail["routing_revision"],
-        },
-        headers=closed_auth,
-    )
-    check(
-        rollout.status == 200 and rollout.json()["release"]["action"] == "rollout",
-        "prompt version can be rolled out as a canary experiment",
-    )
-    rollout_body = rollout.json()
-    resolve_url = f"{base_url}/api/prompts/{prompt_name}/resolve?session_id=ses_ci_prompt_resolve"
-    unauthorized_resolve = request(resolve_url)
-    check(unauthorized_resolve.status == 401, "prompt resolve requires a gateway key")
-    resolved = request(resolve_url, headers=closed_auth)
-    resolved_body = resolved.json()
-    check(
-        resolved.status == 200
-        and resolved_body["version"] == "v2"
-        and resolved_body["variant"] == "canary"
-        and resolved_body["experiment_id"] == rollout_body["release"]["experiment_id"],
-        "resolve returns the bound canary version for a session",
-    )
-    promoted = request(
-        f"{base_url}/api/prompts/{prompt_id}/promote",
-        method="POST",
-        payload={"expected_routing_revision": rollout_body["asset"]["routing_revision"]},
-        headers=closed_auth,
-    )
-    check(
-        promoted.status == 200 and promoted.json()["asset"]["active_version_id"] == prompt_v2.json()["version"]["id"],
-        "canary version can be promoted to stable",
-    )
-    rolled_back = request(
-        f"{base_url}/api/prompts/{prompt_id}/rollback",
-        method="POST",
-        payload={"expected_routing_revision": promoted.json()["asset"]["routing_revision"]},
-        headers=closed_auth,
-    )
-    check(
-        rolled_back.status == 200
-        and rolled_back.json()["release"]["action"] == "rollback"
-        and rolled_back.json()["asset"]["active_version_id"] == prompt_v1.json()["version"]["id"],
-        "release history supports rollback to the previous stable version",
-    )
     gateway_prompt_response = request(
         f"{base_url}/v1/chat/completions",
         method="POST",
@@ -1530,6 +1480,29 @@ def run(base_url: str, key_file: str) -> None:
             "seed": 42,
             "bootstrap_samples": 100,
             "confidence": 0.95,
+            "gate_config": {
+                "safety": {"require_actual_execution_evidence": False},
+                "quality": {
+                    "min_pass_at_1": 0.0,
+                    "min_pass_pow_k": 0.0,
+                    "min_task_completion_rate": 0.0,
+                    "max_regression": 1.0,
+                },
+                "efficiency": {
+                    "max_token_increase_ratio": 10.0,
+                    "max_skill_context_share": 10.0,
+                    "max_avg_tool_steps_increase": 10.0,
+                    "max_p95_latency_increase_ratio": 10.0,
+                },
+                "statistics": {"min_independent_cases": 1, "min_trials": 1},
+                "online": {
+                    "observation_minutes": 0,
+                    "min_traffic": 1,
+                    "max_error_rate": 1.0,
+                    "max_security_findings": 10,
+                    "max_bypassed_calls": 10,
+                },
+            },
         },
         headers=closed_auth,
     )
@@ -1583,6 +1556,186 @@ def run(base_url: str, key_file: str) -> None:
     check(
         smoke_retry_detail.get("status") == "completed",
         "prompt experiment completes after retry without duplicate scoring",
+    )
+
+    prompt_detail = request(f"{base_url}/api/prompts/{prompt_id}", headers=closed_auth).json()
+    blocked_rollout = request(
+        f"{base_url}/api/prompts/{prompt_id}/rollout",
+        method="POST",
+        payload={
+            "version": "v2",
+            "canary_percent": 100,
+            "expected_routing_revision": prompt_detail["routing_revision"],
+        },
+        headers=closed_auth,
+    )
+    check(
+        blocked_rollout.status == 409,
+        "canary rollout without a passing gate report is blocked",
+    )
+    gate_report_resp = request(
+        f"{base_url}/api/prompt-experiments/{smoke_experiment_id}/gate-report",
+        headers=closed_auth,
+    )
+    gate_report = gate_report_resp.json()
+    check(
+        gate_report_resp.status == 200
+        and gate_report["status"] == "pass"
+        and gate_report["release_eligible"] is True
+        and set(gate_report["layers"]) == {"safety", "quality", "efficiency", "statistics"}
+        and gate_report["layer_status"]["statistics"] == "pass"
+        and gate_report["gate_config_hash"]
+        and gate_report["binding_hash"],
+        "completed experiment produces a passing four-layer gate report bound to snapshot and runtime conditions",
+    )
+    gate_report_cached = request(
+        f"{base_url}/api/prompt-experiments/{smoke_experiment_id}/gate-report",
+        headers=closed_auth,
+    ).json()
+    check(
+        gate_report_cached["id"] == gate_report["id"],
+        "gate reports are immutable and reused while inputs are unchanged",
+    )
+
+    rollout = request(
+        f"{base_url}/api/prompts/{prompt_id}/rollout",
+        method="POST",
+        payload={
+            "version": "v2",
+            "canary_percent": 100,
+            "expected_routing_revision": prompt_detail["routing_revision"],
+            "gate_report_id": gate_report["id"],
+            "eval_experiment_id": smoke_experiment_id,
+            "online_observation_minutes": 0,
+            "online_min_traffic": 1,
+            "online_max_error_rate": 1.0,
+            "online_max_security_findings": 10,
+            "online_max_bypassed_calls": 10,
+            "operator": "ci-smoke",
+        },
+        headers=closed_auth,
+    )
+    rollout_body = rollout.json()
+    rollout_release = rollout_body.get("release", {})
+    rollout_online = rollout_release.get("online_config", {})
+    check(
+        rollout.status == 200
+        and rollout_release.get("action") == "rollout"
+        and rollout_release.get("gate_report_id") == gate_report["id"]
+        and rollout_release.get("eval_experiment_id") == smoke_experiment_id
+        and rollout_online.get("started_at")
+        and rollout_online.get("min_traffic") == 1
+        and rollout_body.get("impact", {}).get("affects_existing_sessions") is False,
+        "gated canary rollout succeeds and freezes the online observation policy",
+    )
+    resolve_url = f"{base_url}/api/prompts/{prompt_name}/resolve?session_id=ses_ci_prompt_resolve"
+    unauthorized_resolve = request(resolve_url)
+    check(unauthorized_resolve.status == 401, "prompt resolve requires a gateway key")
+    resolved = request(resolve_url, headers=closed_auth)
+    resolved_body = resolved.json()
+    check(
+        resolved.status == 200
+        and resolved_body["version"] == "v2"
+        and resolved_body["variant"] == "canary"
+        and resolved_body["experiment_id"] == rollout_release.get("experiment_id"),
+        "resolve returns the bound canary version for a session",
+    )
+    canary_gateway_response = request(
+        f"{base_url}/v1/chat/completions",
+        method="POST",
+        payload={
+            "model": smoke_provider["models"][0],
+            "messages": [{"role": "user", "content": "What is 17 multiplied by 23?"}],
+        },
+        headers={
+            **closed_auth,
+            "X-ModelGuard-Session": "ses_ci_prompt_gateway_canary",
+            "X-ModelGuard-Prompt": prompt_name,
+            "X-ModelGuard-Prompt-Vars": json.dumps({"role": "auditor"}),
+        },
+    )
+    check(
+        canary_gateway_response.status == 200
+        and canary_gateway_response.headers.get("x-modelguard-prompt-version") == "v2"
+        and canary_gateway_response.headers.get("x-modelguard-prompt-variant") == "canary",
+        "gateway traffic records a canary prompt request for online A/B attribution",
+    )
+    ab_stats_resp = request(f"{base_url}/api/prompts/{prompt_id}/ab-stats", headers=closed_auth)
+    ab_stats = ab_stats_resp.json()
+    experiment_stats = next(
+        (
+            item
+            for item in ab_stats.get("experiments", [])
+            if item.get("experiment_id") == rollout_release.get("experiment_id")
+        ),
+        None,
+    )
+    canary_stats = next(
+        (item for item in (experiment_stats or {}).get("variants", []) if item.get("original_variant") == "canary"),
+        None,
+    )
+    check(
+        ab_stats_resp.status == 200
+        and experiment_stats is not None
+        and experiment_stats.get("requests", 0) >= 1
+        and experiment_stats.get("target_config", {}).get("canary_percent") == 100
+        and canary_stats is not None
+        and canary_stats.get("requests", 0) >= 1
+        and canary_stats.get("actual_request_share") == 1.0
+        and canary_stats.get("error_rate", {}).get("denominator") == canary_stats.get("requests")
+        and canary_stats.get("task_metrics", {}).get("status") == "not_applicable"
+        and canary_stats.get("task_metrics", {}).get("reason") == "no_verified_quality_labels"
+        and ab_stats.get("non_experiment", {}).get("requests", 0) >= 1
+        and ab_stats.get("multi_asset", {}).get("dedupe_unit"),
+        "online A/B stats expose explicit denominators, N/A task metrics and non-experiment traffic",
+    )
+    promoted = request(
+        f"{base_url}/api/prompts/{prompt_id}/promote",
+        method="POST",
+        payload={
+            "expected_routing_revision": rollout_body["asset"]["routing_revision"],
+            "gate_report_id": gate_report["id"],
+            "eval_experiment_id": smoke_experiment_id,
+            "operator": "ci-smoke",
+        },
+        headers=closed_auth,
+    )
+    promoted_body = promoted.json()
+    promoted_gate = (promoted_body.get("release", {}).get("gate_report") or {}).get("online_gate") or {}
+    check(
+        promoted.status == 200
+        and promoted_body["asset"]["active_version_id"] == prompt_v2.json()["version"]["id"]
+        and promoted_gate.get("status") == "pass"
+        and promoted_body.get("impact", {}).get("affects_existing_sessions") is False,
+        "canary promotes to stable after the frozen online observation gate passes",
+    )
+    rolled_back = request(
+        f"{base_url}/api/prompts/{prompt_id}/rollback",
+        method="POST",
+        payload={"expected_routing_revision": promoted_body["asset"]["routing_revision"]},
+        headers=closed_auth,
+    )
+    check(
+        rolled_back.status == 200
+        and rolled_back.json()["release"]["action"] == "rollback"
+        and rolled_back.json()["asset"]["active_version_id"] == prompt_v1.json()["version"]["id"],
+        "release history supports rollback to the previous stable version",
+    )
+    sticky_after_rollback = request(resolve_url, headers=closed_auth).json()
+    check(
+        sticky_after_rollback.get("version") == "v2"
+        and sticky_after_rollback.get("experiment_id") == rollout_release.get("experiment_id"),
+        "existing session binding keeps its version and experiment attribution after rollback",
+    )
+    release_history = request(f"{base_url}/api/prompts/{prompt_id}/releases", headers=closed_auth).json()["items"]
+    check(
+        any(
+            item["action"] == "promote"
+            and item["gate_report"]
+            and item["gate_report"].get("online_gate", {}).get("status") == "pass"
+            for item in release_history
+        ),
+        "release history stores the gate report summary and online promotion evidence",
     )
 
     print("\nSMOKE TEST PASSED")

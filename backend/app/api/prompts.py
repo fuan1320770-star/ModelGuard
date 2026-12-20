@@ -24,6 +24,7 @@ from ..serializers import (
     prompt_resolution_public,
     prompt_version_public,
 )
+from ..services.online_stats import compute_ab_stats
 from ..services.prompt_experiments import (
     ExperimentNotFoundError,
     ExperimentValidationError,
@@ -254,16 +255,49 @@ def list_releases(asset_id: str, workspace_id: str = "ws_default", db: Session =
     return {"asset_id": asset.id, "items": [prompt_release_public(item) for item in releases]}
 
 
+@router.get("/{asset_id}/ab-stats")
+def prompt_ab_stats(
+    asset_id: str,
+    experiment_id: str | None = None,
+    version_id: str | None = None,
+    variant: str | None = None,
+    model: str | None = None,
+    app: str | None = None,
+    provider_id: str | None = None,
+    start_time: str | None = None,
+    end_time: str | None = None,
+    workspace_id: str = "ws_default",
+    db: Session = Depends(get_db),
+):
+    asset = _asset_or_404(db, asset_id, workspace_id)
+    try:
+        return compute_ab_stats(
+            db,
+            asset,
+            experiment_id=experiment_id,
+            version_id=version_id,
+            variant=variant,
+            model=model,
+            app=app,
+            provider_id=provider_id,
+            start_time=start_time,
+            end_time=end_time,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @router.post("/{asset_id}/rollout")
 def rollout(
     asset_id: str,
     payload: PromptRolloutIn,
     workspace_id: str = "ws_default",
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_runtime_settings),
     _: None = Depends(_require_admin_key),
 ):
     try:
-        release, impact = rollout_prompt(db, asset_id, payload, workspace_id=workspace_id)
+        release, impact = rollout_prompt(db, asset_id, payload, workspace_id=workspace_id, settings=settings)
     except PromptNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except PromptConflictError as exc:
@@ -279,10 +313,11 @@ def promote(
     payload: PromptPromoteIn,
     workspace_id: str = "ws_default",
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_runtime_settings),
     _: None = Depends(_require_admin_key),
 ):
     try:
-        release, impact = promote_prompt(db, asset_id, payload, workspace_id=workspace_id)
+        release, impact = promote_prompt(db, asset_id, payload, workspace_id=workspace_id, settings=settings)
     except PromptNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except PromptConflictError as exc:

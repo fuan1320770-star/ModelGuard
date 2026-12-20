@@ -23,9 +23,21 @@ import type {
   NotificationSubscription,
   BitableSyncRecord,
   Overview,
+  PromptAbStats,
+  PromptAsset,
+  PromptDiff,
+  PromptExperiment,
+  PromptExperimentCreate,
+  PromptPackage,
+  PromptRelease,
+  PromptReleaseRequest,
+  PromptReleaseResponse,
+  PromptRolloutRequest,
+  PromptVersion,
   ProbeRun,
   ProbeSuite,
   Provider,
+  GateReport,
   ProviderUsageItem,
   SandboxBaseline,
   SandboxOverview,
@@ -80,6 +92,15 @@ async function http<T>(path: string, options: RequestInit = {}): Promise<T> {
     throw new ApiError(detail, response.status);
   }
   return (await response.json()) as T;
+}
+
+function queryString(params: Record<string, string | number | boolean | null | undefined>): string {
+  const search = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== "") search.set(key, String(value));
+  });
+  const text = search.toString();
+  return text ? `?${text}` : "";
 }
 
 export async function downloadFile(path: string, filename: string): Promise<void> {
@@ -384,6 +405,101 @@ export const api = {
     const query = name && name.trim() ? `?name=${encodeURIComponent(name.trim())}` : "";
     return http<BoundaryExperiment>(`/api/closed-loop/experiments/simulate${query}`, { method: "POST" });
   },
+
+  promptAssets: (params: { asset_type?: string; status?: string } = {}) =>
+    http<{ items: PromptAsset[] }>(`/api/prompts${queryString(params)}`),
+  createPromptAsset: (body: {
+    name: string;
+    asset_type: "prompt" | "skill";
+    description?: string;
+    workspace_id?: string;
+  }) => http<PromptAsset>("/api/prompts", { method: "POST", body: JSON.stringify(body) }),
+  promptAsset: (id: string) => http<PromptAsset>(`/api/prompts/${encodeURIComponent(id)}`),
+  createPromptVersion: (
+    assetId: string,
+    body: {
+      content?: string;
+      change_note?: string;
+      created_by?: string;
+      trigger_description?: string;
+      trigger_keywords?: string[];
+      declared_tools?: string[];
+      package_files?: Array<{ path: string; content: string; executable?: boolean }>;
+    },
+  ) =>
+    http<{ version: PromptVersion; asset: PromptAsset }>(`/api/prompts/${encodeURIComponent(assetId)}/versions`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  promptVersionPackage: (assetId: string, version: string) =>
+    http<PromptPackage>(
+      `/api/prompts/${encodeURIComponent(assetId)}/versions/${encodeURIComponent(version)}/package`,
+    ),
+  promptDiff: (assetId: string, fromVersion?: string, toVersion?: string) =>
+    http<PromptDiff>(
+      `/api/prompts/${encodeURIComponent(assetId)}/diff${queryString({
+        from_version: fromVersion,
+        to_version: toVersion,
+      })}`,
+    ),
+  promptReleases: (assetId: string) =>
+    http<{ asset_id: string; items: PromptRelease[] }>(
+      `/api/prompts/${encodeURIComponent(assetId)}/releases`,
+    ),
+  rolloutPrompt: (assetId: string, body: PromptRolloutRequest) =>
+    http<PromptReleaseResponse>(`/api/prompts/${encodeURIComponent(assetId)}/rollout`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  promotePrompt: (assetId: string, body: PromptReleaseRequest) =>
+    http<PromptReleaseResponse>(`/api/prompts/${encodeURIComponent(assetId)}/promote`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  rollbackPrompt: (
+    assetId: string,
+    body: PromptReleaseRequest & { target_version?: string; mode?: "normal" | "emergency" },
+  ) =>
+    http<PromptReleaseResponse>(`/api/prompts/${encodeURIComponent(assetId)}/rollback`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  clearPromptOverride: (assetId: string, body: PromptReleaseRequest) =>
+    http<PromptReleaseResponse>(`/api/prompts/${encodeURIComponent(assetId)}/clear-override`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  promptExperiments: (assetId?: string) =>
+    http<{ items: PromptExperiment[] }>(
+      `/api/prompt-experiments${queryString({ asset_id: assetId })}`,
+    ),
+  promptExperiment: (id: string) =>
+    http<PromptExperiment>(`/api/prompt-experiments/${encodeURIComponent(id)}`),
+  createPromptExperiment: (assetId: string, body: PromptExperimentCreate) =>
+    http<PromptExperiment>(`/api/prompts/${encodeURIComponent(assetId)}/ablation-eval`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  retryPromptExperiment: (id: string) =>
+    http<PromptExperiment>(`/api/prompt-experiments/${encodeURIComponent(id)}/retry`, {
+      method: "POST",
+    }),
+  promptGateReport: (experimentId: string) =>
+    http<GateReport>(`/api/prompt-experiments/${encodeURIComponent(experimentId)}/gate-report`),
+  promptAbStats: (
+    assetId: string,
+    params: {
+      experiment_id?: string;
+      version_id?: string;
+      variant?: string;
+      model?: string;
+      app?: string;
+      provider_id?: string;
+      start_time?: string;
+      end_time?: string;
+    } = {},
+  ) =>
+    http<PromptAbStats>(`/api/prompts/${encodeURIComponent(assetId)}/ab-stats${queryString(params)}`),
 
   seedDemo: (force = false) =>
     http<DemoSeedResult>("/api/demo/seed", { method: "POST", body: JSON.stringify({ force }) }),

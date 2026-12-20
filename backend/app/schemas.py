@@ -352,6 +352,18 @@ class PromptRolloutIn(PromptReleaseBase):
     version: str = Field(min_length=1, max_length=64)
     canary_percent: int = Field(ge=0, le=100)
     routing_key: Literal["session_id", "user_id"] | None = None
+    # Online observation policy is frozen on the first rollout and may be overridden at start.
+    online_observation_minutes: int | None = Field(default=None, ge=0, le=43_200)
+    online_min_traffic: int | None = Field(default=None, ge=0, le=10_000_000)
+    online_max_error_rate: float | None = Field(default=None, ge=0, le=1)
+    online_max_p95_latency_ms: int | None = Field(default=None, ge=0)
+    online_max_avg_tokens: int | None = Field(default=None, ge=0)
+    online_max_cost_per_request_usd: float | None = Field(default=None, ge=0)
+    online_require_quality_labels: bool | None = None
+    online_min_quality_samples: int | None = Field(default=None, ge=0)
+    online_min_pass_rate: float | None = Field(default=None, ge=0, le=1)
+    online_max_security_findings: int | None = Field(default=None, ge=0)
+    online_max_bypassed_calls: int | None = Field(default=None, ge=0)
 
 
 class PromptPromoteIn(PromptReleaseBase):
