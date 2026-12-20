@@ -562,3 +562,48 @@ def prompt_resolution_public(resolution: dict[str, Any]) -> dict[str, Any]:
         "experiment_traffic": resolution.get("experiment_traffic", False),
         "non_experiment": resolution.get("non_experiment", False),
     }
+
+
+def skill_event_public(event: Any) -> dict[str, Any]:
+    return {
+        "id": event.id,
+        "workspace_id": event.workspace_id,
+        "session_id": event.session_id,
+        "task_id": event.task_id,
+        "opportunity_id": event.opportunity_id,
+        "eval_run_id": event.eval_run_id,
+        "case_id": event.case_id,
+        "trial_id": event.trial_id,
+        "trace_id": event.trace_id,
+        "call_id": event.call_id,
+        "asset_id": event.asset_id,
+        "version_id": event.version_id,
+        "event_stage": event.event_stage,
+        "status": event.status,
+        "mode": event.mode,
+        "token_overhead": event.token_overhead,
+        "detail": event.detail or {},
+        "idempotency_key": event.idempotency_key,
+        "created_at": iso(event.created_at),
+    }
+
+
+def eval_trial_result_public(result: Any) -> dict[str, Any]:
+    return {
+        "id": result.id,
+        "run_id": result.run_id,
+        "case_id": result.case_id,
+        "trial_index": result.trial_index,
+        "trace_id": result.trace_id,
+        "passed": result.passed,
+        "score": result.score,
+        "output": result.output,
+        "scores": result.scores or {},
+        "process_metrics": result.process_metrics or {},
+        "resource_usage": result.resource_usage or {},
+        "selection_match": result.selection_match or {},
+        "security_evidence": result.security_evidence or {},
+        "trajectory": result.trajectory or [],
+        "error": result.error,
+        "created_at": iso(result.created_at),
+    }

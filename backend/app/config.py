@@ -135,6 +135,13 @@ class Settings(BaseSettings):
     prompt_binding_idle_timeout_minutes: int = 1440
     # How managed gateway system messages merge with caller-supplied system messages: prepend | replace.
     prompt_system_merge: str = "prepend"
+    # Bounded multi-step Agent evaluation executor.
+    agent_eval_max_steps: int = 5
+    agent_eval_max_tool_calls: int = 10
+    agent_eval_token_budget: int = 0  # 0 disables the per-trial token cutoff
+    agent_eval_timeout_seconds: float = 30.0
+    agent_eval_max_concurrency: int = 2
+    agent_eval_executor_mode: str = "simulated"  # simulated (deterministic) | sandbox (not yet available)
 
     @property
     def resolved_database_url(self) -> str:

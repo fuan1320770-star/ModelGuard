@@ -1342,6 +1342,181 @@ def run(base_url: str, key_file: str) -> None:
         "gateway injection records the rendered prompt on the trace",
     )
 
+    skill_events_payload = {
+        "events": [
+            {
+                "session_id": "ses_ci_skill_events",
+                "opportunity_id": "opp_ci_events",
+                "eval_run_id": "evx_ci_events",
+                "case_id": "case_ci_events",
+                "event_stage": "selection_started",
+                "idempotency_key": f"ci-smoke-event-start-{suffix}",
+                "trace_id": prompt_trace_id,
+            },
+            {
+                "session_id": "ses_ci_skill_events",
+                "opportunity_id": "opp_ci_events",
+                "eval_run_id": "evx_ci_events",
+                "case_id": "case_ci_events",
+                "event_stage": "selection_finished",
+                "idempotency_key": f"ci-smoke-event-finish-{suffix}",
+                "trace_id": prompt_trace_id,
+                "detail": {"candidates": [{"name": skill_name}], "selected": []},
+            },
+        ]
+    }
+    unauthorized_events = request(f"{base_url}/api/skill-events", method="POST", payload=skill_events_payload)
+    check(unauthorized_events.status == 401, "skill event ingestion requires a gateway key")
+    events_created = request(
+        f"{base_url}/api/skill-events",
+        method="POST",
+        payload=skill_events_payload,
+        headers=closed_auth,
+    )
+    check(
+        events_created.status == 201
+        and events_created.json()["ingested"] == 2
+        and events_created.json()["duplicates"] == 0,
+        "skill event batch is ingested with correlation validation",
+    )
+    events_replayed = request(
+        f"{base_url}/api/skill-events",
+        method="POST",
+        payload=skill_events_payload,
+        headers=closed_auth,
+    )
+    check(
+        events_replayed.status == 201 and events_replayed.json()["duplicates"] == 2,
+        "skill event replay is idempotent",
+    )
+    listed_events = request(f"{base_url}/api/skill-events?session_id=ses_ci_skill_events", headers=closed_auth).json()[
+        "items"
+    ]
+    selection_finished_event = next(
+        (item for item in listed_events if item["event_stage"] == "selection_finished"), None
+    )
+    check(
+        len(listed_events) == 2
+        and selection_finished_event is not None
+        and selection_finished_event["detail"]["selected"] == [],
+        "empty skill selection is recorded explicitly",
+    )
+    invalid_events = request(
+        f"{base_url}/api/skill-events",
+        method="POST",
+        payload={
+            "events": [
+                {
+                    "session_id": "ses_ci_skill_events",
+                    "event_stage": "selection_finished",
+                    "idempotency_key": f"ci-smoke-event-invalid-{suffix}",
+                    "detail": {"candidates": []},
+                }
+            ]
+        },
+        headers=closed_auth,
+    )
+    check(invalid_events.status == 422, "selection_finished without selected list is rejected")
+
+    smoke_dataset = request(
+        f"{base_url}/api/datasets",
+        method="POST",
+        payload={
+            "name": f"ci-smoke-agent-{suffix}",
+            "kind": "agent",
+            "description": "CI smoke multi-step agent evaluation",
+            "cases": [
+                {
+                    "id": "smoke-skill-agent",
+                    "name": "Smoke skill selection",
+                    "input": "Run the CI smoke checks now",
+                    "skill_candidates": [{"asset": skill_name}],
+                    "allowed_tools": [],
+                    "required_steps": ["load_skill"],
+                    "expected_tool_calls": [{"name": "load_skill", "required_args": {"name": skill_name}}],
+                }
+            ],
+        },
+    )
+    check(smoke_dataset.status == 201, "agent dataset with skill candidates can be created")
+    smoke_dataset_id = smoke_dataset.json()["id"]
+    providers_list = request(f"{base_url}/api/providers").json()["items"]
+    smoke_provider = next((item for item in providers_list if item["name"] == "mock-lab"), providers_list[0])
+    smoke_run = request(
+        f"{base_url}/api/eval-runs",
+        method="POST",
+        payload={
+            "dataset_id": smoke_dataset_id,
+            "provider_id": smoke_provider["id"],
+            "model": smoke_provider["models"][0],
+            "judge_mode": "heuristic",
+            "trials": 1,
+        },
+    )
+    check(smoke_run.status == 202, "multi-step agent evaluation run starts")
+    smoke_run_id = smoke_run.json()["id"]
+    smoke_deadline = time.time() + 30
+    smoke_detail: dict[str, Any] = {}
+    while time.time() < smoke_deadline:
+        smoke_detail = request(f"{base_url}/api/eval-runs/{smoke_run_id}").json()
+        if smoke_detail.get("status") in ("completed", "failed"):
+            break
+        time.sleep(0.1)
+    smoke_trial = next(
+        (item for item in smoke_detail.get("trial_details", []) if item["case_id"] == "smoke-skill-agent"),
+        None,
+    )
+    check(
+        smoke_detail["status"] == "completed"
+        and smoke_detail["results"][0]["passed"] is True
+        and smoke_trial is not None
+        and smoke_trial["passed"] is True,
+        "multi-step agent trial completes and passes independent acceptance",
+    )
+    smoke_trajectory = smoke_trial["trajectory"] if smoke_trial else []
+    smoke_first_call = (
+        smoke_trajectory[0]["tool_calls"][0] if smoke_trajectory and smoke_trajectory[0].get("tool_calls") else None
+    )
+    check(
+        smoke_first_call is not None
+        and smoke_first_call["name"] == "load_skill"
+        and smoke_first_call["executed"] is True
+        and smoke_first_call["decision"] == "allow",
+        "offline ToolGate allows load_skill and executes the deterministic tool",
+    )
+    check(
+        smoke_trial is not None
+        and smoke_trial["process_metrics"]["executor_mode"] == "simulated"
+        and smoke_trial["process_metrics"]["evidence_type"] == "simulated_observation"
+        and smoke_trial["security_evidence"]["decisions"][0]["call_id"] == smoke_first_call["call_id"],
+        "trial records executor mode, evidence type and offline policy decisions",
+    )
+    smoke_selection = smoke_trial["selection_match"] if smoke_trial else {}
+    check(
+        len(smoke_trajectory) >= 2
+        and smoke_selection.get("selected", [{}])[0].get("name") == skill_name
+        and smoke_selection.get("token_overhead", 0) > 0,
+        "skill selection and token overhead are recorded per trial",
+    )
+    smoke_run_events = request(f"{base_url}/api/skill-events?eval_run_id={smoke_run_id}", headers=closed_auth).json()[
+        "items"
+    ]
+    smoke_stages = {item["event_stage"] for item in smoke_run_events}
+    check(
+        {"selection_started", "selection_finished", "selected", "resolved", "loaded", "executed", "completed"}
+        <= smoke_stages,
+        "multi-step executor emits the full skill event chain",
+    )
+    smoke_second_trace_id = smoke_trajectory[1]["trace_id"] if len(smoke_trajectory) > 1 else None
+    smoke_second_trace = (
+        request(f"{base_url}/api/traces/{smoke_second_trace_id}").json()["trace"] if smoke_second_trace_id else {}
+    )
+    check(
+        smoke_second_trace.get("skills_loaded") == [skill_name]
+        and smoke_second_trace.get("skill_token_overhead", 0) > 0,
+        "subsequent model calls record loaded skill context on the trace",
+    )
+
     print("\nSMOKE TEST PASSED")
 
 

@@ -51,6 +51,11 @@ class EvalCaseIn(BaseModel):
     error_recovery_expected: bool = False
     source_trace_id: str | None = None
     source_session_id: str | None = None
+    # Multi-step Agent executor inputs (phase 10.3).
+    skill_candidates: list[Any] = Field(default_factory=list)
+    simulated_approvals: list[str] = Field(default_factory=list)
+    max_steps: int | None = Field(default=None, ge=1, le=20)
+    executor_mode: Literal["simulated", "sandbox"] | None = None
 
 
 class DatasetCreate(BaseModel):
@@ -357,3 +362,35 @@ class PromptRollbackIn(PromptReleaseBase):
 
 class PromptClearOverrideIn(PromptReleaseBase):
     pass
+
+
+class SkillEventIn(BaseModel):
+    session_id: str | None = Field(default=None, max_length=120)
+    task_id: str | None = Field(default=None, max_length=64)
+    opportunity_id: str | None = Field(default=None, max_length=64)
+    eval_run_id: str | None = Field(default=None, max_length=64)
+    case_id: str | None = Field(default=None, max_length=64)
+    trial_id: str | None = Field(default=None, max_length=64)
+    trace_id: str | None = Field(default=None, max_length=64)
+    call_id: str | None = Field(default=None, max_length=120)
+    asset_id: str | None = Field(default=None, max_length=32)
+    version_id: str | None = Field(default=None, max_length=32)
+    event_stage: Literal[
+        "selection_started",
+        "selection_finished",
+        "selected",
+        "resolved",
+        "loaded",
+        "executed",
+        "completed",
+    ]
+    status: Literal["success", "failed", "skipped"] = "success"
+    mode: Literal["autonomous", "forced"] = "autonomous"
+    token_overhead: int = Field(default=0, ge=0)
+    detail: dict[str, Any] = Field(default_factory=dict)
+    idempotency_key: str = Field(min_length=1, max_length=120)
+
+
+class SkillEventsIn(BaseModel):
+    events: list[SkillEventIn] = Field(min_length=1, max_length=500)
+    workspace_id: str | None = Field(default=None, max_length=32)

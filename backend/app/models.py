@@ -769,6 +769,7 @@ class EvalTrialResult(Base):
     resource_usage: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     selection_match: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     security_evidence: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    trajectory: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
 
@@ -839,4 +840,36 @@ class PromptRelease(Base):
     gate_report: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     operator: Mapped[str] = mapped_column(String(120), default="")
     note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class SkillEvent(Base):
+    """Independent observation of Skill selection, resolution, loading and execution."""
+
+    __tablename__ = "skill_events"
+    __table_args__ = (
+        Index("uq_skill_events_workspace_idempotency", "workspace_id", "idempotency_key", unique=True),
+        Index("ix_skill_events_asset_stage", "asset_id", "event_stage"),
+        Index("ix_skill_events_run_case", "eval_run_id", "case_id"),
+        Index("ix_skill_events_opportunity", "opportunity_id", "event_stage"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    session_id: Mapped[str | None] = mapped_column(String(120), index=True)
+    task_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    opportunity_id: Mapped[str | None] = mapped_column(String(64))
+    eval_run_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    case_id: Mapped[str | None] = mapped_column(String(64))
+    trial_id: Mapped[str | None] = mapped_column(String(64))
+    trace_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    call_id: Mapped[str | None] = mapped_column(String(120))
+    asset_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    version_id: Mapped[str | None] = mapped_column(String(32))
+    event_stage: Mapped[str] = mapped_column(String(30), index=True)
+    status: Mapped[str] = mapped_column(String(20), default="success")
+    mode: Mapped[str] = mapped_column(String(20), default="autonomous")
+    token_overhead: Mapped[int] = mapped_column(Integer, default=0)
+    detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    idempotency_key: Mapped[str] = mapped_column(String(120))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)

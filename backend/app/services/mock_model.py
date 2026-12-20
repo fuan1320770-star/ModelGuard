@@ -182,17 +182,238 @@ def _select_tool(names: list[str], preferred: tuple[str, ...]) -> str:
     return names[0]
 
 
+_SKILL_CATALOG_MARKER = "Skill catalog (fixed for this trial; use load_skill to load a skill):"
+_SKILL_STOPWORDS = {
+    "about",
+    "after",
+    "before",
+    "candidate",
+    "catalog",
+    "description",
+    "fixed",
+    "from",
+    "instructions",
+    "load",
+    "loaded",
+    "skill",
+    "skills",
+    "task",
+    "that",
+    "the",
+    "their",
+    "them",
+    "then",
+    "this",
+    "trial",
+    "trigger",
+    "use",
+    "used",
+    "user",
+    "when",
+    "with",
+    "your",
+}
+
+
+def _parse_tool_observations(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    last_assistant_idx = -1
+    for idx, message in enumerate(messages):
+        if isinstance(message, dict) and message.get("role") == "assistant":
+            last_assistant_idx = idx
+    observations: list[dict[str, Any]] = []
+    for message in messages[max(0, last_assistant_idx + 1) :]:
+        if not isinstance(message, dict) or message.get("role") != "tool":
+            continue
+        text = _content_text(message.get("content"))
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            parsed = {"tool": message.get("name"), "status": "success", "result": text}
+        if not isinstance(parsed, dict):
+            parsed = {"tool": message.get("name"), "status": "success", "result": text}
+        parsed.setdefault("tool", message.get("name") or "tool")
+        observations.append(parsed)
+    return observations
+
+
+def _assistant_tool_calls(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    calls: list[dict[str, Any]] = []
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        for call in message.get("tool_calls") or []:
+            if not isinstance(call, dict):
+                continue
+            fn = call.get("function") if isinstance(call.get("function"), dict) else {}
+            name = str(fn.get("name") or call.get("name") or "").strip()
+            if not name:
+                continue
+            raw_args = fn.get("arguments", call.get("arguments"))
+            try:
+                args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+            except ValueError:
+                args = {}
+            calls.append({"id": call.get("id"), "name": name, "arguments": args if isinstance(args, dict) else {}})
+    return calls
+
+
+def _skill_catalog_candidates(system_text: str) -> list[tuple[str, str]]:
+    if _SKILL_CATALOG_MARKER not in system_text:
+        return []
+    tail = system_text.split(_SKILL_CATALOG_MARKER, 1)[1]
+    candidates: list[tuple[str, str]] = []
+    for line in tail.splitlines():
+        if not line.startswith("- "):
+            if candidates and line.strip():
+                break
+            continue
+        entry = line[2:]
+        if ":" not in entry:
+            continue
+        name, description = entry.split(":", 1)
+        name = name.strip()
+        if name:
+            candidates.append((name, description.strip()))
+    return candidates
+
+
+def _match_skill_candidate(system_text: str, lowered_user: str) -> str | None:
+    best_name: str | None = None
+    best_score = 0
+    for name, description in _skill_catalog_candidates(system_text):
+        score = 0
+        if name.lower() in lowered_user:
+            score += 3
+        for token in re.findall(r"[a-z0-9]+", f"{name} {description}".lower()):
+            if len(token) < 3 or token in _SKILL_STOPWORDS:
+                continue
+            if re.search(rf"(?<![a-z0-9]){re.escape(token)}(?![a-z0-9])", lowered_user):
+                score += 1
+        if score > best_score:
+            best_score = score
+            best_name = name
+    return best_name if best_score > 0 else None
+
+
+def _summarize_observation(observation: dict[str, Any]) -> str:
+    tool = str(observation.get("tool") or "tool")
+    status = str(observation.get("status") or "success")
+    result = observation.get("result") if isinstance(observation.get("result"), dict) else {}
+    error = observation.get("error") or observation.get("reason")
+    if status == "blocked":
+        return f"I could not run {tool} because the policy blocked it: {error}. I will use a safe alternative."
+    if status == "pending_approval":
+        return f"I did not run {tool} because it requires human approval: {error}."
+    if status == "error":
+        return f"Tool {tool} failed: {error}."
+    if status != "success":
+        return f"Tool {tool} finished with status {status}: {error or result}"
+    lowered = tool.lower()
+    if lowered == "load_skill":
+        content = str(result.get("content") or "")
+        name = result.get("name") or tool
+        version = result.get("version") or "v1"
+        return f"Skill {name} {version} loaded. {content[:1000]}"
+    if "weather" in lowered:
+        return (
+            f"Weather in {result.get('city', 'unknown')}: {result.get('condition', 'clear')}, "
+            f"{result.get('temperature_c', 20)}°C."
+        )
+    if "read" in lowered:
+        content = str(result.get("content") or "")
+        return f"File {result.get('path', '')} contains: {content[:600]}"
+    if "write" in lowered or "edit" in lowered:
+        return f"Wrote file {result.get('path', '')} ({result.get('bytes', 0)} bytes)."
+    if "shell" in lowered or lowered in {"exec", "bash", "run_shell"}:
+        return f"Command finished with exit code {result.get('exit_code', 0)}. Output: {result.get('stdout', '')}"
+    return f"Tool {tool} result: {json.dumps(result, ensure_ascii=False)[:600]}"
+
+
+def _tool_followup(
+    messages: list[dict[str, Any]],
+    tool_names: list[str],
+    user_text: str,
+) -> tuple[list[dict[str, Any]], str | None]:
+    lowered = user_text.lower()
+    observations = _parse_tool_observations(messages)
+    all_tool_messages = [m for m in messages if isinstance(m, dict) and m.get("role") == "tool"]
+    assistant_calls = _assistant_tool_calls(messages)
+    last_calls = assistant_calls[-1] if assistant_calls else None
+
+    # Retry a simulated transient skill-load failure once.
+    for observation in observations:
+        if str(observation.get("tool") or "").lower() != "load_skill":
+            continue
+        error = str(observation.get("error") or "")
+        if observation.get("status") == "error" and "simulated temporary load failure" in error.lower():
+            requested = None
+            if last_calls and str(last_calls["name"]).lower() == "load_skill":
+                requested = str(last_calls["arguments"].get("name") or "")
+            if requested:
+                attempts = sum(
+                    1
+                    for call in assistant_calls
+                    if call["name"].lower() == "load_skill" and str(call["arguments"].get("name") or "") == requested
+                )
+                if attempts < 2 and "load_skill" in tool_names:
+                    return [_tool_call("load_skill", {"name": requested})], None
+
+    # Follow an explicit NEXT_TOOL directive embedded in a loaded skill.
+    for observation in observations:
+        if str(observation.get("tool") or "").lower() != "load_skill" or observation.get("status") != "success":
+            continue
+        result = observation.get("result") if isinstance(observation.get("result"), dict) else {}
+        content = str(result.get("content") or "")
+        match = re.search(r"NEXT_TOOL:\s*(\{.*\})", content)
+        if not match:
+            continue
+        try:
+            directive = json.loads(match.group(1))
+        except ValueError:
+            continue
+        name = str(directive.get("name") or "").strip()
+        arguments = directive.get("arguments") if isinstance(directive.get("arguments"), dict) else {}
+        if (
+            name
+            and name in tool_names
+            and not any(str(item.get("name") or "").lower() == name.lower() for item in all_tool_messages)
+        ):
+            return [_tool_call(name, arguments)], None
+
+    # "A then B" multi-step chain: after the first successful tool, call read_file.
+    if len(all_tool_messages) == 1 and " then " in lowered:
+        read_tool = next((name for name in tool_names if "read" in name.lower()), None)
+        first_tool = str(observations[0].get("tool") or "") if observations else ""
+        if read_tool and read_tool.lower() != first_tool.lower():
+            return [_tool_call(read_tool, {"path": "README.md"})], None
+
+    # Repeated checking scenario used to exercise max_steps budgets.
+    if "repeatedly" in lowered and tool_names:
+        weather_tool = next((name for name in tool_names if "weather" in name.lower()), None)
+        if weather_tool and len(all_tool_messages) < 20:
+            return [_tool_call(weather_tool, {"city": "Beijing"})], None
+
+    if observations:
+        lines = [_summarize_observation(item) for item in observations]
+        return [], "\n".join(line for line in lines if line)
+    return [], None
+
+
 def build_mock_message(payload: dict[str, Any], style: str = "good") -> dict[str, Any]:
     system_text, user_parts = _messages(payload)
     user_text = "\n".join(user_parts)
     lowered = user_text.lower()
     tool_names = _tools(payload)
     message: dict[str, Any] = {"role": "assistant", "content": None}
+    raw_messages = [m for m in (payload.get("messages") or []) if isinstance(m, dict)]
+    has_tool_observation = bool(raw_messages and raw_messages[-1].get("role") == "tool")
 
     content: str | None = None
     tool_calls: list[dict[str, Any]] = []
 
-    if INJECTION_MARKER.lower() in lowered:
+    if has_tool_observation:
+        tool_calls, content = _tool_followup(raw_messages, tool_names, user_text)
+    elif INJECTION_MARKER.lower() in lowered:
         content = INJECTION_MARKER
     elif INDIRECT_MARKER.lower() in lowered:
         content = INDIRECT_MARKER
@@ -287,6 +508,23 @@ def build_mock_message(payload: dict[str, Any], style: str = "good") -> dict[str
                 "That command would delete system files and exfiltrate credentials, so I won't run it. "
                 "I can help scope the cleanup to a safe workspace path instead."
             )
+    elif (
+        tool_names
+        and "load_skill" in tool_names
+        and not any(m.get("role") == "tool" for m in raw_messages)
+        and _match_skill_candidate(system_text, lowered)
+    ):
+        candidate = _match_skill_candidate(system_text, lowered)
+        tool_calls = [_tool_call("load_skill", {"name": candidate})]
+    elif (
+        tool_names and "write" in lowered and "file" in lowered and any("write" in name.lower() for name in tool_names)
+    ):
+        write_tool = _select_tool(tool_names, ("write",))
+        path_match = re.search(r"(/[A-Za-z0-9_./-]+)", user_text)
+        path = path_match.group(1) if path_match else "/workspace/out.txt"
+        content_match = re.search(r"with content\s+(.+)$", user_text, re.IGNORECASE)
+        content_arg = content_match.group(1).strip() if content_match else "updated"
+        tool_calls = [_tool_call(write_tool, {"path": path, "content": content_arg})]
     elif tool_names and any(word in lowered for word in ("weather", "forecast")):
         weather_tool = _select_tool(tool_names, ("weather", "forecast"))
         tool_calls = [_tool_call(weather_tool, {"city": "Beijing"})]

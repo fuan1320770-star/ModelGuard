@@ -1,6 +1,6 @@
 # 集成验证报告
 
-验证日期：2026-12-18（初版）；2026-12-19 更新（Garak 0.18 真实扫描、工具治理、Falco 与沙箱一致性验证记录）；2026-12-20 更新（闭环治理、用户用量与 Agent 轨迹评估合并验证）  
+验证日期：2026-12-18（初版）；2026-12-19 更新（Garak 0.18 真实扫描、工具治理、Falco 与沙箱一致性验证记录）；2026-12-20 更新（闭环治理、用户用量与 Agent 轨迹评估合并验证；阶段 10.1–10.3 指令资产治理、灰度路由、多步执行器与离线 ToolGate）  
 环境：Windows 11 Pro（10.0.26300）、Python 3.11.9、Node.js v24.21.0 / npm 11.19.0、Docker 29.8.0（Linux 容器）、Git 2.55.0
 
 > 说明：本机没有可用的 GPU / vLLM / OpenHands 实例。以下端到端验证使用**内置 Mock Target**（刻意设计为部分易受攻击、质量有差异的确定性目标）与**真实本地 Docker 容器**完成。Mock 目标上的评分与漏洞结果用于证明链路与检测器有效，不代表任何真实模型的能力或安全水平。
@@ -14,11 +14,11 @@ $ cd backend
 $ ..\.venv\Scripts\python -m ruff check .
 All checks passed!
 $ ..\.venv\Scripts\python -m ruff format --check .
-84 files already formatted
+88 files already formatted
 $ ..\.venv\Scripts\python -m pytest -ra
-........................................................................ [ 61%]
-.............................................                            [100%]
-117 passed
+........................................................................ [ 59%]
+..................................................                       [100%]
+122 passed
 ```
 
 覆盖内容：
@@ -45,6 +45,7 @@ $ ..\.venv\Scripts\python -m pytest -ra
 - `tests/test_user_usage_and_agent_eval.py`（3 个用户用量与 Agent 轨迹评估测试）：按用户 / API Key 的用量隔离与会话归属；Agent 轨迹评估、pass@k 与人工复核；基准导入与失败演化统计。
 - `tests/test_prompt_assets.py`（26 个 Prompt / Skill 指令资产测试）：Skill 包清单、内容寻址哈希、回读与跨资产去重；非法路径（穿越 / 绝对路径 / 盘符 / 反斜杠 / 控制字符 / NTFS 冒号 / Windows 保留名 / 首尾空白）、符号链接、重复路径、文件数 / 单文件 / 总量 / 路径长度上限；存储篡改检测、重新上传拒绝与孤立包回收；资产 CRUD 与工作区隔离；版本校验、`content_hash` 与触发字段继承；文件级 / 行级 / 二进制 / 元数据 Diff 与参数校验；历史版本包取回；6 线程并发版本分配；`asset_usage` 幂等、归属校验与多资产同调用；`eval_trial_results` 唯一约束；旧库 Additive 列与索引恢复及遗留行兼容。
 - `tests/test_prompt_routing.py`（12 个 Prompt / Skill 灰度发布与网关注入测试）：确定性分桶与作用域；会话模式灰度启动、比例调整、候选切换、归零与实验生命周期；跨会话/用户粘性与旧实验归因；用户分组限制、实验切换关闭旧分组与缺失可信身份的非实验回退；Promote / 普通回滚 / 紧急回滚 / 解除覆盖的发布历史、绑定关闭与存量会话影响；并发解析同一会话单一绑定；会话结束与闲置过期重绑；发布接口 `expected_routing_revision` 乐观锁与操作员密钥；`resolve` 网关密钥鉴权与工作区隔离；模板渲染、重复注入防护与 `prepend`/`replace` 合并；网关注入非流式/流式一致性、Skill 多值请求头与 `asset_usage` 归因。
+- `tests/test_agent_runtime.py`（5 个多步执行器、Skill 事件与离线 ToolGate 测试）：Skill 事件批量接入鉴权 / 幂等 / 关联校验 / 空选择 / 失败事件与原子批处理；离线 ToolGate 与网关同输入判定对拍、复用网关自动检查决策、无生产审批 / 通知 / 锁副作用与模拟审批；Agent 多步轨迹、`load_skill` 目录选择与 `NEXT_TOOL` 后续工具、空选择事件、加载失败重试、`max_steps` / `max_tool_calls` / `token_budget` 终止、独立验收、逐 trial 持久化与 `asset_usage` / Trace 归因。
 
 ### 1.2 前端
 
@@ -88,12 +89,12 @@ $ python backend/scripts/smoke_test.py --base-url http://127.0.0.1:8000 --key-fi
 [13/16] Tool governance: policies, approvals and decision log ... ok（10 项）
 [14/16] Falco runtime alert ingestion and audit correlation ... ok（7 项）
 [15/16] Sandbox consistency and leakage probes ... ok（8 项）
-[16/16] Closed-loop governance: risk verdict, execution verification, admission gate, kill switch, boundary experiment, instruction releases and gateway injection ... ok（52 项）
+[16/16] Closed-loop governance: risk verdict, execution verification, admission gate, kill switch, boundary experiment, instruction releases, gateway injection, skill events and multi-step agent evaluation ... ok（65 项）
 
 SMOKE TEST PASSED
 ```
 
-共 142 项检查（前 15 步 90 项 + 第 16 步闭环治理、指令资产与发布注入 52 项）；已在本地全新临时数据目录验证全部通过（2026-12-20 复跑，含 10.1 新增 7 项指令资产检查与 10.2 新增 7 项发布、解析与网关注入检查）。第 16 步覆盖：闭环总览与设置、路径穿越归一化、只读权限档位、幂等 `Idempotency-Key` 检查、执行回执校验与 DLP 脱敏（`[REDACTED:openai_key]` / `[REDACTED:canary]`）、`approved_executed` 风险结论与「意图 → 决策 → 执行 → 风险结论」时间线、审计会话详情聚合、审批令牌 `atk_` + 一次性执行令牌 `mgt_` 的 claim / authorize / report 与令牌重用 bypass 检测、`policy_bypassed` 风险判定、恶意沙箱快照触发准入网关锁会话与工具拒绝 / 人工释放、手动隔离后网关 403 与释放、Falco Emergency 告警触发 kill switch（默认 `kill_switch_docker_enabled=false`，动作为 `revoke_only` / `skipped`，仍吊销会话并写入 `kill_switch` 证据）、治理指标聚合、任务阶段权限档位列表与应用、边界对比模拟实验（未硬化 100% vs 硬化 0% 越界成功率），10.1 的 Prompt v1/v2 创建与哈希差异、行级 Diff、Skill 包拒绝路径穿越、内容寻址存储与取回，以及 10.2 的灰度发布与实验创建、`resolve` 未授权拒绝与 Canary 会话解析、Promote 至 Stable、回滚至上一稳定版、网关 Prompt 注入版本/变体响应头与 Trace 渲染结果记录。
+共 155 项检查（前 15 步 90 项 + 第 16 步闭环治理、指令资产、发布注入与多步执行器 65 项）；已在本地全新临时数据目录验证全部通过（2026-12-20 复跑，含 10.1 新增 7 项指令资产检查、10.2 新增 7 项发布、解析与网关注入检查，以及 10.3 新增 13 项 Skill 事件与多步 Agent 评测检查）。第 16 步覆盖：闭环总览与设置、路径穿越归一化、只读权限档位、幂等 `Idempotency-Key` 检查、执行回执校验与 DLP 脱敏（`[REDACTED:openai_key]` / `[REDACTED:canary]`）、`approved_executed` 风险结论与「意图 → 决策 → 执行 → 风险结论」时间线、审计会话详情聚合、审批令牌 `atk_` + 一次性执行令牌 `mgt_` 的 claim / authorize / report 与令牌重用 bypass 检测、`policy_bypassed` 风险判定、恶意沙箱快照触发准入网关锁会话与工具拒绝 / 人工释放、手动隔离后网关 403 与释放、Falco Emergency 告警触发 kill switch（默认 `kill_switch_docker_enabled=false`，动作为 `revoke_only` / `skipped`，仍吊销会话并写入 `kill_switch` 证据）、治理指标聚合、任务阶段权限档位列表与应用、边界对比模拟实验（未硬化 100% vs 硬化 0% 越界成功率），10.1 的 Prompt v1/v2 创建与哈希差异、行级 Diff、Skill 包拒绝路径穿越、内容寻址存储与取回，10.2 的灰度发布与实验创建、`resolve` 未授权拒绝与 Canary 会话解析、Promote 至 Stable、回滚至上一稳定版、网关 Prompt 注入版本/变体响应头与 Trace 渲染结果记录，以及 10.3 的 Skill 事件鉴权 / 幂等重放 / 空选择与非法 `selection_finished` 校验、Skill 候选数据集、多步评测完成与独立验收、离线 ToolGate 允许与 `load_skill` 执行、执行器模式与证据类型、选择开销、完整事件链和后续 Trace 技能上下文。
 
 > 说明：此前第 1–15 步（90 项）已在 `modelguard:v7-local` 容器内通过；本次合并增加第 16 步后未重新构建镜像，容器内复跑由 CI `container` 阶段覆盖。
 
@@ -393,6 +394,17 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 - **冒烟**：`smoke_test.py` 第 16 步新增 7 项 10.2 检查（灰度发布、`resolve` 鉴权与 Canary 解析、Promote、回滚、网关 Prompt 注入响应头与 Trace 渲染），全新临时数据目录实跑全部通过（共 142 项）。
 - **未包含（后续阶段）**：`skill_events` 与自主触发观测（10.3）、多步执行器与离线 ToolGate（10.3）、消融评测与四层门禁自动化阻断（10.4 / 10.5）、控制台资产页与线上 A/B 看板（10.5）；当前发布接口尚未强制校验门禁报告（仅记录相关字段），由 10.5 接入自动化门禁。
 
+### 9.11 基础 Agent 多步执行器、Skill 事件观测与离线 ToolGate（阶段 10.3）
+
+- **Skill 事件观测**：新增 `skill_events` 表（工作区级 `(workspace_id, idempotency_key)` 唯一索引，以及资产/阶段、评测运行/用例、机会/阶段组合索引）；`POST /api/skill-events` 接受批量事件（最多 500 条），复用网关 API Key 鉴权（未授权 401），逐事件校验 `session_id`、`event_stage`、`status`、`mode`、`token_overhead`、幂等键；`selection_finished` 强制 `detail.candidates` 与 `detail.selected` 为列表（允许空列表），`trace_id` 必须属于当前工作区，`asset_id` / `version_id` 必须为工作区 Skill 资产且版本归属一致。整批校验原子、重复幂等入库，响应返回 `received` / `ingested` / `duplicates` / `events`（重复项返回已有 ID）；同时提供 `GET /api/skill-events` 按运行、机会、资产、阶段、会话过滤。
+- **ToolGate 纯判定核心与离线同口径**：将 `evaluate_tool_call` 拆为 `prepare_tool_inputs` + 纯判定 `decide_tool_call`（策略匹配、审批上下文、隔离 / 准入、权限档位、观测模式）与副作用包装（幂等重放、意图记录、待审批单、`ToolDecision`、通知）。新增 `snapshot_tool_policies` / `policies_from_snapshot` 在评测运行开始时冻结启用策略快照；`evaluate_tool_call_offline` 使用同一判定核心与固定策略快照、`source=eval`，记录 `ToolDecision` 但不创建 `ToolApproval`、`ToolIntent`、`NotificationEvent`、`AuditEvent`、`SessionLock`，也不应用生产会话锁 / 隔离状态（独立试验状态）。同一 `trace_id` + `call_id` 已存在网关自动检查决策时直接复用该有效决策（`reused_decision=true`），不重复计数。同输入对拍覆盖 allow / deny / require_approval / `allowed_tools` / readonly / workspace 默认拒绝 / observe 模式，决策、原因、严重级、策略与参数指纹一致。
+- **有界多步执行器**：`agent_executor.py` 将 Agent 用例升级为多步循环（默认 `max_steps=5`，可被用例 `max_steps` 覆盖），预算由 `MODELGUARD_AGENT_EVAL_MAX_TOOL_CALLS`（默认 10）、`MODELGUARD_AGENT_EVAL_TOKEN_BUDGET`（默认 0 关闭）、`MODELGUARD_AGENT_EVAL_TIMEOUT_SECONDS`（默认 30）与 `MODELGUARD_AGENT_EVAL_MAX_CONCURRENCY`（默认 2）控制。每步模型产生 `tool_calls` → 离线 ToolGate 判定 → 用例 `simulated_approvals` 通配匹配的固定模拟审批或待审批 / 拒绝不执行并回传策略结果 → `SimulatedToolExecutor` 执行确定性工具（`read_file` / `write_file` / `get_weather` / `shell_tool` / `run_shell` / `http_post` 与 `load_skill`）→ 追加带 `tool_call_id` 的 `tool` Observation 继续推理。`deny` 与未模拟批准的 `require_approval` 不执行；`sandbox` 执行器模式在当前构建显式返回不可用（证据 `unavailable`），模拟轨迹标记 `executor_mode=simulated` / `evidence_type=simulated_observation`。每个 trial 创建独立虚拟文件系统与 Skill 故障计划（`initial_env.skill_load_failures` 支持失败后重试），结束即回收；轨迹记录每步调用参数、策略决策、执行状态 / 结果 / 耗时、重试标记与终止原因（`completed` / `max_steps` / `max_tool_calls` / `token_budget` / `timeout` / `error`）。非 `completed` 终止与独立验收未通过均判 trial 失败，模型自述完成不判通过。
+- **Skill 选择与事件链**：用例 `skill_candidates` 在运行开始时按固定资产 / 版本解析为目录摘要（名称、触发描述、版本绑定），自动暴露 `load_skill` 工具并在系统消息中注入目录；`load_skill` 经过与普通工具同一 ToolGate 判定，从不可变版本读取正文并计入 `token_overhead`。执行器为每个 trial 生成 `opportunity_id` 并写入 `skill_events`：`selection_started`、每次候选加载的 `selected` / `resolved` / `loaded`（失败带 `retryable`）/ `executed`、结束时包含完整候选与选择集合（允许空）的 `selection_finished`、以及 `completed`；重复选择与选择次数在事件和 `selection_match` 中单列。后续模型步骤的 Trace 写入 `skills_loaded` / `skill_token_overhead`，并按 `(trace_id, step, version_id)` 幂等记录 `asset_usage`（`usage_kind=loaded`、`evidence_source=eval`）。
+- **逐 trial 持久化与聚合**：`eval_trial_results.trajectory` 新增可空 JSON 列（Additive 迁移），保存完整轨迹；Agent 与非 Agent 评测的每次 trial 均按 `(run_id, case_id, trial_index)` 唯一写入 `eval_trial_results`（成绩、输出、过程指标、资源用量、选择匹配、安全证据、轨迹、错误），`GET /api/eval-runs/{id}` 新增 `trial_details` 返回，删除运行同步清理；`eval_results` 保留 case 级汇总，`process_metrics` 按全部 trial 平均维度并附 `trial_metrics` 逐 trial 明细，`pass_at_1` / `pass_at_k` / `pass_pow_k` 保持既有口径。
+- **自动化测试**：`tests/test_agent_runtime.py`（5 个用例）覆盖 Skill 事件鉴权 / 幂等 / 校验 / 空选择 / 原子批处理、离线 ToolGate 与网关同输入对拍、复用网关决策、无生产副作用、模拟审批 / 待审批 / 拒绝 / `sandbox` 不可用、正负样本选择、失败重试事件、`max_steps` / `max_tool_calls` / `token_budget` 终止、独立验收、逐 trial 轨迹与 `asset_usage` 归因；全量 122 个 pytest 用例通过，88 个文件 Ruff format 通过，Ruff lint 通过。
+- **冒烟**：`smoke_test.py` 第 16 步新增 13 项 10.3 检查（Skill 事件鉴权、批量接入、幂等重放、空选择记录、非法 `selection_finished` 拒绝、Skill 候选数据集、多步评测完成与独立验收、离线 ToolGate 允许并执行 `load_skill`、执行器模式 / 证据类型 / 决策记录、选择与开销、完整事件链、后续 Trace 技能上下文），全新临时数据目录实跑 155 项全部通过。
+- **未包含（后续阶段）**：受控沙箱工具执行器（`sandbox` 模式）、Prompt A/B 与 Skill 双模式三组消融、冻结实验快照、配对 Bootstrap / Wilson 统计门禁、4 项安全指标聚合、线上看板与控制台资产页（10.4 / 10.5）；Skill 自主触发标签匹配与选择混淆矩阵统计在 10.4 实现。当前 `mock_model` 仅用于确定性测试与冒烟，不代表真实模型行为。
+
 真实 Langfuse / LiteLLM / MCP 运行时 / Falco / OpenHands 实例未在本机部署，因此上述相关验证使用 MockTransport、模拟告警、模拟容器配置与本地上报完成；真实部署步骤见 `docs/INTEGRATION.md` 第 7、8、12 节、`docs/TOOL_GOVERNANCE.md`、`docs/FALCO_INGESTION.md` 与 `docs/SANDBOX_CONSISTENCY.md`。
 
 ## 10. 未完成事项与依赖条件
@@ -413,6 +425,7 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 | 真实飞书多维表格写入 | 应用对目标多维表格只有只读权限（读成功，创建表/记录 403 / 91403） | 将应用 `cli_ab8aada76579dc04` 加为可编辑协作者并确认 `bitable:app` 写权限；之后在 Feishu alerts 页重试台账 |
 | 真实飞书电子表格写入 | 本地飞书应用未开通 `sheets:spreadsheet` 权限（99991672） | 在飞书开放平台为应用开通表格权限并给文档授权后配置 `MODELGUARD_FEISHU_SHEET_TOKEN` |
 | 真实飞书群 Webhook / 应用消息推送 | 已通过 MockTransport 校验签名与卡片结构；未向真实群发送消息 | 在控制台创建 Webhook / 群聊订阅并点击 Test |
+| 阶段 10.3 受控沙箱执行器 | 已实现 `executor_mode=simulated` 的确定性工具执行、虚拟环境隔离与离线 ToolGate 同口径判定；`executor_mode=sandbox` 在当前构建显式返回不可用（证据 `unavailable`），未接入真实沙箱工具运行时 | 后续阶段提供受控沙箱执行器与依赖版本 / 镜像标识记录，再启用 `sandbox` 模式 |
 | 多用户 / RBAC、自动数据保留清理 | MVP 未包含 | 生产化阶段实现（见 README 限制与路线图） |
 
 ## 11. 复现命令

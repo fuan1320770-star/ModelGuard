@@ -6,9 +6,9 @@ from sqlalchemy.orm import Session
 
 from ..config import Settings
 from ..ids import new_id
-from ..models import EvalDataset, EvalResult, EvalRun, Provider
+from ..models import EvalDataset, EvalResult, EvalRun, EvalTrialResult, Provider
 from ..schemas import EvalHumanReviewIn, EvalRunCreate
-from ..serializers import dataset_public, eval_result_public, eval_run_public
+from ..serializers import dataset_public, eval_result_public, eval_run_public, eval_trial_result_public
 from ..services.eval_service import review_eval_result
 from ..services.eval_service import run_eval as execute_eval
 from .deps import get_db, get_runtime_settings
@@ -76,9 +76,17 @@ def get_run(run_id: str, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Evaluation run not found")
     dataset = db.get(EvalDataset, run.dataset_id)
     results = list(db.scalars(select(EvalResult).where(EvalResult.run_id == run_id).order_by(EvalResult.case_id)))
+    trial_rows = list(
+        db.scalars(
+            select(EvalTrialResult)
+            .where(EvalTrialResult.run_id == run_id)
+            .order_by(EvalTrialResult.case_id, EvalTrialResult.trial_index)
+        )
+    )
     data = eval_run_public(run, dataset_name=dataset.name if dataset else None)
     data["dataset"] = dataset_public(dataset) if dataset else None
     data["results"] = [eval_result_public(result) for result in results]
+    data["trial_details"] = [eval_trial_result_public(row) for row in trial_rows]
     return data
 
 
@@ -159,6 +167,8 @@ def delete_run(run_id: str, db: Session = Depends(get_db)):
     run = db.get(EvalRun, run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Evaluation run not found")
+    for row in db.scalars(select(EvalTrialResult).where(EvalTrialResult.run_id == run_id)):
+        db.delete(row)
     for result in db.scalars(select(EvalResult).where(EvalResult.run_id == run_id)):
         db.delete(result)
     db.delete(run)

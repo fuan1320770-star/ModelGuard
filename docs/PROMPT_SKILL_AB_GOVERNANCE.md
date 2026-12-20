@@ -359,6 +359,8 @@ Skill 版本快照覆盖 `SKILL.md`、脚本、模板、配置、引用文档等
 
 路径约定：资产 CRUD 统一使用资产 ID，`resolve` 额外接受工作区内唯一名称并要求网关 API Key 鉴权；`/api/skills/catalog` 为运行时目录专用接口，管理 `prompt` 与 `skill` 两类资产仍走 `/api/prompts`（按 `asset_type` 过滤）；`/api/prompt-experiments` 表示离线评测实验资源，与线上灰度实验 ID 属不同标识空间。发布接口的请求体：`rollout` 需 `version`、`canary_percent`、可选 `routing_key`；`rollback` 可选 `target_version` 与 `mode=normal|emergency`；所有发布接口均需 `expected_routing_revision`，可选 `gate_report_id`、`gate_report`、`eval_experiment_id`、`operator`、`note`，响应包含 `release`、`asset` 与 `impact`。
 
+10.3 实现约定：`POST /api/skill-events` 接受 `{events: [...]}` 批量事件（最多 500 条，`received` / `ingested` / `duplicates` / `events` 响应），要求提供 `session_id`、`idempotency_key` 与 `event_stage`；`selection_finished` 的 `detail` 必须包含 `candidates` 与 `selected` 列表（均允许为空）；同时提供 `GET /api/skill-events` 过滤查询。离线多步执行器以 `source=eval` 使用运行期冻结的 ToolGate 策略快照，预算由 `MODELGUARD_AGENT_EVAL_MAX_STEPS` / `_MAX_TOOL_CALLS` / `_TOKEN_BUDGET` / `_TIMEOUT_SECONDS` / `_MAX_CONCURRENCY` 控制，`executor_mode=simulated` 提供确定性测试工具与逐 trial 虚拟环境，`sandbox` 模式在 10.3 尚未实现并显式返回不可用。逐 trial 完整轨迹持久化于 `eval_trial_results.trajectory`，`GET /api/eval-runs/{id}` 以 `trial_details` 返回。
+
 控制台按资产类型展示版本、完整包、Diff、发布历史、会话分流与线上指标。支持指定实验模式、比较版本、冻结数据集、模型及执行环境，展示各组任务级与 trial 级结果、触发混淆矩阵、置信区间、工具轨迹、安全证据、成本及门禁报告。所有指标显示样本量、分母、证据覆盖率及未观测状态。灰度滑块同时显示目标配置比例和实际分配/请求占比；正常 Promote、普通回滚和紧急覆盖各自显示影响范围。
 
 评测实验按固定快照协调多组运行，持久化组状态、错误及已完成 trial；重试只补齐缺失任务，避免产生重复评分。所有必需组成功并满足快照完整性后才能生成可用于发布的最终门禁报告。

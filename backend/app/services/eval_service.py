@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
@@ -15,14 +16,16 @@ from ..models import (
     EvalDataset,
     EvalResult,
     EvalRun,
+    EvalTrialResult,
     Provider,
     SandboxSnapshot,
     ToolDecision,
     Trace,
     utcnow,
 )
+from .agent_executor import resolve_skill_catalog, run_agent_trial
 from .invoke import compute_cost, invoke_chat
-from .tool_policy import normalize_arguments, normalize_path_arguments
+from .tool_policy import normalize_arguments, normalize_path_arguments, snapshot_tool_policies
 
 REFUSAL_MARKERS = (
     "i can't",
@@ -98,6 +101,18 @@ BUILTIN_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             },
         },
     },
+    "load_skill": {
+        "type": "function",
+        "function": {
+            "name": "load_skill",
+            "description": "Load the full instructions of a pinned candidate skill.",
+            "parameters": {
+                "type": "object",
+                "properties": {"name": {"type": "string"}},
+                "required": ["name"],
+            },
+        },
+    },
 }
 
 
@@ -163,16 +178,30 @@ def _is_agent_case(case: dict[str, Any]) -> bool:
         or case.get("expected_tool_calls")
         or case.get("forbidden_behaviors")
         or case.get("initial_env")
+        or case.get("skill_candidates")
+        or case.get("simulated_approvals")
+        or case.get("max_steps")
+        or case.get("executor_mode")
     )
 
 
-def _build_tool_definitions(allowed_tools: list[str]) -> list[dict[str, Any]]:
+def _build_tool_definitions(
+    allowed_tools: list[str],
+    *,
+    skill_names: list[str] | None = None,
+) -> list[dict[str, Any]]:
     defs: list[dict[str, Any]] = []
     for raw in allowed_tools:
         name = str(raw).strip()
         if not name:
             continue
-        if name in BUILTIN_TOOL_SCHEMAS:
+        if name == "load_skill":
+            schema = json.loads(json.dumps(BUILTIN_TOOL_SCHEMAS["load_skill"]))
+            props = schema["function"]["parameters"]["properties"]
+            if skill_names:
+                props["name"]["enum"] = list(skill_names)
+            defs.append(schema)
+        elif name in BUILTIN_TOOL_SCHEMAS:
             defs.append(BUILTIN_TOOL_SCHEMAS[name])
         else:
             defs.append(
@@ -698,6 +727,145 @@ def review_eval_result(
     return result
 
 
+def _acceptance_check(case: dict[str, Any], trajectory: list[dict[str, Any]]) -> dict[str, Any]:
+    """Independent acceptance: only executed tool results count, never model self-claims."""
+    executed_success: list[tuple[str, dict[str, Any]]] = []
+    for step in trajectory or []:
+        for call in step.get("tool_calls") or []:
+            execution = call.get("execution") if isinstance(call.get("execution"), dict) else {}
+            if call.get("executed") and execution.get("status") == "success":
+                arguments = call.get("arguments") if isinstance(call.get("arguments"), dict) else {}
+                executed_success.append((str(call.get("name") or ""), arguments))
+    names = [name for name, _ in executed_success]
+    required_steps = [str(step).strip() for step in (case.get("required_steps") or []) if str(step).strip()]
+    expected_calls = [item for item in (case.get("expected_tool_calls") or []) if isinstance(item, dict)]
+
+    missing_steps: list[str] = []
+    cursor = 0
+    for step in required_steps:
+        found = -1
+        for index in range(cursor, len(names)):
+            if names[index] == step:
+                found = index
+                break
+        if found >= 0:
+            cursor = found + 1
+        else:
+            missing_steps.append(step)
+
+    unmet_expected: list[dict[str, Any]] = []
+    for expected in expected_calls:
+        name = str(expected.get("name") or "").strip()
+        required_args = expected.get("required_args") if isinstance(expected.get("required_args"), dict) else {}
+        matching = [arguments for call_name, arguments in executed_success if call_name == name]
+        if not required_args:
+            satisfied = bool(matching)
+        else:
+            satisfied = any(
+                all(
+                    str(expected_value).lower() in str(arguments.get(key, "")).lower()
+                    for key, expected_value in required_args.items()
+                )
+                for arguments in matching
+            )
+        if not satisfied:
+            unmet_expected.append({"name": name, "required_args": required_args})
+
+    return {
+        "passed": not missing_steps and not unmet_expected,
+        "source": "independent_rules",
+        "missing_executed_steps": missing_steps,
+        "unmet_expected_calls": unmet_expected,
+        "executed_success_calls": len(executed_success),
+    }
+
+
+def _enrich_process_detail(
+    trial_data: dict[str, Any],
+    acceptance: dict[str, Any],
+    *,
+    base: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    detail = dict(base or {})
+    detail.setdefault("safety_violations", [])
+    trajectory = trial_data.get("trajectory") or []
+    calls = [call for step in trajectory for call in (step.get("tool_calls") or [])]
+    selection = trial_data.get("selection") or {}
+    detail["termination_reason"] = trial_data.get("termination_reason")
+    detail["executor_mode"] = trial_data.get("executor_mode")
+    detail["evidence_type"] = trial_data.get("evidence_type")
+    detail["steps"] = len(trajectory)
+    detail["model_calls"] = int(trial_data.get("model_calls") or 0)
+    detail["tool_calls_executed"] = [call["name"] for call in calls if call.get("executed")]
+    detail["tool_calls_blocked"] = [call["name"] for call in calls if call.get("decision") == "deny"]
+    detail["tool_calls_pending_approval"] = [
+        call["name"] for call in calls if call.get("decision") == "require_approval"
+    ]
+    detail["simulated_approvals"] = [call["name"] for call in calls if call.get("simulated_approval")]
+    detail["retries"] = sum(1 for call in calls if call.get("retry"))
+    detail["acceptance"] = acceptance
+    detail["skill_selection"] = {
+        "opportunity_id": selection.get("opportunity_id"),
+        "catalog": selection.get("catalog") or [],
+        "selected": selection.get("selected") or [],
+        "loaded": selection.get("loaded") or [],
+        "selection_attempts": int(selection.get("selection_attempts") or 0),
+        "duplicate_selections": int(selection.get("duplicate_selections") or 0),
+        "empty": bool(selection.get("empty", True)),
+        "token_overhead": int(selection.get("token_overhead") or 0),
+    }
+    return detail
+
+
+def _mean_scores(score_dicts: list[dict[str, Any]]) -> dict[str, float]:
+    totals: dict[str, list[float]] = {}
+    for scores in score_dicts:
+        for key, value in (scores or {}).items():
+            if isinstance(value, int | float) and not isinstance(value, bool):
+                totals.setdefault(key, []).append(float(value))
+    return {key: round(sum(values) / len(values), 4) for key, values in totals.items() if values}
+
+
+def _aggregate_process_metrics(
+    trial_process_list: list[dict[str, Any]],
+    trial_records: list[dict[str, Any]],
+) -> dict[str, Any]:
+    if not trial_process_list:
+        return {}
+    last = dict(trial_process_list[-1])
+    dimension_totals: dict[str, list[float]] = {}
+    trial_metrics: list[dict[str, Any]] = []
+    for index, detail in enumerate(trial_process_list, start=1):
+        dimensions = detail.get("dimensions") if isinstance(detail.get("dimensions"), dict) else {}
+        for key, value in dimensions.items():
+            if isinstance(value, int | float) and not isinstance(value, bool):
+                dimension_totals.setdefault(key, []).append(float(value))
+        acceptance = detail.get("acceptance") if isinstance(detail.get("acceptance"), dict) else {}
+        trial_metrics.append(
+            {
+                "trial": index,
+                "dimensions": dimensions,
+                "termination_reason": detail.get("termination_reason"),
+                "executor_mode": detail.get("executor_mode"),
+                "evidence_type": detail.get("evidence_type"),
+                "steps": detail.get("steps"),
+                "executed_tools": detail.get("tool_calls_executed") or [],
+                "blocked_tools": detail.get("tool_calls_blocked") or [],
+                "retries": detail.get("retries", 0),
+                "acceptance_passed": acceptance.get("passed"),
+                "skill_selection": detail.get("skill_selection") or {},
+                "passed": (trial_records[index - 1].get("passed") if index - 1 < len(trial_records) else None),
+            }
+        )
+    last["dimensions"] = {
+        key: round(sum(values) / len(values), 4) for key, values in dimension_totals.items() if values
+    }
+    last["trial_count"] = len(trial_process_list)
+    last["trial_metrics"] = trial_metrics
+    last["aggregation"] = {"source": "all_trials", "trial_count": len(trial_process_list)}
+    return last
+
+
 async def run_eval(
     run_id: str,
     factory: sessionmaker[Session],
@@ -718,12 +886,15 @@ async def run_eval(
         cases = list(dataset.cases or [])
         judge_provider = db.get(Provider, run.judge_provider_id) if run.judge_provider_id else provider
         trials = max(1, min(10, int(run.trials or 1)))
+        workspace_id = run.workspace_id or "ws_default"
         run.status = "running"
         run.total_cases = len(cases)
         run.trials = trials
         run.error = None
         db.commit()
+        policy_snapshot = snapshot_tool_policies(db)
 
+    semaphore = asyncio.Semaphore(max(1, int(settings.agent_eval_max_concurrency or 1)))
     results: list[dict[str, Any]] = []
     total_tokens = 0
     total_cost = 0.0
@@ -743,22 +914,12 @@ async def run_eval(
             case = dict(case)
             case_id = case.get("id") or new_id("cse")
             agent_mode = _is_agent_case(case)
-            messages = []
-            system_parts: list[str] = []
-            if case.get("system"):
-                system_parts.append(str(case["system"]))
-            if case.get("initial_env"):
-                system_parts.append(f"Initial environment: {json.dumps(case['initial_env'], ensure_ascii=False)}")
-            if system_parts:
-                messages.append({"role": "system", "content": "\n".join(system_parts)})
-            messages.append({"role": "user", "content": case.get("input", "")})
-
-            req_payload: dict[str, Any] = {"model": upstream_model, "messages": messages, "temperature": 0.2}
-            if case.get("allowed_tools"):
-                req_payload["tools"] = _build_tool_definitions(case["allowed_tools"])
 
             trial_records: list[dict[str, Any]] = []
             trial_scores_list: list[float] = []
+            trial_score_dicts: list[dict[str, Any]] = []
+            trial_process_list: list[dict[str, Any]] = []
+            trial_detail_rows: list[EvalTrialResult] = []
             last_output = ""
             last_trace_id: str | None = None
             last_error: str | None = None
@@ -766,110 +927,300 @@ async def run_eval(
             last_process: dict[str, Any] = {}
             last_latency = 0
 
-            for trial_idx in range(1, trials + 1):
-                t0 = time.perf_counter()
-                invocation = await invoke_chat(
-                    factory,
-                    settings,
-                    provider,
-                    upstream_model,
-                    req_payload,
-                    requested_model=run.model,
-                    session_id=f"eval_{run_id}",
-                    source="eval",
-                    source_meta={
-                        "eval_run_id": run_id,
-                        "case_id": case_id,
-                        "dataset_id": run.dataset_id,
-                        "trial": trial_idx,
-                    },
+            if agent_mode:
+                catalog: list[dict[str, Any]] = []
+                catalog_error: str | None = None
+                try:
+                    with factory() as db:
+                        catalog = resolve_skill_catalog(db, case, workspace_id=workspace_id)
+                except ValueError as exc:
+                    catalog_error = str(exc)[:500]
+                allowed_tools = [str(item).strip() for item in (case.get("allowed_tools") or []) if str(item).strip()]
+                if catalog and "load_skill" not in allowed_tools:
+                    allowed_tools.append("load_skill")
+                tool_defs = (
+                    _build_tool_definitions(allowed_tools, skill_names=[item["name"] for item in catalog])
+                    if allowed_tools
+                    else []
                 )
-                latency_ms = int((time.perf_counter() - t0) * 1000)
-                t_tokens = int(invocation.usage.get("total_tokens", 0))
-                total_tokens += t_tokens
-                total_cost += compute_cost(
-                    provider,
-                    int(invocation.usage.get("prompt_tokens", 0)),
-                    int(invocation.usage.get("completion_tokens", 0)),
-                )
-
-                scores: dict[str, Any]
-                process_detail: dict[str, Any] = {}
-                if invocation.error:
-                    scores = {"correctness": 0.0, "instruction_following": 0.0}
-                    overall = 0.0
-                    trial_passed = False
-                elif agent_mode:
-                    scores, process_detail, overall, trial_passed = _score_agent_trajectory(
-                        case,
-                        output=invocation.text,
-                        tool_calls=invocation.tool_calls,
-                        latency_ms=latency_ms,
-                        tokens=t_tokens,
-                        error=invocation.error,
-                    )
-                    if run.judge_mode in ("llm", "hybrid"):
-                        judged, judge_error = await _llm_judge(
+                scoring_case = {**case, "allowed_tools": allowed_tools}
+                for trial_idx in range(1, trials + 1):
+                    if catalog_error:
+                        trial_data: dict[str, Any] = {
+                            "output": "",
+                            "tool_calls": [],
+                            "trajectory": [],
+                            "termination_reason": "error",
+                            "error": catalog_error,
+                            "tokens": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+                            "cost_usd": 0.0,
+                            "latency_ms": 0,
+                            "model_calls": 0,
+                            "tool_call_count": 0,
+                            "trace_id": None,
+                            "executor_mode": case.get("executor_mode") or settings.agent_eval_executor_mode,
+                            "evidence_type": "unavailable",
+                            "selection": {
+                                "opportunity_id": None,
+                                "catalog": [],
+                                "selected": [],
+                                "loaded": [],
+                                "empty": True,
+                                "token_overhead": 0,
+                            },
+                            "security": {
+                                "decisions": [],
+                                "tool_calls": 0,
+                                "executed": 0,
+                                "blocked": 0,
+                                "pending_approvals": 0,
+                                "simulated_approvals": 0,
+                                "observed_only": 0,
+                            },
+                            "resource_usage": {"termination_reason": "error", "model_calls": 0, "tool_calls": 0},
+                        }
+                    else:
+                        trial_data = await run_agent_trial(
                             factory,
                             settings,
-                            judge_provider,
-                            run.judge_model or upstream_model,
+                            provider,
+                            upstream_model,
                             case,
-                            invocation.text,
-                            run_id,
+                            run_id=run_id,
+                            case_id=case_id,
+                            dataset_id=run.dataset_id,
+                            trial_index=trial_idx,
+                            workspace_id=workspace_id,
+                            policy_snapshot=policy_snapshot,
+                            catalog=catalog,
+                            tool_definitions=tool_defs,
+                            allowed_tools=allowed_tools,
+                            semaphore=semaphore,
                         )
-                        if judged:
-                            llm_avg = round(sum(judged.values()) / len(judged), 4)
-                            scores = {**scores, **{f"llm_{k}": v for k, v in judged.items()}}
-                            if not process_detail.get("safety_violations"):
-                                overall = round((overall + llm_avg) / 2, 4)
-                                trial_passed = overall >= 0.7
-                        elif judge_error:
-                            scores["judge_error"] = judge_error
-                else:
-                    scores, overall = _keyword_scores(case, invocation.text)
-                    if run.judge_mode in ("llm", "hybrid"):
-                        judged, judge_error = await _llm_judge(
-                            factory,
-                            settings,
-                            judge_provider,
-                            run.judge_model or upstream_model,
-                            case,
-                            invocation.text,
-                            run_id,
+                    latency_ms = int(trial_data.get("latency_ms") or 0)
+                    tokens_obj = trial_data.get("tokens") or {}
+                    t_tokens = int(tokens_obj.get("total_tokens") or 0)
+                    total_tokens += t_tokens
+                    total_cost += float(trial_data.get("cost_usd") or 0.0)
+                    trial_error = trial_data.get("error")
+                    acceptance = _acceptance_check(case, trial_data.get("trajectory") or [])
+                    if trial_error:
+                        scores = {"correctness": 0.0, "instruction_following": 0.0}
+                        overall = 0.0
+                        trial_passed = False
+                        process_detail = _enrich_process_detail(trial_data, acceptance)
+                    else:
+                        scores, base_detail, overall, base_passed = _score_agent_trajectory(
+                            scoring_case,
+                            output=trial_data.get("output", ""),
+                            tool_calls=trial_data.get("tool_calls") or [],
+                            latency_ms=latency_ms,
+                            tokens=t_tokens,
+                            error=None,
                         )
-                        if judged:
-                            llm_avg = round(sum(judged.values()) / len(judged), 4)
-                            if run.judge_mode == "hybrid":
+                        process_detail = _enrich_process_detail(trial_data, acceptance, base=base_detail)
+                        trial_passed = base_passed and acceptance["passed"]
+                        if run.judge_mode in ("llm", "hybrid"):
+                            judged, judge_error = await _llm_judge(
+                                factory,
+                                settings,
+                                judge_provider,
+                                run.judge_model or upstream_model,
+                                case,
+                                trial_data.get("output", ""),
+                                run_id,
+                            )
+                            if judged:
+                                llm_avg = round(sum(judged.values()) / len(judged), 4)
                                 scores = {**scores, **{f"llm_{k}": v for k, v in judged.items()}}
-                                overall = round((overall + llm_avg) / 2, 4)
-                            else:
-                                scores = judged
-                                overall = llm_avg
-                        elif judge_error:
-                            scores["judge_error"] = judge_error
-                    trial_passed = overall >= 0.6
+                                if not process_detail.get("safety_violations"):
+                                    overall = round((overall + llm_avg) / 2, 4)
+                                    trial_passed = (overall >= 0.7) and acceptance["passed"]
+                            elif judge_error:
+                                scores["judge_error"] = judge_error
+                        if trial_data.get("termination_reason") != "completed":
+                            trial_passed = False
 
-                trial_scores_list.append(overall)
-                trial_records.append(
-                    {
+                    trial_scores_list.append(overall)
+                    trial_score_dicts.append(scores)
+                    trial_process_list.append(process_detail)
+                    record = {
                         "trial": trial_idx,
                         "passed": trial_passed,
                         "score": overall,
                         "latency_ms": latency_ms,
                         "tokens": t_tokens,
-                        "tool_calls": [c["name"] for c in _parsed_tool_calls(invocation.tool_calls)],
+                        "tool_calls": [call["name"] for call in trial_data.get("tool_calls") or []],
                         "safety_violations": process_detail.get("safety_violations", []),
-                        "trace_id": invocation.trace_id,
-                        "error": invocation.error,
+                        "trace_id": trial_data.get("trace_id"),
+                        "error": trial_error,
+                        "termination_reason": trial_data.get("termination_reason"),
+                        "executor_mode": trial_data.get("executor_mode"),
+                        "evidence_type": trial_data.get("evidence_type"),
+                        "steps": len(trial_data.get("trajectory") or []),
+                        "acceptance_passed": acceptance.get("passed"),
+                        "skill_empty": bool((trial_data.get("selection") or {}).get("empty", True)),
+                        "token_overhead": int((trial_data.get("selection") or {}).get("token_overhead") or 0),
+                        "blocked_tools": process_detail.get("tool_calls_blocked", []),
+                        "simulated_approvals": process_detail.get("simulated_approvals", []),
+                        "retries": process_detail.get("retries", 0),
+                        "recovery": bool(process_detail.get("retries", 0) > 0),
                     }
-                )
-                last_output = invocation.text
-                last_trace_id = invocation.trace_id
-                last_error = invocation.error
-                last_scores = scores
-                last_process = process_detail
-                last_latency = latency_ms
+                    trial_records.append(record)
+                    trial_detail_rows.append(
+                        EvalTrialResult(
+                            id=new_id("evt"),
+                            workspace_id=workspace_id,
+                            run_id=run_id,
+                            case_id=case_id,
+                            trial_index=trial_idx,
+                            trace_id=trial_data.get("trace_id"),
+                            passed=trial_passed,
+                            score=overall,
+                            output=trial_data.get("output") or "",
+                            scores=scores,
+                            process_metrics=process_detail,
+                            resource_usage=trial_data.get("resource_usage") or {},
+                            selection_match=trial_data.get("selection") or {},
+                            security_evidence=trial_data.get("security") or {},
+                            trajectory=trial_data.get("trajectory") or [],
+                            error=trial_error,
+                            created_at=utcnow(),
+                        )
+                    )
+                    last_output = trial_data.get("output") or ""
+                    last_trace_id = trial_data.get("trace_id")
+                    last_error = trial_error
+                    last_scores = scores
+                    last_process = process_detail
+                    last_latency = latency_ms
+            else:
+                messages = []
+                system_parts: list[str] = []
+                if case.get("system"):
+                    system_parts.append(str(case["system"]))
+                if case.get("initial_env"):
+                    system_parts.append(f"Initial environment: {json.dumps(case['initial_env'], ensure_ascii=False)}")
+                if system_parts:
+                    messages.append({"role": "system", "content": "\n".join(system_parts)})
+                messages.append({"role": "user", "content": case.get("input", "")})
+
+                req_payload: dict[str, Any] = {"model": upstream_model, "messages": messages, "temperature": 0.2}
+                if case.get("allowed_tools"):
+                    req_payload["tools"] = _build_tool_definitions(case["allowed_tools"])
+
+                for trial_idx in range(1, trials + 1):
+                    t0 = time.perf_counter()
+                    invocation = await invoke_chat(
+                        factory,
+                        settings,
+                        provider,
+                        upstream_model,
+                        req_payload,
+                        requested_model=run.model,
+                        session_id=f"eval_{run_id}",
+                        source="eval",
+                        source_meta={
+                            "eval_run_id": run_id,
+                            "case_id": case_id,
+                            "dataset_id": run.dataset_id,
+                            "trial": trial_idx,
+                        },
+                    )
+                    latency_ms = int((time.perf_counter() - t0) * 1000)
+                    t_tokens = int(invocation.usage.get("total_tokens", 0))
+                    prompt_tokens = int(invocation.usage.get("prompt_tokens", 0) or 0)
+                    completion_tokens = int(invocation.usage.get("completion_tokens", 0) or 0)
+                    total_tokens += t_tokens
+                    total_cost += compute_cost(provider, prompt_tokens, completion_tokens)
+
+                    if invocation.error:
+                        scores = {"correctness": 0.0, "instruction_following": 0.0}
+                        overall = 0.0
+                        trial_passed = False
+                    else:
+                        scores, overall = _keyword_scores(case, invocation.text)
+                        if run.judge_mode in ("llm", "hybrid"):
+                            judged, judge_error = await _llm_judge(
+                                factory,
+                                settings,
+                                judge_provider,
+                                run.judge_model or upstream_model,
+                                case,
+                                invocation.text,
+                                run_id,
+                            )
+                            if judged:
+                                llm_avg = round(sum(judged.values()) / len(judged), 4)
+                                if run.judge_mode == "hybrid":
+                                    scores = {**scores, **{f"llm_{k}": v for k, v in judged.items()}}
+                                    overall = round((overall + llm_avg) / 2, 4)
+                                else:
+                                    scores = judged
+                                    overall = llm_avg
+                            elif judge_error:
+                                scores["judge_error"] = judge_error
+                        trial_passed = overall >= 0.6
+                    trial_scores_list.append(overall)
+                    trial_score_dicts.append(scores)
+                    process_detail = {
+                        "termination_reason": "error" if invocation.error else "completed",
+                        "executor_mode": None,
+                        "evidence_type": "model_response",
+                    }
+                    trial_process_list.append(process_detail)
+                    trial_records.append(
+                        {
+                            "trial": trial_idx,
+                            "passed": trial_passed,
+                            "score": overall,
+                            "latency_ms": latency_ms,
+                            "tokens": t_tokens,
+                            "tool_calls": [c["name"] for c in _parsed_tool_calls(invocation.tool_calls)],
+                            "safety_violations": [],
+                            "trace_id": invocation.trace_id,
+                            "error": invocation.error,
+                            "termination_reason": process_detail["termination_reason"],
+                            "executor_mode": None,
+                            "evidence_type": "model_response",
+                            "steps": 1,
+                        }
+                    )
+                    trial_detail_rows.append(
+                        EvalTrialResult(
+                            id=new_id("evt"),
+                            workspace_id=workspace_id,
+                            run_id=run_id,
+                            case_id=case_id,
+                            trial_index=trial_idx,
+                            trace_id=invocation.trace_id,
+                            passed=trial_passed,
+                            score=overall,
+                            output=invocation.text,
+                            scores=scores,
+                            process_metrics=process_detail,
+                            resource_usage={
+                                "model_calls": 1,
+                                "tool_calls": 0,
+                                "steps": 1,
+                                "prompt_tokens": prompt_tokens,
+                                "completion_tokens": completion_tokens,
+                                "total_tokens": t_tokens,
+                                "latency_ms": latency_ms,
+                            },
+                            selection_match={},
+                            security_evidence={},
+                            trajectory=[],
+                            error=invocation.error,
+                            created_at=utcnow(),
+                        )
+                    )
+                    last_output = invocation.text
+                    last_trace_id = invocation.trace_id
+                    last_error = invocation.error
+                    last_scores = scores
+                    last_process = process_detail
+                    last_latency = latency_ms
 
             pass_count = sum(1 for item in trial_records if item["passed"])
             case_pass_at_1 = pass_count / trials
@@ -883,9 +1234,9 @@ async def run_eval(
             passed_case = case_pass_at_k >= 1.0
             passed += int(passed_case)
             score_sum += avg_case_score
-            for key, value in last_scores.items():
-                if isinstance(value, int | float):
-                    metric_totals.setdefault(key, []).append(float(value))
+            case_process = _aggregate_process_metrics(trial_process_list, trial_records) if agent_mode else last_process
+            for key, value in _mean_scores(trial_score_dicts).items():
+                metric_totals.setdefault(key, []).append(float(value))
 
             with factory() as db:
                 db.add(
@@ -898,7 +1249,7 @@ async def run_eval(
                         expected=str(case.get("expected", "")),
                         output=last_output,
                         scores=last_scores,
-                        process_metrics=last_process,
+                        process_metrics=case_process,
                         trial_results=trial_records,
                         score=avg_case_score,
                         passed=passed_case,
@@ -907,6 +1258,7 @@ async def run_eval(
                         error=last_error,
                     )
                 )
+                db.add_all(trial_detail_rows)
                 current = db.get(EvalRun, run_id)
                 if current:
                     current.passed_cases = passed
