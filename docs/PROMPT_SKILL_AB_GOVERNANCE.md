@@ -319,6 +319,8 @@ Skill 版本快照覆盖 `SKILL.md`、脚本、模板、配置、引用文档等
 
 ## 8. 分阶段实施顺序
 
+高并发底座和任务接入统一遵循 [HIGH_CONCURRENCY_TASK_ARCHITECTURE.md（v2）](HIGH_CONCURRENCY_TASK_ARCHITECTURE.md)，尤其是第 8 节的 `TaskScheduler`、`TrialJob`、`execute_trial`、`ProviderLimiter` 和结果幂等契约。10.3 及 10.4 复用 P2 已有 PostgreSQL `jobs` 与独立 asyncio Worker，基础执行器可先通过本地适配调用；分布式启用前需完成执行代数、未知副作用处理及共享配额验证。任务队列的 schema 和迁移由高并发底座统一维护。
+
 | 阶段 | 开发内容 | 关键交付与验收 |
 | --- | --- | --- |
 | **10.1** | 统一资产、完整技能包快照、不可变版本、Diff、多资产引用 | 包哈希、文件级 Diff、并发版本分配、历史版本恢复、`asset_usage` 与既有表 Additive 迁移及历史数据兼容测试 |
