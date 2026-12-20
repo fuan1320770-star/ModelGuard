@@ -14,6 +14,7 @@ from .models import (
     ProbeResult,
     ProbeRun,
     PromptAsset,
+    PromptRelease,
     PromptVersion,
     Provider,
     SandboxSnapshot,
@@ -504,3 +505,60 @@ def prompt_asset_public(asset: PromptAsset, versions: list[PromptVersion] | None
         data["versions"] = [prompt_version_public(item) for item in versions]
         data["version_count"] = len(versions)
     return data
+
+
+def prompt_release_public(release: PromptRelease) -> dict[str, Any]:
+    return {
+        "id": release.id,
+        "asset_id": release.asset_id,
+        "action": release.action,
+        "experiment_id": release.experiment_id,
+        "previous_release_id": release.previous_release_id,
+        "rollback_target_release_id": release.rollback_target_release_id,
+        "routing_revision": release.routing_revision,
+        "from_active_version_id": release.from_active_version_id,
+        "to_active_version_id": release.to_active_version_id,
+        "canary_version_id": release.canary_version_id,
+        "canary_percent": release.canary_percent,
+        "routing_key": release.routing_key,
+        "emergency_override_version_id": release.emergency_override_version_id,
+        "gate_report_id": release.gate_report_id,
+        "eval_experiment_id": release.eval_experiment_id,
+        "gate_report": release.gate_report,
+        "operator": release.operator or "",
+        "note": release.note or "",
+        "created_at": iso(release.created_at),
+    }
+
+
+def prompt_resolution_public(resolution: dict[str, Any]) -> dict[str, Any]:
+    from .services.prompt_packages import package_hash_from_ref
+
+    asset: PromptAsset = resolution["asset"]
+    version: PromptVersion = resolution["version"]
+    package_hash = package_hash_from_ref(version.package_ref) if version.package_ref else None
+    return {
+        "asset_id": asset.id,
+        "asset_name": asset.name,
+        "asset_type": asset.asset_type,
+        "version_id": version.id,
+        "version": version.version,
+        "release_id": resolution.get("release_id"),
+        "experiment_id": resolution.get("experiment_id"),
+        "variant": resolution["variant"],
+        "routing_revision": resolution["routing_revision"],
+        "content_hash": version.content_hash,
+        "content": version.content or "",
+        "token_count": version.token_count,
+        "tokenizer_id": version.tokenizer_id,
+        "package_ref": version.package_ref,
+        "package_hash": package_hash,
+        "package_manifest": version.package_manifest or [],
+        "trigger_description": version.trigger_description or "",
+        "trigger_keywords": version.trigger_keywords or [],
+        "declared_tools": version.declared_tools or [],
+        "binding_id": resolution.get("binding_id"),
+        "bound": resolution.get("bound", False),
+        "experiment_traffic": resolution.get("experiment_traffic", False),
+        "non_experiment": resolution.get("non_experiment", False),
+    }

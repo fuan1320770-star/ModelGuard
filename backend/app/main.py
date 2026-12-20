@@ -71,6 +71,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "X-ModelGuard-Trace-Id",
             "X-ModelGuard-Provider",
             "X-ModelGuard-Model",
+            "X-ModelGuard-Prompt-Version",
+            "X-ModelGuard-Prompt-Variant",
         ],
     )
 

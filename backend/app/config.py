@@ -129,6 +129,12 @@ class Settings(BaseSettings):
     prompt_package_max_total_bytes: int = 5_000_000
     prompt_package_max_path_length: int = 240
     prompt_package_orphan_min_age_seconds: int = 3600
+    # Operator key for release management endpoints (empty = local dev, no extra check).
+    prompt_admin_key: str = ""
+    # Session/user binding idle timeout used when no explicit session-end event arrives.
+    prompt_binding_idle_timeout_minutes: int = 1440
+    # How managed gateway system messages merge with caller-supplied system messages: prepend | replace.
+    prompt_system_merge: str = "prepend"
 
     @property
     def resolved_database_url(self) -> str:

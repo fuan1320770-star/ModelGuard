@@ -329,3 +329,31 @@ class PromptVersionCreate(BaseModel):
     trigger_keywords: list[str] | None = Field(default=None, max_length=200)
     declared_tools: list[str] | None = Field(default=None, max_length=200)
     package_files: list[PackageFileIn] | None = Field(default=None, max_length=1000)
+
+
+class PromptReleaseBase(BaseModel):
+    expected_routing_revision: int = Field(ge=0)
+    gate_report_id: str | None = Field(default=None, max_length=32)
+    gate_report: dict[str, Any] | None = None
+    eval_experiment_id: str | None = Field(default=None, max_length=64)
+    operator: str = Field(default="", max_length=120)
+    note: str = Field(default="", max_length=4000)
+
+
+class PromptRolloutIn(PromptReleaseBase):
+    version: str = Field(min_length=1, max_length=64)
+    canary_percent: int = Field(ge=0, le=100)
+    routing_key: Literal["session_id", "user_id"] | None = None
+
+
+class PromptPromoteIn(PromptReleaseBase):
+    pass
+
+
+class PromptRollbackIn(PromptReleaseBase):
+    target_version: str | None = Field(default=None, max_length=64)
+    mode: Literal["normal", "emergency"] = "normal"
+
+
+class PromptClearOverrideIn(PromptReleaseBase):
+    pass

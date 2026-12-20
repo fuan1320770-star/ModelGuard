@@ -17,6 +17,7 @@ from ..models import Provider, Trace, utcnow
 from ..security import decrypt_secret
 from . import mock_model
 from .notifications import emit_trace_error, kick_dispatchers
+from .prompt_routing import record_injection_usage
 from .telemetry_export import enqueue_trace_export, kick_exporters
 from .tool_policy import evaluate_gateway_tool_calls
 
@@ -146,6 +147,7 @@ def create_trace_row(
     api_key_name: str | None = None,
     endpoint: str = "/v1/chat/completions",
     created_at=None,
+    prompt_injection: dict[str, Any] | None = None,
 ) -> str:
     trace_id = new_id("trc")
     with session_factory() as db:
@@ -167,7 +169,13 @@ def create_trace_row(
             metadata_json={"source": source, **(source_meta or {})},
             created_at=created_at or utcnow(),
         )
+        if prompt_injection:
+            for field_name, value in (prompt_injection.get("trace_fields") or {}).items():
+                setattr(trace, field_name, value)
         db.add(trace)
+        db.flush()
+        if prompt_injection:
+            record_injection_usage(db, prompt_injection, trace_id=trace_id, session_id=session_id)
         db.commit()
     return trace_id
 
@@ -288,6 +296,7 @@ async def invoke_chat(
     client: str | None = None,
     created_at=None,
     notify: bool = True,
+    prompt_injection: dict[str, Any] | None = None,
 ) -> Invocation:
     """Non-streaming invocation. Always records a trace, including failures."""
     requested_model = requested_model or payload.get("model") or upstream_model
@@ -305,6 +314,7 @@ async def invoke_chat(
         client=client,
         streamed=False,
         created_at=created_at,
+        prompt_injection=prompt_injection,
     )
 
     upstream_payload = dict(payload)

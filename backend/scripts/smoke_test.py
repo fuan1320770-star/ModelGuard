@@ -1264,6 +1264,84 @@ def run(base_url: str, key_file: str) -> None:
         "stored skill package can be retrieved and matches its hash",
     )
 
+    prompt_detail = request(f"{base_url}/api/prompts/{prompt_id}", headers=closed_auth).json()
+    rollout = request(
+        f"{base_url}/api/prompts/{prompt_id}/rollout",
+        method="POST",
+        payload={
+            "version": "v2",
+            "canary_percent": 100,
+            "expected_routing_revision": prompt_detail["routing_revision"],
+        },
+        headers=closed_auth,
+    )
+    check(
+        rollout.status == 200 and rollout.json()["release"]["action"] == "rollout",
+        "prompt version can be rolled out as a canary experiment",
+    )
+    rollout_body = rollout.json()
+    resolve_url = f"{base_url}/api/prompts/{prompt_name}/resolve?session_id=ses_ci_prompt_resolve"
+    unauthorized_resolve = request(resolve_url)
+    check(unauthorized_resolve.status == 401, "prompt resolve requires a gateway key")
+    resolved = request(resolve_url, headers=closed_auth)
+    resolved_body = resolved.json()
+    check(
+        resolved.status == 200
+        and resolved_body["version"] == "v2"
+        and resolved_body["variant"] == "canary"
+        and resolved_body["experiment_id"] == rollout_body["release"]["experiment_id"],
+        "resolve returns the bound canary version for a session",
+    )
+    promoted = request(
+        f"{base_url}/api/prompts/{prompt_id}/promote",
+        method="POST",
+        payload={"expected_routing_revision": rollout_body["asset"]["routing_revision"]},
+        headers=closed_auth,
+    )
+    check(
+        promoted.status == 200 and promoted.json()["asset"]["active_version_id"] == prompt_v2.json()["version"]["id"],
+        "canary version can be promoted to stable",
+    )
+    rolled_back = request(
+        f"{base_url}/api/prompts/{prompt_id}/rollback",
+        method="POST",
+        payload={"expected_routing_revision": promoted.json()["asset"]["routing_revision"]},
+        headers=closed_auth,
+    )
+    check(
+        rolled_back.status == 200
+        and rolled_back.json()["release"]["action"] == "rollback"
+        and rolled_back.json()["asset"]["active_version_id"] == prompt_v1.json()["version"]["id"],
+        "release history supports rollback to the previous stable version",
+    )
+    gateway_prompt_response = request(
+        f"{base_url}/v1/chat/completions",
+        method="POST",
+        payload={
+            "model": "mock-orion-large",
+            "messages": [{"role": "user", "content": "What is 17 multiplied by 23?"}],
+        },
+        headers={
+            **closed_auth,
+            "X-ModelGuard-Session": "ses_ci_prompt_gateway",
+            "X-ModelGuard-Prompt": prompt_name,
+            "X-ModelGuard-Prompt-Vars": json.dumps({"role": "auditor"}),
+        },
+    )
+    prompt_trace_id = gateway_prompt_response.headers.get("x-modelguard-trace-id")
+    check(
+        gateway_prompt_response.status == 200
+        and gateway_prompt_response.headers.get("x-modelguard-prompt-version") == "v1"
+        and gateway_prompt_response.headers.get("x-modelguard-prompt-variant") == "stable",
+        "gateway prompt injection returns version and variant headers",
+    )
+    prompt_trace = request(f"{base_url}/api/traces/{prompt_trace_id}").json()["trace"]
+    check(
+        prompt_trace["prompt_version"] == "v1"
+        and prompt_trace["request_json"]["messages"][0]["content"] == "You are auditor. Answer briefly.",
+        "gateway injection records the rendered prompt on the trace",
+    )
+
     print("\nSMOKE TEST PASSED")
 
 

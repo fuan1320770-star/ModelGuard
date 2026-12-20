@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from ..config import Settings
 from ..ids import new_id
-from ..models import AssetUsage, PromptAsset, PromptVersion, utcnow
+from ..models import AssetUsage, PromptAsset, PromptRelease, PromptVersion, utcnow
 from ..schemas import PromptVersionCreate
 from .prompt_packages import (
     PackageFile,
@@ -241,7 +241,29 @@ def create_prompt_version(
             db.add(row)
             db.flush()
             if current.active_version_id is None:
+                release_id = new_id("prl")
                 current.active_version_id = row.id
+                current.current_release_id = release_id
+                current.routing_revision = (current.routing_revision or 0) + 1
+                db.add(
+                    PromptRelease(
+                        id=release_id,
+                        asset_id=asset_id,
+                        action="initial",
+                        experiment_id=None,
+                        previous_release_id=None,
+                        rollback_target_release_id=None,
+                        routing_revision=current.routing_revision,
+                        from_active_version_id=None,
+                        to_active_version_id=row.id,
+                        canary_version_id=None,
+                        canary_percent=0,
+                        routing_key=current.routing_key,
+                        emergency_override_version_id=None,
+                        operator=payload.created_by,
+                        note=payload.change_note,
+                    )
+                )
             db.commit()
             db.refresh(row)
             return row

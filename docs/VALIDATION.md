@@ -14,11 +14,11 @@ $ cd backend
 $ ..\.venv\Scripts\python -m ruff check .
 All checks passed!
 $ ..\.venv\Scripts\python -m ruff format --check .
-82 files already formatted
+84 files already formatted
 $ ..\.venv\Scripts\python -m pytest -ra
-........................................................................ [ 68%]
-.................................                                        [100%]
-105 passed
+........................................................................ [ 61%]
+.............................................                            [100%]
+117 passed
 ```
 
 覆盖内容：
@@ -44,6 +44,7 @@ $ ..\.venv\Scripts\python -m pytest -ra
 - `tests/test_governance_hardening.py`（5 个治理加固测试）：路径穿越归一化与权限档位；`Idempotency-Key` 跨 check / execution / audit 幂等；单次审批防篡改与重放阻断；沙箱准入拦截、隔离 / 释放与闭环对账；Hook 脚本辅助函数与脱敏。
 - `tests/test_user_usage_and_agent_eval.py`（3 个用户用量与 Agent 轨迹评估测试）：按用户 / API Key 的用量隔离与会话归属；Agent 轨迹评估、pass@k 与人工复核；基准导入与失败演化统计。
 - `tests/test_prompt_assets.py`（26 个 Prompt / Skill 指令资产测试）：Skill 包清单、内容寻址哈希、回读与跨资产去重；非法路径（穿越 / 绝对路径 / 盘符 / 反斜杠 / 控制字符 / NTFS 冒号 / Windows 保留名 / 首尾空白）、符号链接、重复路径、文件数 / 单文件 / 总量 / 路径长度上限；存储篡改检测、重新上传拒绝与孤立包回收；资产 CRUD 与工作区隔离；版本校验、`content_hash` 与触发字段继承；文件级 / 行级 / 二进制 / 元数据 Diff 与参数校验；历史版本包取回；6 线程并发版本分配；`asset_usage` 幂等、归属校验与多资产同调用；`eval_trial_results` 唯一约束；旧库 Additive 列与索引恢复及遗留行兼容。
+- `tests/test_prompt_routing.py`（12 个 Prompt / Skill 灰度发布与网关注入测试）：确定性分桶与作用域；会话模式灰度启动、比例调整、候选切换、归零与实验生命周期；跨会话/用户粘性与旧实验归因；用户分组限制、实验切换关闭旧分组与缺失可信身份的非实验回退；Promote / 普通回滚 / 紧急回滚 / 解除覆盖的发布历史、绑定关闭与存量会话影响；并发解析同一会话单一绑定；会话结束与闲置过期重绑；发布接口 `expected_routing_revision` 乐观锁与操作员密钥；`resolve` 网关密钥鉴权与工作区隔离；模板渲染、重复注入防护与 `prepend`/`replace` 合并；网关注入非流式/流式一致性、Skill 多值请求头与 `asset_usage` 归因。
 
 ### 1.2 前端
 
@@ -87,12 +88,12 @@ $ python backend/scripts/smoke_test.py --base-url http://127.0.0.1:8000 --key-fi
 [13/16] Tool governance: policies, approvals and decision log ... ok（10 项）
 [14/16] Falco runtime alert ingestion and audit correlation ... ok（7 项）
 [15/16] Sandbox consistency and leakage probes ... ok（8 项）
-[16/16] Closed-loop governance: risk verdict, execution verification, admission gate, kill switch, boundary experiment and instruction assets ... ok（45 项）
+[16/16] Closed-loop governance: risk verdict, execution verification, admission gate, kill switch, boundary experiment, instruction releases and gateway injection ... ok（52 项）
 
 SMOKE TEST PASSED
 ```
 
-共 135 项检查（前 15 步 90 项 + 第 16 步闭环治理与指令资产 45 项）；已在本地全新临时数据目录验证全部通过（2026-12-20 复跑，含 10.1 新增 7 项指令资产检查）。第 16 步覆盖：闭环总览与设置、路径穿越归一化、只读权限档位、幂等 `Idempotency-Key` 检查、执行回执校验与 DLP 脱敏（`[REDACTED:openai_key]` / `[REDACTED:canary]`）、`approved_executed` 风险结论与「意图 → 决策 → 执行 → 风险结论」时间线、审计会话详情聚合、审批令牌 `atk_` + 一次性执行令牌 `mgt_` 的 claim / authorize / report 与令牌重用 bypass 检测、`policy_bypassed` 风险判定、恶意沙箱快照触发准入网关锁会话与工具拒绝 / 人工释放、手动隔离后网关 403 与释放、Falco Emergency 告警触发 kill switch（默认 `kill_switch_docker_enabled=false`，动作为 `revoke_only` / `skipped`，仍吊销会话并写入 `kill_switch` 证据）、治理指标聚合、任务阶段权限档位列表与应用、边界对比模拟实验（未硬化 100% vs 硬化 0% 越界成功率），以及 10.1 的 Prompt v1/v2 创建与哈希差异、行级 Diff、Skill 包拒绝路径穿越、内容寻址存储与取回。
+共 142 项检查（前 15 步 90 项 + 第 16 步闭环治理、指令资产与发布注入 52 项）；已在本地全新临时数据目录验证全部通过（2026-12-20 复跑，含 10.1 新增 7 项指令资产检查与 10.2 新增 7 项发布、解析与网关注入检查）。第 16 步覆盖：闭环总览与设置、路径穿越归一化、只读权限档位、幂等 `Idempotency-Key` 检查、执行回执校验与 DLP 脱敏（`[REDACTED:openai_key]` / `[REDACTED:canary]`）、`approved_executed` 风险结论与「意图 → 决策 → 执行 → 风险结论」时间线、审计会话详情聚合、审批令牌 `atk_` + 一次性执行令牌 `mgt_` 的 claim / authorize / report 与令牌重用 bypass 检测、`policy_bypassed` 风险判定、恶意沙箱快照触发准入网关锁会话与工具拒绝 / 人工释放、手动隔离后网关 403 与释放、Falco Emergency 告警触发 kill switch（默认 `kill_switch_docker_enabled=false`，动作为 `revoke_only` / `skipped`，仍吊销会话并写入 `kill_switch` 证据）、治理指标聚合、任务阶段权限档位列表与应用、边界对比模拟实验（未硬化 100% vs 硬化 0% 越界成功率），10.1 的 Prompt v1/v2 创建与哈希差异、行级 Diff、Skill 包拒绝路径穿越、内容寻址存储与取回，以及 10.2 的灰度发布与实验创建、`resolve` 未授权拒绝与 Canary 会话解析、Promote 至 Stable、回滚至上一稳定版、网关 Prompt 注入版本/变体响应头与 Trace 渲染结果记录。
 
 > 说明：此前第 1–15 步（90 项）已在 `modelguard:v7-local` 容器内通过；本次合并增加第 16 步后未重新构建镜像，容器内复跑由 CI `container` 阶段覆盖。
 
@@ -380,6 +381,17 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 - **自动化测试**：`tests/test_prompt_assets.py`（26 个用例）覆盖上述包安全、完整性、资产/版本/Diff、并发分配、`asset_usage`、`eval_trial_results` 唯一约束与旧库迁移兼容；全量 105 个 pytest 用例通过，Ruff lint / format 通过。
 - **冒烟**：`smoke_test.py` 第 16 步新增 7 项指令资产检查（Prompt v1/v2 创建与哈希差异、行级 Diff、Skill 包路径穿越拒绝、内容寻址存储与取回），在全新临时数据目录实跑全部通过（共 135 项）。
 - **未包含（后续阶段）**：解析路由 / 灰度 / 会话绑定与回滚（10.2）、Skill 事件与离线 ToolGate / 多步执行器（10.3）、消融评测与四层门禁（10.4）、控制台资产页与线上 A/B 看板（10.5）；本阶段尚未把资产版本接入网关注入或 `resolve` 接口。
+
+### 9.10 Prompt 与 Skill 在线灰度、绑定与网关注入（阶段 10.2）
+
+- **数据模型**：新增 `prompt_session_bindings`（会话/用户分组绑定，SQLite 部分唯一索引分别在 `binding_scope='session' AND ended_at IS NULL` 的会话维度与 `binding_scope='user' AND ended_at IS NULL` 的实验维度保证唯一）与 `prompt_releases`（发布与回滚历史）；首个版本成为 Stable 时自动写入 `initial` 发布记录并递增 `routing_revision`。
+- **确定性分桶与粘性绑定**：`bucket_for` 对 `[workspace_id, asset_id, experiment_id, routing_key_value]` 的固定 UTF-8 JSON 序列化取 SHA-256 无符号整数 `% 100`；会话模式按 `session_id` 分桶并建立会话绑定；用户模式按实验建立用户分组，新会话继承分组版本后再固定会话绑定；调整比例沿用实验、存量绑定不变、新会话/新用户按新比例；候选版本或分流键变更开启新实验并关闭旧用户分组（`experiment_ended`）；归零结束实验；缺少所选分流维度的可信标识时返回 Stable 且 `non_experiment=true`、不建绑定；闲置超时（默认 1440 分钟）关闭旧绑定（`expired`）并按当前配置重绑。并发解析同一会话通过唯一索引和重试收敛为单一绑定。
+- **发布生命周期**：`POST /api/prompts/{id}/rollout|promote|rollback|clear-override` 全部要求 `expected_routing_revision`，以 `UPDATE ... WHERE routing_revision = expected` 条件更新防并发覆盖（不匹配 409），返回 `release`、`asset` 与 `impact{affects_existing_sessions, closed_bindings}`。Promote 将 Canary 升为 Stable 并清理实验，存量会话保持原绑定；普通回滚默认选择历史上一稳定版本且不影响存量会话；紧急回滚设置 `emergency_override_version_id`、关闭非目标版本活跃绑定（`emergency_rollback`）并使解析结果 `variant=override`；覆盖期间阻断 rollout / promote / 普通回滚；`clear_override` 仅清除覆盖、不恢复已失效绑定；`GET /api/prompts/{id}/releases` 返回完整历史。
+- **解析接口与授权**：`GET /api/prompts/{id_or_name}/resolve` 复用网关 API Key 鉴权（未带或错误密钥 401、跨工作区 404、归档资产 409），返回版本正文、包哈希与清单、`release_id` / `experiment_id` / `variant` / `routing_revision` 及 `bound` / `binding_id` / `experiment_traffic` / `non_experiment`；发布接口在配置 `MODELGUARD_PROMPT_ADMIN_KEY` 时校验 `X-ModelGuard-Admin-Key`（缺失或错误 403）。
+- **网关透明注入**：`/v1/chat/completions` 支持 `X-ModelGuard-Prompt`、`X-ModelGuard-Prompt-Vars`（JSON 对象）与 `X-ModelGuard-Skill`（可重复或逗号分隔）；模板变量缺失返回 400；受管系统消息按 `MODELGUARD_PROMPT_SYSTEM_MERGE=prepend|replace` 合并，完全相同的系统消息已存在时不重复注入；响应头回传 `X-ModelGuard-Prompt-Version` / `X-ModelGuard-Prompt-Variant`，流式与非流式共用同一解析、注入与 Trace / `asset_usage` 记录路径（`prompt_*`、`skills_loaded`、`skill_token_overhead` 便捷字段与逐资产 `injected` 归因）。
+- **自动化测试**：`tests/test_prompt_routing.py`（12 个用例）覆盖上述分桶、双模式粘性、实验切换与归零、Promote / 普通回滚 / 紧急覆盖 / 解除、并发绑定、会话关闭与过期、鉴权与工作区隔离、操作员密钥、模板与合并规则、网关非流式与流式注入及归因；全量 117 个 pytest 用例通过，Ruff lint / format 通过。
+- **冒烟**：`smoke_test.py` 第 16 步新增 7 项 10.2 检查（灰度发布、`resolve` 鉴权与 Canary 解析、Promote、回滚、网关 Prompt 注入响应头与 Trace 渲染），全新临时数据目录实跑全部通过（共 142 项）。
+- **未包含（后续阶段）**：`skill_events` 与自主触发观测（10.3）、多步执行器与离线 ToolGate（10.3）、消融评测与四层门禁自动化阻断（10.4 / 10.5）、控制台资产页与线上 A/B 看板（10.5）；当前发布接口尚未强制校验门禁报告（仅记录相关字段），由 10.5 接入自动化门禁。
 
 真实 Langfuse / LiteLLM / MCP 运行时 / Falco / OpenHands 实例未在本机部署，因此上述相关验证使用 MockTransport、模拟告警、模拟容器配置与本地上报完成；真实部署步骤见 `docs/INTEGRATION.md` 第 7、8、12 节、`docs/TOOL_GOVERNANCE.md`、`docs/FALCO_INGESTION.md` 与 `docs/SANDBOX_CONSISTENCY.md`。
 

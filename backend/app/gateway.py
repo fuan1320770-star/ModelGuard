@@ -25,6 +25,13 @@ from .services.invoke import (
     invoke_chat,
     resolve_provider,
 )
+from .services.prompt_routing import (
+    PromptTemplateError,
+    apply_injection_to_payload,
+    parse_skill_headers,
+    plan_gateway_injection,
+)
+from .services.prompt_service import PromptConflictError, PromptNotFoundError, PromptValidationError
 
 router = APIRouter()
 
@@ -133,6 +140,49 @@ async def chat_completions(
             )
     source_meta = {"app": request.headers.get("x-modelguard-app") or "gateway", "user_id": user_id}
     client = request.headers.get("user-agent")
+
+    prompt_ref = (request.headers.get("x-modelguard-prompt") or "").strip() or None
+    skill_refs = parse_skill_headers(request.headers.getlist("x-modelguard-skill"))
+    injection_plan: dict[str, Any] | None = None
+    if prompt_ref or skill_refs:
+        variables: dict[str, Any] = {}
+        raw_vars = request.headers.get("x-modelguard-prompt-vars")
+        if raw_vars:
+            try:
+                parsed_vars = json.loads(raw_vars)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="X-ModelGuard-Prompt-Vars must be a JSON object") from exc
+            if not isinstance(parsed_vars, dict):
+                raise HTTPException(status_code=400, detail="X-ModelGuard-Prompt-Vars must be a JSON object")
+            variables = parsed_vars
+        routing_user_id = (
+            (request.headers.get("x-modelguard-user") or "").strip()
+            or str((payload.get("metadata") or {}).get("user_id") or "").strip()
+            or str(payload.get("user") or "").strip()
+            or None
+        )
+        workspace_id = api_key_row.workspace_id if api_key_row else "ws_default"
+        try:
+            injection_plan = plan_gateway_injection(
+                db,
+                settings,
+                workspace_id=workspace_id,
+                prompt_ref=prompt_ref,
+                skill_refs=skill_refs,
+                session_id=str(session_id) if session_id else None,
+                user_id=routing_user_id,
+                variables=variables,
+            )
+        except PromptNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except PromptConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except PromptTemplateError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except PromptValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        payload = apply_injection_to_payload(payload, injection_plan, settings)
+
     stream = bool(payload.get("stream"))
     factory = request.app.state.session_factory
 
@@ -150,12 +200,15 @@ async def chat_completions(
             source="gateway",
             source_meta=source_meta,
             client=client,
+            prompt_injection=injection_plan,
         )
         headers = {
             "X-ModelGuard-Trace-Id": invocation.trace_id,
             "X-ModelGuard-Provider": provider.name,
             "X-ModelGuard-Model": invocation.model,
         }
+        if injection_plan:
+            headers.update(injection_plan.get("response_headers") or {})
         response_body: Any = invocation.body or {"error": {"message": invocation.error or "Upstream error"}}
         if settings.dlp_enabled:
             redacted_body, kinds = redact_payload(response_body)
@@ -181,6 +234,7 @@ async def chat_completions(
         source_meta=source_meta,
         client=client,
         streamed=True,
+        prompt_injection=injection_plan,
     )
     headers = {
         "X-ModelGuard-Trace-Id": trace_id,
@@ -189,6 +243,8 @@ async def chat_completions(
         "Cache-Control": "no-cache",
         "X-Accel-Buffering": "no",
     }
+    if injection_plan:
+        headers.update(injection_plan.get("response_headers") or {})
 
     if provider.kind == "mock":
         stream_body = _mock_stream_response(

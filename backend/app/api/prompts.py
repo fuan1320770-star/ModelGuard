@@ -1,14 +1,36 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+import secrets
+
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import Settings
-from ..models import PromptAsset
-from ..schemas import PromptAssetCreate, PromptVersionCreate
-from ..serializers import prompt_asset_public, prompt_version_public
+from ..models import PromptAsset, PromptRelease
+from ..schemas import (
+    PromptAssetCreate,
+    PromptClearOverrideIn,
+    PromptPromoteIn,
+    PromptRollbackIn,
+    PromptRolloutIn,
+    PromptVersionCreate,
+)
+from ..serializers import (
+    prompt_asset_public,
+    prompt_release_public,
+    prompt_resolution_public,
+    prompt_version_public,
+)
 from ..services.prompt_packages import PromptPackageError, export_package
+from ..services.prompt_routing import (
+    clear_override_prompt,
+    find_asset_by_ref,
+    promote_prompt,
+    resolve_prompt,
+    rollback_prompt,
+    rollout_prompt,
+)
 from ..services.prompt_service import (
     PromptConflictError,
     PromptNotFoundError,
@@ -165,3 +187,136 @@ def diff_prompt_versions(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     diff["asset_id"] = asset.id
     return diff
+
+
+def _require_admin_key(request: Request, settings: Settings = Depends(get_runtime_settings)) -> None:
+    expected = settings.prompt_admin_key.strip()
+    if not expected:
+        return
+    provided = request.headers.get("x-modelguard-admin-key") or ""
+    if not provided or not secrets.compare_digest(provided, expected):
+        raise HTTPException(status_code=403, detail="Invalid or missing X-ModelGuard-Admin-Key")
+
+
+def _release_response(db: Session, release: PromptRelease, impact: dict[str, object]) -> dict[str, object]:
+    asset = db.get(PromptAsset, release.asset_id)
+    return {
+        "release": prompt_release_public(release),
+        "asset": prompt_asset_public(asset) if asset else None,
+        "impact": impact,
+    }
+
+
+@router.get("/{id_or_name}/resolve")
+def resolve_prompt_endpoint(
+    id_or_name: str,
+    request: Request,
+    session_id: str | None = None,
+    user_id: str | None = None,
+    workspace_id: str | None = None,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_runtime_settings),
+):
+    from ..gateway import authorize_request
+
+    api_key_row = authorize_request(request, db, settings)
+    workspace = api_key_row.workspace_id if api_key_row else (workspace_id or "ws_default")
+    try:
+        asset = find_asset_by_ref(db, workspace, id_or_name)
+        resolution = resolve_prompt(db, settings, asset.id, session_id=session_id, user_id=user_id)
+    except PromptNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PromptConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except PromptValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return prompt_resolution_public(resolution)
+
+
+@router.get("/{asset_id}/releases")
+def list_releases(asset_id: str, workspace_id: str = "ws_default", db: Session = Depends(get_db)):
+    asset = _asset_or_404(db, asset_id, workspace_id)
+    releases = list(
+        db.scalars(
+            select(PromptRelease)
+            .where(PromptRelease.asset_id == asset.id)
+            .order_by(PromptRelease.created_at.desc(), PromptRelease.id.desc())
+        )
+    )
+    return {"asset_id": asset.id, "items": [prompt_release_public(item) for item in releases]}
+
+
+@router.post("/{asset_id}/rollout")
+def rollout(
+    asset_id: str,
+    payload: PromptRolloutIn,
+    workspace_id: str = "ws_default",
+    db: Session = Depends(get_db),
+    _: None = Depends(_require_admin_key),
+):
+    try:
+        release, impact = rollout_prompt(db, asset_id, payload, workspace_id=workspace_id)
+    except PromptNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PromptConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except PromptValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _release_response(db, release, impact)
+
+
+@router.post("/{asset_id}/promote")
+def promote(
+    asset_id: str,
+    payload: PromptPromoteIn,
+    workspace_id: str = "ws_default",
+    db: Session = Depends(get_db),
+    _: None = Depends(_require_admin_key),
+):
+    try:
+        release, impact = promote_prompt(db, asset_id, payload, workspace_id=workspace_id)
+    except PromptNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PromptConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except PromptValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _release_response(db, release, impact)
+
+
+@router.post("/{asset_id}/rollback")
+def rollback(
+    asset_id: str,
+    payload: PromptRollbackIn,
+    workspace_id: str = "ws_default",
+    db: Session = Depends(get_db),
+    _: None = Depends(_require_admin_key),
+):
+    try:
+        release, impact = rollback_prompt(db, asset_id, payload, workspace_id=workspace_id)
+    except PromptNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PromptConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except PromptValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _release_response(db, release, impact)
+
+
+@router.post("/{asset_id}/clear-override")
+def clear_override(
+    asset_id: str,
+    payload: PromptClearOverrideIn,
+    workspace_id: str = "ws_default",
+    db: Session = Depends(get_db),
+    _: None = Depends(_require_admin_key),
+):
+    try:
+        release, impact = clear_override_prompt(db, asset_id, payload, workspace_id=workspace_id)
+    except PromptNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PromptConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except PromptValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _release_response(db, release, impact)

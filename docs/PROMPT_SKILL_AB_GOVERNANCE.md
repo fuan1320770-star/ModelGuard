@@ -126,7 +126,7 @@ Skill 版本快照覆盖 `SKILL.md`、脚本、模板、配置、引用文档等
 | `release_id` / `experiment_id` | `String(32)` | 建立绑定时的发布记录与灰度实验；无灰度时实验 ID 可为空 |
 | `routing_revision` | `Integer` | 建立绑定时的路由修订号 |
 | `version_id` | `String(32)` | 锁定的版本 ID |
-| `variant` | `String(20)` | 建立绑定时的 `stable` / `canary` 标签 |
+| `variant` | `String(20)` | 建立绑定时的 `stable` / `canary` 标签；紧急覆盖期间解析结果 `variant` 为 `override`，且不新建绑定 |
 | `bound_at` | `DateTime` | 绑定时间 |
 | `last_seen_at` / `expires_at` | `DateTime` | 最近活动及失效时间 |
 | `ended_at` / `end_reason` | `DateTime` / `String(60)` | 会话结束、实验结束、过期或紧急覆盖的失效记录 |
@@ -153,6 +153,8 @@ Skill 版本快照覆盖 `SKILL.md`、脚本、模板、配置、引用文档等
 | `operator` | `String(120)` | 操作人 |
 | `note` | `Text` | 变更/回滚说明 |
 | `created_at` | `DateTime` | 操作时间 |
+
+资产首个版本创建并成为 Stable 时自动写入一条 `initial` 发布记录并递增 `routing_revision`。
 
 ### 3.5 `skill_events`（Skill 触发与加载独立观测表）
 
@@ -227,9 +229,9 @@ Skill 版本快照覆盖 `SKILL.md`、脚本、模板、配置、引用文档等
 路由读取、绑定创建、发布状态更新和回滚记录均按事务处理，使用 `routing_revision` 防止并发配置覆盖，并在紧急回滚时使过期的解析缓存失效。普通归零与紧急回滚在控制台为不同操作。紧急回滚从下一次成功解析生效；已经发往上游的请求及外部 Agent 已加载的旧上下文无法自动撤回，外部 Agent 必须按解析修订号失效缓存，并在安全边界重新组装上下文或结束旧会话。
 
 接入方式同时支持：
-- **网关透明注入**：`POST /v1/chat/completions` 携带 `X-ModelGuard-Prompt` / `X-ModelGuard-Skill`；`X-ModelGuard-Skill` 可重复出现或以逗号分隔多个 Skill 名称，同一请求可注入的 Skill 数量与总 Token 上限由配置约束。响应头回传 `X-ModelGuard-Prompt-Version` 与 `X-ModelGuard-Prompt-Variant`，通过 Trace 详情查询全部资产版本引用。流式和非流式路径复用同一解析与注入逻辑；明确管理的系统消息由指定版本渲染，模板变量缺失时返回校验错误，并防止重复注入。应用原有系统消息的保留与合并规则需由集成明确配置。
-- **主动解析接口**：`GET /api/prompts/{id_or_name}/resolve?session_id=...&user_id=...`（`id_or_name` 接受资产 ID 或工作区内唯一名称，名称仅在工作区内解析；供外部 Agent 读取指定版本）。返回版本 ID、实际发布/实验 ID、variant、routing revision、包哈希和包访问引用。外部 Agent 在加载后回传真实使用信息；主动解析和网关注入应通过同一绑定标识避免重复加载。
-- 两种接口共用授权、工作区隔离、身份解析和路由规则。缺少选定分流维度的可信标识时使用 Stable 并标记非实验流量，避免匿名请求被绑定成同一个用户。管理和发布接口需独立的操作权限，禁止仅通过调用方传入名称或版本 ID 访问其他工作区资产。
+- **网关透明注入**：`POST /v1/chat/completions` 携带 `X-ModelGuard-Prompt` / `X-ModelGuard-Skill`；`X-ModelGuard-Skill` 可重复出现或以逗号分隔多个 Skill 名称，同一请求可注入的 Skill 数量与总 Token 上限由配置约束。Prompt 模板变量通过 `X-ModelGuard-Prompt-Vars`（JSON 对象请求头）提供，缺失变量返回 400。响应头回传 `X-ModelGuard-Prompt-Version` 与 `X-ModelGuard-Prompt-Variant`（`stable` / `canary` / `override`），通过 Trace 详情查询全部资产版本引用；Trace 同步写入便捷字段（`prompt_*`、`skills_loaded`、`skill_token_overhead`），并把逐资产 `asset_usage`（`usage_kind=injected`、`evidence_source=gateway`）与 `trace_id`、`release_id`、`experiment_id`、`variant`、逐项 Token 开销关联。强制注入的 Skill 正文按请求头顺序作为受管系统消息写入。流式和非流式路径复用同一解析与注入逻辑；明确管理的系统消息由指定版本渲染，模板变量缺失时返回校验错误，并在客户端已携带完全相同系统消息时跳过以防止重复注入。应用原有系统消息的保留与合并规则由 `MODELGUARD_PROMPT_SYSTEM_MERGE` 配置：`prepend`（默认，保留原消息并前置受管消息）或 `replace`（替换原有 system 消息）。
+- **主动解析接口**：`GET /api/prompts/{id_or_name}/resolve?session_id=...&user_id=...`（`id_or_name` 接受资产 ID 或工作区内唯一名称，名称仅在工作区内解析；供外部 Agent 读取指定版本）。与网关共用 API Key 鉴权与工作区归属（`allow_anonymous` 时免鉴权）；返回版本 ID、实际发布/实验 ID、variant、routing revision、入口正文、包哈希、包访问引用与文件清单，以及 `bound` / `binding_id` / `experiment_traffic` / `non_experiment` 标记。外部 Agent 在加载后回传真实使用信息；主动解析和网关注入应通过同一绑定标识避免重复加载。
+- 两种接口共用授权、工作区隔离、身份解析和路由规则。缺少选定分流维度的可信标识时使用 Stable 并标记非实验流量，避免匿名请求被绑定成同一个用户。会话绑定闲置超时由 `MODELGUARD_PROMPT_BINDING_IDLE_TIMEOUT_MINUTES` 控制（默认 1440 分钟，过期后关闭旧绑定并按当前配置重新分桶）；用户分组在实验结束、候选/分流键变更或归零时以 `experiment_ended` 关闭。管理和发布接口（`rollout` / `promote` / `rollback` / `clear-override`）均要求显式 `expected_routing_revision` 并以条件更新防止并发覆盖（不匹配返回 409）；配置 `MODELGUARD_PROMPT_ADMIN_KEY` 时额外校验 `X-ModelGuard-Admin-Key`（缺失或错误返回 403），未配置时本地开放。普通回滚不关闭存量会话绑定，紧急回滚关闭非目标版本的活跃绑定（`end_reason=emergency_rollback`）并返回 `impact.affects_existing_sessions` / `closed_bindings`；`clear_override` 不恢复已失效绑定。禁止仅通过调用方传入名称或版本 ID 访问其他工作区资产。
 
 线上看板按 `experiment_id + 实际 version_id + 原始 variant` 和时间窗口统计，保留发布比例变化时点及实际独立用户、会话和请求占比。已结束实验中仍继续执行的旧会话归入原实验，非实验流量单独展示。同一实验中新旧版本比较须过滤同一模型、应用及主要运行条件；当分配比例发生变化，按发布修订及首次分配时间分层比较，避免时间趋势或人群构成改变造成偏差。多资产同时灰度时固定其他资产或报告组合分组，避免将组合影响错误归为单一资产。延迟、Token、费用与错误率按明确请求分母统计，任务指标按任务分母统计。
 
@@ -355,7 +357,7 @@ Skill 版本快照覆盖 `SKILL.md`、脚本、模板、配置、引用文档等
 | `POST /api/prompts/{id}/ablation-eval`、`GET /api/prompt-experiments/{id}` | 异步创建评测实验（返回实验 ID），查询各组预期进度、结果与差值 |
 | `GET /api/prompt-experiments/{id}/gate-report` | 查询结构化门禁报告，展示统计与安全证据 |
 
-路径约定：资产 CRUD 统一使用资产 ID，`resolve` 额外接受工作区内唯一名称；`/api/skills/catalog` 为运行时目录专用接口，管理 `prompt` 与 `skill` 两类资产仍走 `/api/prompts`（按 `asset_type` 过滤）；`/api/prompt-experiments` 表示离线评测实验资源，与线上灰度实验 ID 属不同标识空间。
+路径约定：资产 CRUD 统一使用资产 ID，`resolve` 额外接受工作区内唯一名称并要求网关 API Key 鉴权；`/api/skills/catalog` 为运行时目录专用接口，管理 `prompt` 与 `skill` 两类资产仍走 `/api/prompts`（按 `asset_type` 过滤）；`/api/prompt-experiments` 表示离线评测实验资源，与线上灰度实验 ID 属不同标识空间。发布接口的请求体：`rollout` 需 `version`、`canary_percent`、可选 `routing_key`；`rollback` 可选 `target_version` 与 `mode=normal|emergency`；所有发布接口均需 `expected_routing_revision`，可选 `gate_report_id`、`gate_report`、`eval_experiment_id`、`operator`、`note`，响应包含 `release`、`asset` 与 `impact`。
 
 控制台按资产类型展示版本、完整包、Diff、发布历史、会话分流与线上指标。支持指定实验模式、比较版本、冻结数据集、模型及执行环境，展示各组任务级与 trial 级结果、触发混淆矩阵、置信区间、工具轨迹、安全证据、成本及门禁报告。所有指标显示样本量、分母、证据覆盖率及未观测状态。灰度滑块同时显示目标配置比例和实际分配/请求占比；正常 Promote、普通回滚和紧急覆盖各自显示影响范围。
 

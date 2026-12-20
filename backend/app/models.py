@@ -14,6 +14,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -769,4 +770,73 @@ class EvalTrialResult(Base):
     selection_match: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     security_evidence: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class PromptSessionBinding(Base):
+    """Sticky version binding for a session (or an experiment user group)."""
+
+    __tablename__ = "prompt_session_bindings"
+    __table_args__ = (
+        Index(
+            "uq_prompt_binding_active_session",
+            "workspace_id",
+            "asset_id",
+            "binding_key",
+            unique=True,
+            sqlite_where=text("binding_scope = 'session' AND ended_at IS NULL"),
+        ),
+        Index(
+            "uq_prompt_binding_active_user",
+            "workspace_id",
+            "asset_id",
+            "experiment_id",
+            "binding_key",
+            unique=True,
+            sqlite_where=text("binding_scope = 'user' AND ended_at IS NULL"),
+        ),
+        Index("ix_prompt_bindings_asset_experiment", "asset_id", "experiment_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    asset_id: Mapped[str] = mapped_column(ForeignKey("prompt_assets.id"), index=True)
+    binding_scope: Mapped[str] = mapped_column(String(20))  # session | user
+    binding_key: Mapped[str] = mapped_column(String(160))
+    release_id: Mapped[str | None] = mapped_column(String(32))
+    experiment_id: Mapped[str | None] = mapped_column(String(32))
+    routing_revision: Mapped[int] = mapped_column(Integer, default=0)
+    version_id: Mapped[str] = mapped_column(String(32))
+    variant: Mapped[str] = mapped_column(String(20))  # stable | canary
+    bound_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime)
+    end_reason: Mapped[str | None] = mapped_column(String(60))
+
+
+class PromptRelease(Base):
+    """Immutable release / rollback history record for a prompt or skill asset."""
+
+    __tablename__ = "prompt_releases"
+    __table_args__ = (Index("ix_prompt_releases_asset_created", "asset_id", "created_at"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    asset_id: Mapped[str] = mapped_column(ForeignKey("prompt_assets.id"), index=True)
+    action: Mapped[str] = mapped_column(String(30), index=True)
+    experiment_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    previous_release_id: Mapped[str | None] = mapped_column(String(32))
+    rollback_target_release_id: Mapped[str | None] = mapped_column(String(32))
+    routing_revision: Mapped[int] = mapped_column(Integer, default=0)
+    from_active_version_id: Mapped[str | None] = mapped_column(String(32))
+    to_active_version_id: Mapped[str | None] = mapped_column(String(32))
+    canary_version_id: Mapped[str | None] = mapped_column(String(32))
+    canary_percent: Mapped[int] = mapped_column(Integer, default=0)
+    routing_key: Mapped[str] = mapped_column(String(20), default="session_id")
+    emergency_override_version_id: Mapped[str | None] = mapped_column(String(32))
+    gate_report_id: Mapped[str | None] = mapped_column(String(32))
+    eval_experiment_id: Mapped[str | None] = mapped_column(String(64))
+    gate_report: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    operator: Mapped[str] = mapped_column(String(120), default="")
+    note: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
