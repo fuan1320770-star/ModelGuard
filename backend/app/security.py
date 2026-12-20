@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import time
 from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -14,11 +16,24 @@ def _load_or_create_fernet(settings: Settings) -> Fernet:
 
     key_path: Path = settings.data_dir / "secret.key"
     if key_path.exists():
-        return Fernet(key_path.read_bytes().strip())
+        raw = key_path.read_bytes().strip()
+        if raw:
+            return Fernet(raw)
 
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     key = Fernet.generate_key()
-    key_path.write_bytes(key)
+    try:
+        # O_EXCL makes the first worker the winner when several workers start at once.
+        handle = os.fdopen(os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb")
+    except FileExistsError:
+        for _ in range(50):
+            raw = key_path.read_bytes().strip()
+            if raw:
+                return Fernet(raw)
+            time.sleep(0.02)
+        raise
+    with handle:
+        handle.write(key)
     return Fernet(key)
 
 

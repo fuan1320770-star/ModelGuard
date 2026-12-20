@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import logging
 from datetime import timedelta
+from pathlib import Path
 
-from sqlalchemy import func, inspect, select, text
+from sqlalchemy import Engine, func, inspect, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from .config import Settings
@@ -10,6 +12,12 @@ from .ids import new_api_key, new_id
 from .models import ApiKey, Base, EvalDataset, EvalRun, ProbeRun, Provider, Trace, Workspace, utcnow
 from .security import api_key_prefix, hash_api_key
 from .services.tool_policy import seed_default_tool_policies
+
+logger = logging.getLogger("modelguard.bootstrap")
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+# Session-level advisory lock key; serializes migrations and seeding across API workers.
+BOOTSTRAP_LOCK_KEY = 0x4D47_0001
 
 DEFAULT_DATASETS = [
     {
@@ -259,9 +267,51 @@ def ensure_schema_columns(engine) -> list[str]:
     return added
 
 
-def bootstrap(engine, factory: sessionmaker[Session], settings: Settings) -> dict:
-    Base.metadata.create_all(engine)
-    added_columns = ensure_schema_columns(engine)
+def alembic_config():
+    from alembic.config import Config
+
+    config = Config(str(BACKEND_DIR / "alembic.ini"))
+    config.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
+    return config
+
+
+def run_migrations(engine: Engine, revision: str = "head") -> None:
+    """Apply Alembic migrations on the engine's current connection dialect."""
+    from alembic import command
+
+    config = alembic_config()
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.upgrade(config, revision)
+
+
+def bootstrap(engine: Engine, factory: sessionmaker[Session], settings: Settings) -> dict:
+    if engine.dialect.name == "postgresql":
+        # Serialize migrations and seeding across multiple API worker processes.
+        with engine.connect() as lock_connection:
+            lock_connection.execute(text("SELECT pg_advisory_lock(:key)"), {"key": BOOTSTRAP_LOCK_KEY})
+            lock_connection.commit()
+            try:
+                return _bootstrap_locked(engine, factory, settings)
+            finally:
+                try:
+                    lock_connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": BOOTSTRAP_LOCK_KEY})
+                    lock_connection.commit()
+                except Exception:  # pragma: no cover - closing the connection releases the lock
+                    logger.debug("Bootstrap advisory unlock failed; closing connection", exc_info=True)
+    return _bootstrap_locked(engine, factory, settings)
+
+
+def _bootstrap_locked(engine: Engine, factory: sessionmaker[Session], settings: Settings) -> dict:
+    added_columns: list[str] = []
+    if engine.dialect.name == "sqlite":
+        Base.metadata.create_all(engine)
+        added_columns = ensure_schema_columns(engine)
+    elif engine.dialect.name == "postgresql":
+        if settings.db_auto_migrate:
+            run_migrations(engine)
+    else:
+        Base.metadata.create_all(engine)
     with factory() as db:
         ensure_workspace(db)
         providers = ensure_providers(db)

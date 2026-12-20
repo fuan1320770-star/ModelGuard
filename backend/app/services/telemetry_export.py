@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from ..config import Settings
 from ..ids import new_id
 from ..models import Trace, TraceExport, iso, utcnow
+from .leader import LeaderLock, engine_from_factory
 
 logger = logging.getLogger("modelguard.telemetry")
 
@@ -415,16 +416,21 @@ class OtlpExporter:
 
     async def _run(self) -> None:
         interval = max(0.2, self.settings.otlp_export_interval_seconds)
-        while True:
-            self._wake.clear()
-            try:
-                await process_due(self.factory, self.settings)
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # pragma: no cover - worker must survive transient failures
-                logger.exception("OTLP export iteration failed")
-            with suppress(TimeoutError):
-                await asyncio.wait_for(self._wake.wait(), timeout=interval)
+        leader = LeaderLock(engine_from_factory(self.factory), "otlp_export")
+        try:
+            while True:
+                self._wake.clear()
+                if leader.held or await asyncio.to_thread(leader.try_acquire):
+                    try:
+                        await process_due(self.factory, self.settings)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:  # pragma: no cover - worker must survive transient failures
+                        logger.exception("OTLP export iteration failed")
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(self._wake.wait(), timeout=interval)
+        finally:
+            leader.release()
 
 
 def kick_exporters() -> None:

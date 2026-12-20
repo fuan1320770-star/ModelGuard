@@ -32,6 +32,7 @@ from ..models import (
 from ..security import decrypt_secret
 from .audit_rules import SEVERITY_RANK
 from .feishu import BITABLE_FIELD_NAMES, BITABLE_FIELDS, FeishuClient, FeishuError
+from .leader import LeaderLock, engine_from_factory
 
 logger = logging.getLogger("modelguard.notifications")
 
@@ -1016,16 +1017,21 @@ class NotificationDispatcher:
 
     async def _run(self) -> None:
         interval = max(0.2, self.settings.notification_worker_interval_seconds)
-        while True:
-            self._wake.clear()
-            try:
-                await process_due(self.factory, self.settings)
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # pragma: no cover - worker must survive transient failures
-                logger.exception("Notification dispatcher iteration failed")
-            with suppress(TimeoutError):
-                await asyncio.wait_for(self._wake.wait(), timeout=interval)
+        leader = LeaderLock(engine_from_factory(self.factory), "notifications")
+        try:
+            while True:
+                self._wake.clear()
+                if leader.held or await asyncio.to_thread(leader.try_acquire):
+                    try:
+                        await process_due(self.factory, self.settings)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:  # pragma: no cover - worker must survive transient failures
+                        logger.exception("Notification dispatcher iteration failed")
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(self._wake.wait(), timeout=interval)
+        finally:
+            leader.release()
 
 
 def kick_dispatchers() -> None:

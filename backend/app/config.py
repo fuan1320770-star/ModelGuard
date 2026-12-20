@@ -23,6 +23,8 @@ class Settings(BaseSettings):
     version: str = "0.1.0"
     data_dir: Path = BASE_DIR / "data"
     database_url: str | None = None
+    # Apply Alembic migrations at startup for non-SQLite databases (SQLite keeps the additive bootstrap).
+    db_auto_migrate: bool = True
     # Connection pool sizing (None = dialect defaults: SQLite 20+40, others 5+10).
     db_pool_size: int | None = None
     db_max_overflow: int | None = None
