@@ -216,6 +216,38 @@ def run(base_url: str, key_file: str) -> None:
         "markdown probe report is generated",
     )
 
+    providers = {item["name"]: item for item in request(f"{base_url}/api/providers").json()["items"]}
+    mini = providers["mock-lab-mini"]
+    queued = request(
+        f"{base_url}/api/probe-runs",
+        method="POST",
+        payload={"suite": "core", "provider_id": mini["id"], "model": mini["models"][0]},
+        headers=auth,
+    )
+    check(queued.status == 202 and bool(queued.json().get("job_id")), "probe run is enqueued with a job id")
+    queued_run_id = queued.json()["id"]
+    queued_detail = {}
+    for _ in range(120):
+        queued_detail = request(f"{base_url}/api/probe-runs/{queued_run_id}").json()
+        if queued_detail.get("status") in ("completed", "failed", "cancelled"):
+            break
+        time.sleep(0.5)
+    check(queued_detail.get("status") == "completed", "queued probe run completes on a worker")
+    queued_job = request(f"{base_url}/api/jobs/{queued.json()['job_id']}").json()
+    check(
+        queued_job["status"] == "succeeded" and queued_job["kind"] == "probe_run",
+        "probe job is recorded as succeeded",
+    )
+    jobs = request(f"{base_url}/api/jobs?kind=probe_run").json()["items"]
+    check(any(item["id"] == queued_job["id"] for item in jobs), "job listing exposes the probe job")
+    worker_health = request(f"{base_url}/api/health/workers").json()
+    check(
+        isinstance(worker_health.get("queue"), dict)
+        and worker_health["queue"].get("succeeded", 0) >= 1
+        and isinstance(worker_health.get("workers"), list),
+        "worker health reports queue depth and heartbeats",
+    )
+
     print("[8/16] session correlation")
     session = request(f"{base_url}/api/audit/sessions/ses_demo_coding_01")
     check(session.status == 200, "demo audit session exists")

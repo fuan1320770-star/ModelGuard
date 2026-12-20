@@ -9,6 +9,7 @@ from . import (
     demo,
     eval_runs,
     integrations,
+    jobs,
     keys,
     notifications,
     overview,
@@ -29,6 +30,7 @@ api_router.include_router(keys.router)
 api_router.include_router(datasets.router)
 api_router.include_router(eval_runs.router)
 api_router.include_router(probe_runs.router)
+api_router.include_router(jobs.router)
 api_router.include_router(audit.router)
 api_router.include_router(sandbox.router)
 api_router.include_router(tool_gate.router)

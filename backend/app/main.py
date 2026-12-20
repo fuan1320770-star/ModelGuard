@@ -43,13 +43,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        dispatcher.start()
-        exporter.start()
+        if settings.embedded_worker_enabled:
+            dispatcher.start()
+            exporter.start()
         try:
             yield
         finally:
-            await exporter.stop()
-            await dispatcher.stop()
+            if settings.embedded_worker_enabled:
+                await exporter.stop()
+                await dispatcher.stop()
             await close_upstream_clients()
 
     app = FastAPI(

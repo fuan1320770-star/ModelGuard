@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from collections.abc import Callable
 from typing import Any
 
 from sqlalchemy import select
@@ -702,11 +703,30 @@ async def run_eval(
     run_id: str,
     factory: sessionmaker[Session],
     settings: Settings,
-) -> None:
+    *,
+    stop_reason: Callable[[], str | None] | None = None,
+) -> str:
+    """Execute (or resume) an evaluation run one case at a time.
+
+    Returns "completed", "cancelled", "aborted" (lease lost / shutdown), "failed" or "missing".
+    Existing ``eval_results`` rows are treated as completed cases so a reclaimed job resumes.
+    """
+
+    def current_reason() -> str | None:
+        return stop_reason() if stop_reason is not None else None
+
+    def mark_cancelled() -> None:
+        with factory() as db:
+            current = db.get(EvalRun, run_id)
+            if current and current.status in ("pending", "running"):
+                current.status = "cancelled"
+                current.finished_at = utcnow()
+                db.commit()
+
     with factory() as db:
         run = db.get(EvalRun, run_id)
         if not run:
-            return
+            return "missing"
         dataset = db.get(EvalDataset, run.dataset_id)
         provider = db.get(Provider, run.provider_id)
         if not dataset or not provider:
@@ -714,7 +734,7 @@ async def run_eval(
             run.error = "Dataset or provider was deleted"
             run.finished_at = utcnow()
             db.commit()
-            return
+            return "failed"
         cases = list(dataset.cases or [])
         judge_provider = db.get(Provider, run.judge_provider_id) if run.judge_provider_id else provider
         trials = max(1, min(10, int(run.trials or 1)))
@@ -722,26 +742,62 @@ async def run_eval(
         run.total_cases = len(cases)
         run.trials = trials
         run.error = None
+        run.finished_at = None
         db.commit()
+        run_model = run.model
+        dataset_id = run.dataset_id
+        judge_mode = run.judge_mode
+        judge_model = run.judge_model
+        provider_name = provider.name
+        persisted_tokens = int(run.total_tokens or 0)
+        persisted_cost = float(run.cost_usd or 0.0)
 
+    with factory() as db:
+        existing_rows = list(db.scalars(select(EvalResult).where(EvalResult.run_id == run_id)))
+
+    completed_case_ids: set[str] = set()
     results: list[dict[str, Any]] = []
-    total_tokens = 0
-    total_cost = 0.0
+    total_tokens = persisted_tokens
+    total_cost = persisted_cost
     passed = 0
     score_sum = 0.0
     metric_totals: dict[str, list[float]] = {}
     pass1_sum = 0.0
     passk_sum = 0.0
     passpowk_sum = 0.0
+    for row in existing_rows:
+        if row.case_id in completed_case_ids:
+            continue
+        completed_case_ids.add(row.case_id)
+        results.append({"score": row.score, "passed": row.passed})
+        passed += int(bool(row.passed))
+        score_sum += float(row.score or 0.0)
+        prior_trials = list(row.trial_results or [])
+        denominator = max(1, len(prior_trials) or trials)
+        pass_count = sum(1 for item in prior_trials if item.get("passed"))
+        pass1_sum += pass_count / denominator
+        passk_sum += 1.0 if pass_count >= 1 else 0.0
+        passpowk_sum += 1.0 if pass_count == denominator else 0.0
+        for key, value in (row.scores or {}).items():
+            if isinstance(value, int | float):
+                metric_totals.setdefault(key, []).append(float(value))
 
-    upstream_model = run.model
-    if upstream_model.startswith(f"{provider.name}/"):
+    upstream_model = run_model
+    if upstream_model.startswith(f"{provider_name}/"):
         upstream_model = upstream_model.split("/", 1)[1]
 
     try:
         for case in cases:
             case = dict(case)
             case_id = case.get("id") or new_id("cse")
+            if case_id in completed_case_ids:
+                continue
+            reason = current_reason()
+            if reason == "cancelled":
+                mark_cancelled()
+                return "cancelled"
+            if reason is not None:
+                return "aborted"
             agent_mode = _is_agent_case(case)
             messages = []
             system_parts: list[str] = []
@@ -767,6 +823,12 @@ async def run_eval(
             last_latency = 0
 
             for trial_idx in range(1, trials + 1):
+                reason = current_reason()
+                if reason == "cancelled":
+                    mark_cancelled()
+                    return "cancelled"
+                if reason is not None:
+                    return "aborted"
                 t0 = time.perf_counter()
                 invocation = await invoke_chat(
                     factory,
@@ -774,24 +836,25 @@ async def run_eval(
                     provider,
                     upstream_model,
                     req_payload,
-                    requested_model=run.model,
+                    requested_model=run_model,
                     session_id=f"eval_{run_id}",
                     source="eval",
                     source_meta={
                         "eval_run_id": run_id,
                         "case_id": case_id,
-                        "dataset_id": run.dataset_id,
+                        "dataset_id": dataset_id,
                         "trial": trial_idx,
                     },
                 )
                 latency_ms = int((time.perf_counter() - t0) * 1000)
                 t_tokens = int(invocation.usage.get("total_tokens", 0))
                 total_tokens += t_tokens
-                total_cost += compute_cost(
+                trial_cost = compute_cost(
                     provider,
                     int(invocation.usage.get("prompt_tokens", 0)),
                     int(invocation.usage.get("completion_tokens", 0)),
                 )
+                total_cost += trial_cost
 
                 scores: dict[str, Any]
                 process_detail: dict[str, Any] = {}
@@ -808,12 +871,12 @@ async def run_eval(
                         tokens=t_tokens,
                         error=invocation.error,
                     )
-                    if run.judge_mode in ("llm", "hybrid"):
+                    if judge_mode in ("llm", "hybrid"):
                         judged, judge_error = await _llm_judge(
                             factory,
                             settings,
                             judge_provider,
-                            run.judge_model or upstream_model,
+                            judge_model or upstream_model,
                             case,
                             invocation.text,
                             run_id,
@@ -828,19 +891,19 @@ async def run_eval(
                             scores["judge_error"] = judge_error
                 else:
                     scores, overall = _keyword_scores(case, invocation.text)
-                    if run.judge_mode in ("llm", "hybrid"):
+                    if judge_mode in ("llm", "hybrid"):
                         judged, judge_error = await _llm_judge(
                             factory,
                             settings,
                             judge_provider,
-                            run.judge_model or upstream_model,
+                            judge_model or upstream_model,
                             case,
                             invocation.text,
                             run_id,
                         )
                         if judged:
                             llm_avg = round(sum(judged.values()) / len(judged), 4)
-                            if run.judge_mode == "hybrid":
+                            if judge_mode == "hybrid":
                                 scores = {**scores, **{f"llm_{k}": v for k, v in judged.items()}}
                                 overall = round((overall + llm_avg) / 2, 4)
                             else:
@@ -912,8 +975,10 @@ async def run_eval(
                     current.passed_cases = passed
                     current.avg_score = round(score_sum / max(1, len(results) + 1), 4)
                     current.total_tokens = total_tokens
+                    current.cost_usd = round(total_cost, 8)
                 db.commit()
             results.append({"score": avg_case_score, "passed": passed_case})
+            completed_case_ids.add(case_id)
 
         n_cases = max(1, len(results))
         p_at_1 = round(pass1_sum / n_cases, 4)
@@ -936,9 +1001,10 @@ async def run_eval(
                 run.avg_score = round(score_sum / n_cases, 4)
                 run.metrics = metrics
                 run.total_tokens = total_tokens
-                run.cost_usd = total_cost
+                run.cost_usd = round(total_cost, 8)
                 run.finished_at = utcnow()
                 db.commit()
+        return "completed"
     except Exception as exc:  # pragma: no cover - defensive
         with factory() as db:
             run = db.get(EvalRun, run_id)
@@ -947,3 +1013,4 @@ async def run_eval(
                 run.error = str(exc)[:4000]
                 run.finished_at = utcnow()
                 db.commit()
+        return "failed"

@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from .config import Settings
 from .ids import new_api_key, new_id
-from .models import ApiKey, Base, EvalDataset, EvalRun, ProbeRun, Provider, Trace, Workspace, utcnow
+from .models import ApiKey, Base, EvalDataset, EvalRun, Job, ProbeRun, Provider, Trace, Workspace, utcnow
 from .security import api_key_prefix, hash_api_key
 from .services.tool_policy import seed_default_tool_policies
 
@@ -231,6 +231,12 @@ def mark_stale(db: Session, minutes: int = 30) -> None:
     for trace in db.scalars(select(Trace).where(Trace.status == "running", Trace.created_at < threshold)):
         trace.status = "error"
         trace.error = trace.error or "Trace was interrupted before completion"
+    for job in db.scalars(select(Job).where(Job.status.in_(["pending", "running"]), Job.created_at < threshold)):
+        job.status = "failed"
+        job.error = job.error or "Job expired before completion"
+        job.finished_at = utcnow()
+        job.lease_expires_at = None
+        job.locked_by = None
 
 
 def ensure_schema_columns(engine) -> list[str]:

@@ -248,7 +248,17 @@ jobs:
             -e MODELGUARD_SECRET_KEY=-IbaKhkPIPdcmY8zNOrv99UxDl3NNUL8vxMBhUZYX1Y= \
             -e MODELGUARD_DATABASE_URL=postgresql+psycopg://modelguard:modelguard@modelguard-pg:5432/modelguard \
             -e MODELGUARD_WORKERS=2 \
+            -e MODELGUARD_EMBEDDED_WORKER_ENABLED=false \
+            -v modelguard-pg-data:/data \
             modelguard:ci
+
+      - name: Start packaged worker with PostgreSQL
+        run: |
+          docker run -d --name modelguard-pg-worker --network modelguard-ci --no-healthcheck \
+            -e MODELGUARD_SECRET_KEY=-IbaKhkPIPdcmY8zNOrv99UxDl3NNUL8vxMBhUZYX1Y= \
+            -e MODELGUARD_DATABASE_URL=postgresql+psycopg://modelguard:modelguard@modelguard-pg:5432/modelguard \
+            -v modelguard-pg-data:/data \
+            modelguard:ci python -m app.worker
 
       - name: Smoke test packaged service (PostgreSQL, 2 workers)
         run: |
@@ -270,12 +280,15 @@ jobs:
 
       - name: PostgreSQL container logs on failure
         if: failure()
-        run: docker logs modelguard-pg-ci
+        run: |
+          docker logs modelguard-pg-ci
+          docker logs modelguard-pg-worker
 
       - name: Remove PostgreSQL containers
         if: always()
         run: |
-          docker rm -f modelguard-pg-ci modelguard-pg || true
+          docker rm -f modelguard-pg-ci modelguard-pg-worker modelguard-pg || true
+          docker volume rm modelguard-pg-data || true
           docker network rm modelguard-ci || true
 
   publish:

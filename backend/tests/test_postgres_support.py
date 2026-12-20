@@ -18,10 +18,13 @@ import psycopg
 import pytest
 from app.bootstrap import run_migrations
 from app.config import Settings
+from app.db import make_session_factory
 from app.main import create_app
 from app.models import ApiKey, Base, EvalDataset, Provider
+from app.services.jobs import claim_next_job, enqueue_job
 from app.services.leader import LeaderLock
-from sqlalchemy import create_engine, func, inspect, select
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, func, inspect, select, text
 from sqlalchemy.engine import make_url
 
 POSTGRES_URL = os.environ.get("MODELGUARD_TEST_POSTGRES_URL", "").strip()
@@ -381,3 +384,111 @@ def test_uvicorn_multi_worker_cluster_on_postgres(tmp_path: Path):
                     assert listing.json()["total"] >= 10
             finally:
                 _stop_process(proc)
+
+
+def test_job_claim_skips_rows_locked_by_another_transaction_on_postgres(tmp_path: Path):
+    with fresh_database() as url:
+        engine = create_engine(url)
+        try:
+            run_migrations(engine)
+            factory = make_session_factory(engine)
+            with factory() as db:
+                first = enqueue_job(db, "eval_run", {"run_id": "r1"}, priority=10, max_attempts=1)
+                second = enqueue_job(db, "eval_run", {"run_id": "r2"}, priority=0, max_attempts=1)
+                db.commit()
+                first_id, second_id = first.id, second.id
+
+            with engine.connect() as blocker:
+                locked = blocker.execute(
+                    text(
+                        "SELECT id FROM jobs WHERE status = 'pending' AND kind = 'eval_run' "
+                        "ORDER BY priority DESC, created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED"
+                    )
+                ).scalar()
+                assert locked == first_id
+                # The claim must skip the row locked by the blocker transaction.
+                claimed = claim_next_job(factory, "worker-b", lease_seconds=30.0)
+                assert claimed is not None
+                assert claimed.id == second_id
+                blocker.rollback()
+
+            claimed_after = claim_next_job(factory, "worker-b", lease_seconds=30.0)
+            assert claimed_after is not None
+            assert claimed_after.id == first_id
+            assert claim_next_job(factory, "worker-b", lease_seconds=30.0) is None
+        finally:
+            engine.dispose()
+
+
+def test_standalone_worker_process_drives_jobs_on_postgres(tmp_path: Path):
+    with fresh_database() as url:
+        settings = make_settings(
+            tmp_path,
+            url,
+            embedded_worker_enabled=False,
+            worker_poll_interval_seconds=0.2,
+            worker_heartbeat_interval_seconds=1.0,
+            worker_job_lease_seconds=10.0,
+        )
+        app = create_app(settings)
+        env = {
+            **os.environ,
+            "MODELGUARD_DATABASE_URL": url,
+            "MODELGUARD_DATA_DIR": str(tmp_path),
+            "MODELGUARD_EMBEDDED_WORKER_ENABLED": "false",
+            "MODELGUARD_NOTIFICATION_WORKER_ENABLED": "false",
+            "MODELGUARD_OTLP_WORKER_ENABLED": "false",
+            "MODELGUARD_WORKER_POLL_INTERVAL_SECONDS": "0.2",
+            "MODELGUARD_WORKER_HEARTBEAT_INTERVAL_SECONDS": "1.0",
+            "MODELGUARD_WORKER_JOB_LEASE_SECONDS": "10",
+        }
+        log_path = tmp_path / "worker.log"
+        with log_path.open("w", encoding="utf-8") as log_file:
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "app.worker"],
+                cwd=str(BACKEND_DIR),
+                env=env,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+            try:
+                with TestClient(app) as client:
+                    providers = {item["name"]: item for item in client.get("/api/providers").json()["items"]}
+                    provider = providers["mock-lab"]
+                    dataset = client.get("/api/datasets").json()["items"][0]
+                    response = client.post(
+                        "/api/eval-runs",
+                        json={
+                            "dataset_id": dataset["id"],
+                            "provider_id": provider["id"],
+                            "model": provider["models"][0],
+                            "judge_mode": "heuristic",
+                        },
+                    )
+                    assert response.status_code == 202
+                    run = response.json()
+                    assert run["status"] == "pending"
+                    deadline = time.perf_counter() + 30.0
+                    detail: dict[str, Any] = {}
+                    while time.perf_counter() < deadline:
+                        if proc.poll() is not None:
+                            pytest.fail(f"worker exited early: {log_path.read_text(encoding='utf-8')[-2000:]}")
+                        detail = client.get(f"/api/eval-runs/{run['id']}").json()
+                        if detail["status"] == "completed":
+                            break
+                        time.sleep(0.25)
+                    else:
+                        pytest.fail("standalone worker did not complete the job in time")
+                    assert len(detail["results"]) == detail["total_cases"]
+                    job = client.get(f"/api/jobs/{run['job_id']}").json()
+                    assert job["status"] == "succeeded"
+                    assert job["locked_by"].startswith("worker:")
+                    health = client.get("/api/health/workers").json()
+                    assert health["queue"]["pending"] == 0
+                    assert health["queue"]["succeeded"] >= 1
+                    worker = next(item for item in health["workers"] if item["kind"] == "worker")
+                    assert worker["stale"] is False
+            finally:
+                _stop_process(proc)
+                app.state.engine.dispose()

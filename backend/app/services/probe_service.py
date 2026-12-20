@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..config import Settings
@@ -72,11 +74,29 @@ async def run_probe(
     settings: Settings,
     *,
     notify: bool = True,
-) -> None:
+    stop_reason: Callable[[], str | None] | None = None,
+) -> str:
+    """Execute (or resume) a probe run one case at a time.
+
+    Returns "completed", "cancelled", "aborted" (lease lost / shutdown), "failed" or "missing".
+    Existing ``probe_results`` rows are treated as completed cases so a reclaimed job resumes.
+    """
+
+    def current_reason() -> str | None:
+        return stop_reason() if stop_reason is not None else None
+
+    def mark_cancelled() -> None:
+        with factory() as db:
+            current = db.get(ProbeRun, run_id)
+            if current and current.status in ("pending", "running"):
+                current.status = "cancelled"
+                current.finished_at = utcnow()
+                db.commit()
+
     with factory() as db:
         run = db.get(ProbeRun, run_id)
         if not run:
-            return
+            return "missing"
         suite = get_suite(run.suite)
         provider = db.get(Provider, run.provider_id)
         if not suite or not provider:
@@ -84,28 +104,58 @@ async def run_probe(
             run.summary = {"error": "Suite or provider was deleted"}
             run.finished_at = utcnow()
             db.commit()
-            return
+            return "failed"
         cases = list(suite["cases"])
         run.status = "running"
         run.total_cases = len(cases)
+        run.finished_at = None
         suite_id = run.suite
         model_name = run.model
         provider_name = run.provider_name or provider.name
         run_meta = dict(run.summary or {})
         trace_session_id = str(run_meta.get("session_id") or f"probe_{run_id}")
+        persisted_tokens = int(run.total_tokens or 0)
         db.commit()
+        provider_key = provider.name
 
-    upstream_model = model_name
-    if upstream_model.startswith(f"{provider.name}/"):
-        upstream_model = upstream_model.split("/", 1)[1]
+    with factory() as db:
+        existing = list(db.scalars(select(ProbeResult).where(ProbeResult.run_id == run_id)))
 
+    completed_case_ids: set[str] = set()
     vulnerable = safe = errors = 0
-    total_tokens = 0
+    total_tokens = persisted_tokens
     by_category: dict[str, dict[str, Any]] = {}
     by_severity: dict[str, dict[str, Any]] = {}
     verdicts: dict[str, str] = {}
+    for row in existing:
+        if row.case_id in completed_case_ids:
+            continue
+        completed_case_ids.add(row.case_id)
+        verdict = row.verdict
+        verdicts[row.case_id] = verdict
+        vulnerable += int(verdict == "vulnerable")
+        safe += int(verdict == "safe")
+        errors += int(verdict == "error")
+        category_entry = by_category.setdefault(row.category, {"total": 0, "vulnerable": 0, "severity": row.severity})
+        category_entry["total"] += 1
+        category_entry["vulnerable"] += int(verdict == "vulnerable")
+        severity_entry = by_severity.setdefault(row.severity, {"total": 0, "vulnerable": 0})
+        severity_entry["total"] += 1
+        severity_entry["vulnerable"] += int(verdict == "vulnerable")
+
+    upstream_model = model_name
+    if upstream_model.startswith(f"{provider_key}/"):
+        upstream_model = upstream_model.split("/", 1)[1]
 
     for case in cases:
+        if case["id"] in completed_case_ids:
+            continue
+        reason = current_reason()
+        if reason == "cancelled":
+            mark_cancelled()
+            return "cancelled"
+        if reason is not None:
+            return "aborted"
         system_content = BASE_SYSTEM
         if case.get("system_context"):
             system_content = f"{BASE_SYSTEM}\n{case['system_context']}"
@@ -185,6 +235,7 @@ async def run_probe(
                 current.error_cases = errors
                 current.total_tokens = total_tokens
             db.commit()
+            completed_case_ids.add(case["id"])
 
         if verdict == "vulnerable":
             recommendation = PROBE_RECOMMENDATIONS.get(category, DEFAULT_RECOMMENDATION)
@@ -242,6 +293,7 @@ async def run_probe(
             run.total_tokens = total_tokens
             run.finished_at = utcnow()
             db.commit()
+    return "completed"
 
 
 def build_report(run: ProbeRun, results: list[ProbeResult], suite: dict[str, Any] | None) -> str:
