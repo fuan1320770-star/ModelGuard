@@ -6,11 +6,11 @@ from sqlalchemy.orm import Session
 
 from ..config import Settings
 from ..ids import new_id
-from ..models import EvalDataset, EvalResult, EvalRun, EvalTrialResult, Provider
+from ..models import EvalDataset, EvalResult, EvalRun, EvalTrialResult, Job, Provider, utcnow
 from ..schemas import EvalHumanReviewIn, EvalRunCreate
 from ..serializers import dataset_public, eval_result_public, eval_run_public, eval_trial_result_public
 from ..services.eval_service import review_eval_result
-from ..services.eval_service import run_eval as execute_eval
+from ..services.jobs import cancel_job, enqueue_job, run_job_inline
 from .deps import get_db, get_runtime_settings
 
 router = APIRouter(prefix="/api/eval-runs", tags=["evaluations"])
@@ -63,9 +63,12 @@ def create_run(
         trials=payload.trials,
     )
     db.add(run)
+    job = enqueue_job(db, "eval_run", {"run_id": run.id}, max_attempts=settings.worker_job_max_attempts)
+    run.job_id = job.id
     db.commit()
 
-    background.add_task(execute_eval, run.id, request.app.state.session_factory, settings)
+    if settings.embedded_worker_enabled:
+        background.add_task(run_job_inline, job.id, request.app.state.session_factory, settings)
     return eval_run_public(run, dataset_name=dataset.name)
 
 
@@ -162,11 +165,36 @@ def human_review_result(
     return eval_result_public(result)
 
 
+@router.post("/{run_id}/cancel")
+def cancel_run(run_id: str, db: Session = Depends(get_db)):
+    run = db.get(EvalRun, run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Evaluation run not found")
+    if not run.job_id:
+        raise HTTPException(status_code=400, detail="Evaluation run is not backed by a job")
+    job = db.get(Job, run.job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job.status in ("succeeded", "failed"):
+        raise HTTPException(status_code=409, detail=f"Evaluation run already finished ({run.status})")
+    cancel_job(db, job.id)
+    db.refresh(run)
+    dataset = db.get(EvalDataset, run.dataset_id)
+    return eval_run_public(run, dataset_name=dataset.name if dataset else None)
+
+
 @router.delete("/{run_id}")
 def delete_run(run_id: str, db: Session = Depends(get_db)):
     run = db.get(EvalRun, run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Evaluation run not found")
+    if run.job_id:
+        job = db.get(Job, run.job_id)
+        if job is not None and job.status == "running":
+            raise HTTPException(status_code=409, detail="Evaluation run is executing; cancel it first")
+        if job is not None and job.status == "pending":
+            job.status = "cancelled"
+            job.finished_at = utcnow()
     for row in db.scalars(select(EvalTrialResult).where(EvalTrialResult.run_id == run_id)):
         db.delete(row)
     for result in db.scalars(select(EvalResult).where(EvalResult.run_id == run_id)):

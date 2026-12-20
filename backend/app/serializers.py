@@ -12,6 +12,7 @@ from .models import (
     EvalResult,
     EvalRun,
     GateReport,
+    Job,
     ProbeResult,
     ProbeRun,
     PromptAsset,
@@ -167,6 +168,7 @@ def eval_run_public(run: EvalRun, *, dataset_name: str | None = None) -> dict[st
         "error": run.error,
         "created_at": iso(run.created_at),
         "finished_at": iso(run.finished_at),
+        "job_id": run.job_id,
     }
     return data
 
@@ -262,6 +264,7 @@ def probe_run_public(run: ProbeRun) -> dict[str, Any]:
         "total_tokens": run.total_tokens,
         "created_at": iso(run.created_at),
         "finished_at": iso(run.finished_at),
+        "job_id": run.job_id,
     }
 
 
@@ -697,4 +700,25 @@ def eval_trial_result_public(result: Any) -> dict[str, Any]:
         "trajectory": result.trajectory or [],
         "error": result.error,
         "created_at": iso(result.created_at),
+    }
+
+
+def job_public(job: Job) -> dict[str, Any]:
+    return {
+        "id": job.id,
+        "kind": job.kind,
+        "status": job.status,
+        "payload": job.payload or {},
+        "priority": job.priority,
+        "attempts": job.attempts,
+        "max_attempts": job.max_attempts,
+        "cancel_requested": bool(job.cancel_requested),
+        "locked_by": job.locked_by,
+        "available_at": iso(job.available_at),
+        "lease_expires_at": iso(job.lease_expires_at),
+        "created_at": iso(job.created_at),
+        "started_at": iso(job.started_at),
+        "finished_at": iso(job.finished_at),
+        "error": job.error,
+        "result": job.result,
     }

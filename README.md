@@ -197,7 +197,20 @@ docker compose up -d --build
 docker compose exec modelguard cat /data/gateway_key.txt
 ```
 
-访问 <http://127.0.0.1:8000>。数据持久化在 `modelguard-data` 卷中。
+访问 <http://127.0.0.1:8000>。数据持久化在 `modelguard-data` 卷中。Compose 默认还会启动 PostgreSQL 16、以 2 个 API worker 连接它（`MODELGUARD_EMBEDDED_WORKER_ENABLED=false`），并额外运行一个独立 Worker 容器（`python -m app.worker`）执行评估 / 探针作业与通知、OTLP outbox；数据库持久化在 `modelguard-postgres` 卷，可用 `MODELGUARD_POSTGRES_PASSWORD` 覆盖默认密码。
+
+后台作业与独立 Worker：
+
+- `POST /api/eval-runs`、`POST /api/probe-runs` 会在同一事务中写入运行记录与 `jobs` 作业；默认（嵌入式模式）由 API 进程执行，设置 `MODELGUARD_EMBEDDED_WORKER_ENABLED=false` 后由 `python -m app.worker` 独立进程轮询领取（PostgreSQL 上使用 `FOR UPDATE SKIP LOCKED` + 租约心跳，Worker 崩溃后任务会被自动回收并从已完成用例处续跑）。
+- `GET /api/jobs`、`GET /api/jobs/{id}` 查看作业；`POST /api/jobs/{id}/cancel`（或 `POST /api/eval-runs/{id}/cancel`、`POST /api/probe-runs/{id}/cancel`）取消排队中的作业或请求中止运行中的作业。
+- `GET /api/health/workers` 返回队列深度（pending / running / succeeded / failed / cancelled）与各 Worker 心跳（超过 `MODELGUARD_WORKER_HEARTBEAT_STALE_SECONDS` 标记为 stale）；`/api/health` 保持不访问数据库，供存活探针使用。
+
+需要自行部署 PostgreSQL 或多进程 API 时：
+
+- 设置 `MODELGUARD_DATABASE_URL=postgresql+psycopg://user:pass@host:5432/db`，启动时自动执行迁移（也可手动 `cd backend && alembic upgrade head`；设置 `MODELGUARD_DB_AUTO_MIGRATE=false` 可关闭自动迁移）。
+- 用 `uvicorn app.main:app --workers 4` 启动多进程 API；数据库迁移与初始种子数据通过 PostgreSQL advisory lock 跨进程串行化，通知 / OTLP 导出后台循环通过 advisory lock 自动只在一个 worker 上运行。
+- 每个 worker 各有独立连接池，按需设置 `MODELGUARD_DB_POOL_SIZE` / `MODELGUARD_DB_MAX_OVERFLOW`（总连接数 = worker 数 × (pool_size + max_overflow)）。
+- 不设置 `MODELGUARD_DATABASE_URL` 时仍使用 SQLite 单进程模式，行为与此前一致。
 
 ---
 
@@ -455,7 +468,7 @@ ModelGuard/
 - 演示默认使用内置 Mock Target；真实 vLLM / OpenAI Provider 的流式、工具调用与多模态兼容性取决于上游实现，尚未在真实 GPU 环境实测。
 - 评分默认是确定性关键词覆盖；LLM Judge 对 Mock 目标会回退到确定性评分，需要接入真实模型后才有意义。
 - 控制台 API 未内置多用户登录与 RBAC，定位为本机/内网工具；生产化需要接入统一身份与反向代理。
-- 单机 SQLite + 进程内后台任务，适合单机与小团队；规模化方向：PostgreSQL、独立任务队列、网关与检测面独立部署。
+- 默认单机 SQLite + 进程内后台任务，适合单机与小团队；已支持 PostgreSQL（Alembic 迁移）、多 worker API 与独立 Worker 进程（`python -m app.worker`：评估 / 探针通过持久化 `jobs` 队列 + `FOR UPDATE SKIP LOCKED` + 租约心跳执行，支持取消与按用例幂等续跑；通知 / OTLP outbox 循环可在独立 Worker 中运行并通过 advisory lock 单实例执行）。规模化下一步是网关、检测面与 Worker 按需独立扩缩容及任务优先级/配额。
 - 数据保留天数（`retention_days`）目前仅为配置项，自动清理任务尚未实现；Prompt/Response 明文落库，生产需加密与脱敏。
 - 闭环治理的 kill switch 默认只吊销会话、不操作 Docker 容器（`MODELGUARD_KILL_SWITCH_DOCKER_ENABLED=false`）；容器级 `pause` / `kill` 与真实 Agent Hook（`agent_hook.py`）尚未在真实 OpenHands / MCP 环境中验证，边界实验默认使用模拟数据。
 - 路线图：多工作区与 RBAC。Langfuse / OpenTelemetry 导出、LiteLLM 双向集成、Garak 报告导入、DeepEval 结果导入、工具权限治理（策略引擎 / 人工审批 / 权限档位 / 一次性令牌 / 执行回执）、闭环治理（风险时间线 / 准入拦截 / 会话锁 / kill switch / 边界对比实验）、用户用量分析、Agent 轨迹评估与沙箱一致性探测（环境快照 / 基线比对 / 泄露探针）已实现。

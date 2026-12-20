@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from ..config import Settings
 from ..models import ApiKey, EvalRun, ProbeRun, Provider, Trace, Workspace
+from ..services.jobs import queue_stats
 from .deps import get_db, get_runtime_settings
 
 router = APIRouter(prefix="/api", tags=["system"])
@@ -16,6 +17,15 @@ router = APIRouter(prefix="/api", tags=["system"])
 @router.get("/health")
 def health(settings: Settings = Depends(get_runtime_settings)):
     return {"status": "ok", "app": settings.app_name, "version": settings.version}
+
+
+@router.get("/health/workers")
+def health_workers(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_runtime_settings),
+):
+    """Queue depth and worker heartbeats (DB-backed; /api/health stays dependency-free)."""
+    return {"status": "ok", **queue_stats(db, settings)}
 
 
 @router.get("/system")

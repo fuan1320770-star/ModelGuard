@@ -32,6 +32,7 @@ from ..models import (
 from ..security import decrypt_secret
 from .audit_rules import SEVERITY_RANK
 from .feishu import BITABLE_FIELD_NAMES, BITABLE_FIELDS, FeishuClient, FeishuError
+from .leader import LeaderLock, engine_from_factory
 
 logger = logging.getLogger("modelguard.notifications")
 
@@ -982,11 +983,13 @@ class NotificationDispatcher:
         self.settings = settings
         self._wake = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
 
     def start(self) -> None:
         if not self.settings.notification_worker_enabled:
             return
         _DISPATCHERS.add(self)
+        self._loop = asyncio.get_running_loop()
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._run(), name="modelguard-notifications")
 
@@ -999,20 +1002,36 @@ class NotificationDispatcher:
             self._task = None
 
     def kick(self) -> None:
+        loop = self._loop
+        if loop is not None and loop.is_running():
+            try:
+                current = asyncio.get_running_loop()
+            except RuntimeError:
+                current = None
+            if current is loop:
+                self._wake.set()
+            else:
+                loop.call_soon_threadsafe(self._wake.set)
+            return
         self._wake.set()
 
     async def _run(self) -> None:
         interval = max(0.2, self.settings.notification_worker_interval_seconds)
-        while True:
-            self._wake.clear()
-            try:
-                await process_due(self.factory, self.settings)
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # pragma: no cover - worker must survive transient failures
-                logger.exception("Notification dispatcher iteration failed")
-            with suppress(TimeoutError):
-                await asyncio.wait_for(self._wake.wait(), timeout=interval)
+        leader = LeaderLock(engine_from_factory(self.factory), "notifications")
+        try:
+            while True:
+                self._wake.clear()
+                if leader.held or await asyncio.to_thread(leader.try_acquire):
+                    try:
+                        await process_due(self.factory, self.settings)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:  # pragma: no cover - worker must survive transient failures
+                        logger.exception("Notification dispatcher iteration failed")
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(self._wake.wait(), timeout=interval)
+        finally:
+            leader.release()
 
 
 def kick_dispatchers() -> None:

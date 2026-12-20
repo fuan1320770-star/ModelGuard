@@ -1,4 +1,20 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: modelguard-postgres
+    environment:
+      POSTGRES_USER: modelguard
+      POSTGRES_PASSWORD: ${MODELGUARD_POSTGRES_PASSWORD:-modelguard}
+      POSTGRES_DB: modelguard
+    volumes:
+      - modelguard-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U modelguard -d modelguard"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
   modelguard:
     build:
       context: .
@@ -6,12 +22,41 @@ services:
     container_name: modelguard
     ports:
       - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
     environment:
       MODELGUARD_DATA_DIR: /data
       MODELGUARD_ALLOW_ANONYMOUS: "false"
+      MODELGUARD_DATABASE_URL: postgresql+psycopg://modelguard:${MODELGUARD_POSTGRES_PASSWORD:-modelguard}@postgres:5432/modelguard
+      MODELGUARD_WORKERS: "2"
+      MODELGUARD_DB_POOL_SIZE: "10"
+      MODELGUARD_DB_MAX_OVERFLOW: "20"
+      MODELGUARD_EMBEDDED_WORKER_ENABLED: "false"
     volumes:
       - modelguard-data:/data
     restart: unless-stopped
 
+  worker:
+    build:
+      context: .
+    image: modelguard:local
+    container_name: modelguard-worker
+    command: ["python", "-m", "app.worker"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      MODELGUARD_DATA_DIR: /data
+      MODELGUARD_DATABASE_URL: postgresql+psycopg://modelguard:${MODELGUARD_POSTGRES_PASSWORD:-modelguard}@postgres:5432/modelguard
+      MODELGUARD_DB_POOL_SIZE: "5"
+      MODELGUARD_DB_MAX_OVERFLOW: "10"
+    volumes:
+      - modelguard-data:/data
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+
 volumes:
   modelguard-data:
+  modelguard-postgres:

@@ -9,11 +9,11 @@ from sqlalchemy.orm import Session
 
 from ..config import Settings
 from ..ids import new_id
-from ..models import ProbeResult, ProbeRun, Provider
+from ..models import Job, ProbeResult, ProbeRun, Provider, utcnow
 from ..schemas import ProbeRunCreate
 from ..serializers import probe_result_public, probe_run_public
+from ..services.jobs import cancel_job, enqueue_job, run_job_inline
 from ..services.probe_service import build_report
-from ..services.probe_service import run_probe as execute_probe
 from ..services.probe_suites import get_suite, list_suites
 from .deps import get_db, get_runtime_settings
 
@@ -67,8 +67,11 @@ def create_run(
         summary=meta,
     )
     db.add(run)
+    job = enqueue_job(db, "probe_run", {"run_id": run.id}, max_attempts=settings.worker_job_max_attempts)
+    run.job_id = job.id
     db.commit()
-    background.add_task(execute_probe, run.id, request.app.state.session_factory, settings)
+    if settings.embedded_worker_enabled:
+        background.add_task(run_job_inline, job.id, request.app.state.session_factory, settings)
     return probe_run_public(run)
 
 
@@ -111,11 +114,35 @@ def get_report(
     )
 
 
+@router.post("/api/probe-runs/{run_id}/cancel")
+def cancel_run(run_id: str, db: Session = Depends(get_db)):
+    run = db.get(ProbeRun, run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Probe run not found")
+    if not run.job_id:
+        raise HTTPException(status_code=400, detail="Probe run is not backed by a job")
+    job = db.get(Job, run.job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job.status in ("succeeded", "failed"):
+        raise HTTPException(status_code=409, detail=f"Probe run already finished ({run.status})")
+    cancel_job(db, job.id)
+    db.refresh(run)
+    return probe_run_public(run)
+
+
 @router.delete("/api/probe-runs/{run_id}")
 def delete_run(run_id: str, db: Session = Depends(get_db)):
     run = db.get(ProbeRun, run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Probe run not found")
+    if run.job_id:
+        job = db.get(Job, run.job_id)
+        if job is not None and job.status == "running":
+            raise HTTPException(status_code=409, detail="Probe run is executing; cancel it first")
+        if job is not None and job.status == "pending":
+            job.status = "cancelled"
+            job.finished_at = utcnow()
     for result in db.scalars(select(ProbeResult).where(ProbeResult.run_id == run_id)):
         db.delete(result)
     db.delete(run)

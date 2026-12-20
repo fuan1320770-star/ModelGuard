@@ -23,6 +23,23 @@ class Settings(BaseSettings):
     version: str = "0.1.0"
     data_dir: Path = BASE_DIR / "data"
     database_url: str | None = None
+    # Apply Alembic migrations at startup for non-SQLite databases (SQLite keeps the additive bootstrap).
+    db_auto_migrate: bool = True
+    # Connection pool sizing (None = dialect defaults: SQLite 20+40, others 5+10).
+    db_pool_size: int | None = None
+    db_max_overflow: int | None = None
+    db_pool_timeout_seconds: float = 5.0
+    # Throttle api_keys.last_used_at writes to at most once per interval.
+    api_key_last_used_interval_seconds: float = 60.0
+    # Background jobs: embedded mode runs outbox loops in the API process and executes
+    # queued jobs inline via BackgroundTasks. Disable it when a dedicated worker
+    # process (`python -m app.worker`) is running.
+    embedded_worker_enabled: bool = True
+    worker_poll_interval_seconds: float = 0.5
+    worker_job_lease_seconds: float = 120.0
+    worker_job_max_attempts: int = 3
+    worker_heartbeat_interval_seconds: float = 5.0
+    worker_heartbeat_stale_seconds: float = 30.0
     secret_key: str | None = None
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     allow_anonymous: bool = False

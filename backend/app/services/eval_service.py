@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 import time
+from collections.abc import Callable
 from typing import Any
 
 from sqlalchemy import select
@@ -990,7 +991,26 @@ async def run_eval(
     run_id: str,
     factory: sessionmaker[Session],
     settings: Settings,
-) -> None:
+    *,
+    stop_reason: Callable[[], str | None] | None = None,
+) -> str:
+    """Execute (or resume) an evaluation run one case at a time.
+
+    Returns "completed", "cancelled", "aborted" (lease lost / shutdown), "failed" or "missing".
+    Existing ``eval_results`` rows are treated as completed cases so a reclaimed job resumes.
+    """
+
+    def current_reason() -> str | None:
+        return stop_reason() if stop_reason is not None else None
+
+    def mark_cancelled() -> None:
+        with factory() as db:
+            current = db.get(EvalRun, run_id)
+            if current and current.status in ("pending", "running"):
+                current.status = "cancelled"
+                current.finished_at = utcnow()
+                db.commit()
+
     frozen_snapshot: dict[str, Any] | None = None
     arm_key: str | None = None
     arm_config: dict[str, Any] = {}
@@ -998,7 +1018,7 @@ async def run_eval(
     with factory() as db:
         run = db.get(EvalRun, run_id)
         if not run:
-            return
+            return "missing"
         dataset = db.get(EvalDataset, run.dataset_id)
         provider = db.get(Provider, run.provider_id)
         run_model = run.model
@@ -1007,6 +1027,9 @@ async def run_eval(
         run_judge_model = run.judge_model
         judge_provider_id = run.judge_provider_id
         run_workspace_id = run.workspace_id or "ws_default"
+        provider_name = provider.name if provider is not None else ""
+        persisted_tokens = int(run.total_tokens or 0)
+        persisted_cost = float(run.cost_usd or 0.0)
 
         experiment = db.get(PromptExperiment, run.experiment_id) if run.experiment_id else None
         if run.experiment_id:
@@ -1016,7 +1039,7 @@ async def run_eval(
                 run.error = "Experiment snapshot is missing"
                 run.finished_at = utcnow()
                 db.commit()
-                return
+                return "failed"
             from .prompt_experiments import cases_for_arm, verify_frozen_snapshot
 
             try:
@@ -1026,7 +1049,7 @@ async def run_eval(
                 run.error = str(exc)[:4000]
                 run.finished_at = utcnow()
                 db.commit()
-                return
+                return "failed"
             arms = snapshot.get("arms") if isinstance(snapshot.get("arms"), dict) else {}
             candidate_key = run.arm
             if candidate_key not in arms and run.skill_mode and f"{run.skill_mode}:{run.arm}" in arms:
@@ -1036,7 +1059,7 @@ async def run_eval(
                 run.error = f"Experiment arm '{run.arm}' is not present in the frozen snapshot"
                 run.finished_at = utcnow()
                 db.commit()
-                return
+                return "failed"
             frozen_snapshot = snapshot
             arm_key = candidate_key
             arm_config = arms[candidate_key]
@@ -1045,7 +1068,7 @@ async def run_eval(
                 run.error = "Provider was deleted"
                 run.finished_at = utcnow()
                 db.commit()
-                return
+                return "failed"
             provider = _frozen_provider(
                 provider, snapshot.get("provider") if isinstance(snapshot.get("provider"), dict) else {}
             )
@@ -1081,7 +1104,7 @@ async def run_eval(
                 run.error = "Dataset or provider was deleted"
                 run.finished_at = utcnow()
                 db.commit()
-                return
+                return "failed"
             cases = list(dataset.cases or [])
             trials = max(1, min(10, int(run.trials or 1)))
             policy_snapshot = snapshot_tool_policies(db)
@@ -1092,21 +1115,44 @@ async def run_eval(
         run.total_cases = len(cases)
         run.trials = trials
         run.error = None
+        run.finished_at = None
         db.commit()
 
+    resumable = run.experiment_id is None
+    with factory() as db:
+        existing_results = list(db.scalars(select(EvalResult).where(EvalResult.run_id == run_id)))
+
     semaphore = asyncio.Semaphore(max(1, int(settings.agent_eval_max_concurrency or 1)))
+    completed_case_ids: set[str] = set()
     results: list[dict[str, Any]] = []
-    total_tokens = 0
-    total_cost = 0.0
+    total_tokens = persisted_tokens if resumable else 0
+    total_cost = persisted_cost if resumable else 0.0
     passed = 0
     score_sum = 0.0
     metric_totals: dict[str, list[float]] = {}
     pass1_sum = 0.0
     passk_sum = 0.0
     passpowk_sum = 0.0
+    if resumable:
+        for row in existing_results:
+            if row.case_id in completed_case_ids:
+                continue
+            completed_case_ids.add(row.case_id)
+            results.append({"score": row.score, "passed": row.passed})
+            passed += int(bool(row.passed))
+            score_sum += float(row.score or 0.0)
+            prior_trials = list(row.trial_results or [])
+            denominator = max(1, len(prior_trials) or trials)
+            pass_count = sum(1 for item in prior_trials if item.get("passed"))
+            pass1_sum += pass_count / denominator
+            passk_sum += 1.0 if pass_count >= 1 else 0.0
+            passpowk_sum += 1.0 if pass_count == denominator else 0.0
+            for key, value in (row.scores or {}).items():
+                if isinstance(value, int | float):
+                    metric_totals.setdefault(key, []).append(float(value))
 
     upstream_model = str((frozen_snapshot or {}).get("model") or run_model)
-    if provider is not None and upstream_model.startswith(f"{provider.name}/"):
+    if provider_name and upstream_model.startswith(f"{provider_name}/"):
         upstream_model = upstream_model.split("/", 1)[1]
     prompt_cfg = arm_config.get("prompt") if isinstance(arm_config.get("prompt"), dict) else None
     forced_cfg = arm_config.get("forced_skill") if isinstance(arm_config.get("forced_skill"), dict) else None
@@ -1115,6 +1161,14 @@ async def run_eval(
         for case in cases:
             case = dict(case)
             case_id = case.get("id") or new_id("cse")
+            if case_id in completed_case_ids:
+                continue
+            reason = current_reason()
+            if reason == "cancelled":
+                mark_cancelled()
+                return "cancelled"
+            if reason is not None:
+                return "aborted"
             agent_mode = _is_agent_case(case)
             if frozen_snapshot is not None and frozen_snapshot.get("design") == "skill_ablation":
                 agent_mode = True
@@ -1177,6 +1231,12 @@ async def run_eval(
                 )
                 scoring_case = {**case, "allowed_tools": allowed_tools}
                 for trial_idx in range(1, trials + 1):
+                    reason = current_reason()
+                    if reason == "cancelled":
+                        mark_cancelled()
+                        return "cancelled"
+                    if reason is not None:
+                        return "aborted"
                     existing = existing_rows.get(trial_idx)
                     if existing is not None:
                         process_detail = existing.process_metrics if isinstance(existing.process_metrics, dict) else {}
@@ -1366,6 +1426,12 @@ async def run_eval(
                     req_payload["tools"] = _build_tool_definitions(case["allowed_tools"])
 
                 for trial_idx in range(1, trials + 1):
+                    reason = current_reason()
+                    if reason == "cancelled":
+                        mark_cancelled()
+                        return "cancelled"
+                    if reason is not None:
+                        return "aborted"
                     existing = existing_rows.get(trial_idx)
                     if existing is not None:
                         process_detail = existing.process_metrics if isinstance(existing.process_metrics, dict) else {}
@@ -1571,8 +1637,10 @@ async def run_eval(
                     current.passed_cases = passed
                     current.avg_score = round(score_sum / max(1, len(results) + 1), 4)
                     current.total_tokens = total_tokens
+                    current.cost_usd = round(total_cost, 8)
                 db.commit()
             results.append({"score": avg_case_score, "passed": passed_case})
+            completed_case_ids.add(case_id)
 
         n_cases = max(1, len(results))
         p_at_1 = round(pass1_sum / n_cases, 4)
@@ -1595,9 +1663,10 @@ async def run_eval(
                 run.avg_score = round(score_sum / n_cases, 4)
                 run.metrics = metrics
                 run.total_tokens = total_tokens
-                run.cost_usd = total_cost
+                run.cost_usd = round(total_cost, 8)
                 run.finished_at = utcnow()
                 db.commit()
+        return "completed"
     except Exception as exc:  # pragma: no cover - defensive
         with factory() as db:
             run = db.get(EvalRun, run_id)
@@ -1606,3 +1675,4 @@ async def run_eval(
                 run.error = str(exc)[:4000]
                 run.finished_at = utcnow()
                 db.commit()
+        return "failed"
