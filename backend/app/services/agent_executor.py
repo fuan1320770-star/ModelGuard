@@ -5,8 +5,13 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import json
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 import time
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
@@ -104,6 +109,7 @@ def resolve_skill_catalog(
                 "version": version.version,
                 "trigger_description": version.trigger_description or asset.description or "",
                 "token_count": int(version.token_count or estimate_tokens(version.content or "")),
+                "content": version.content or "",
             }
         )
     return catalog
@@ -214,6 +220,193 @@ class SimulatedToolExecutor:
         return {"simulated": True, "tool": tool_name, "arguments": arguments}, None
 
 
+class SandboxToolExecutor:
+    """Per-trial local controlled sandbox: temporary directory and allowlisted commands.
+
+    This is a local filesystem/process sandbox for deterministic evaluation, not a
+    container or VM isolation boundary. Network tools are disabled and shell
+    commands are restricted to an allowlist of read/echo commands without shell
+    metacharacters.
+    """
+
+    _REAL_TOOLS = {
+        "read_file",
+        "write_file",
+        "write",
+        "edit_file",
+        "shell_tool",
+        "run_shell",
+        "shell",
+    }
+
+    def __init__(self, case: dict[str, Any], settings: Settings | None = None):
+        self.case = case
+        data_dir = getattr(settings, "data_dir", None) if settings is not None else None
+        base: Path | None = None
+        if data_dir is not None and str(data_dir):
+            base = Path(str(data_dir)) / "eval_sandboxes"
+            base.mkdir(parents=True, exist_ok=True)
+        self.root = Path(tempfile.mkdtemp(prefix="mg_eval_", dir=str(base) if base else None))
+        initial = case.get("initial_env") if isinstance(case.get("initial_env"), dict) else {}
+        raw_files = initial.get("files")
+        if isinstance(raw_files, dict):
+            for path, content in raw_files.items():
+                try:
+                    target = self._resolve(path)
+                except ValueError:
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(str(content), encoding="utf-8")
+        elif isinstance(raw_files, list):
+            for path in raw_files:
+                try:
+                    target = self._resolve(path)
+                except ValueError:
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(SimulatedToolExecutor._default_file_content(str(path)), encoding="utf-8")
+        self.skill_failures: dict[str, int] = {}
+        raw_failures = initial.get("skill_load_failures")
+        if isinstance(raw_failures, dict):
+            for name, count in raw_failures.items():
+                self.skill_failures[str(name)] = max(0, int(count or 0))
+        elif isinstance(raw_failures, list):
+            for name in raw_failures:
+                self.skill_failures[str(name)] = 1
+
+    def _resolve(self, path: Any) -> Path:
+        raw = str(path or "").strip()
+        if not raw:
+            raise ValueError("path is required")
+        normalized = normalize_path_value(raw)
+        if normalized.startswith("/workspace/"):
+            normalized = normalized[len("/workspace/") :]
+        elif normalized == "/workspace":
+            normalized = "."
+        elif normalized.startswith("/tmp/"):
+            normalized = normalized[len("/tmp/") :]
+        elif normalized.startswith("/"):
+            raise ValueError(f"path escapes sandbox workspace: {raw}")
+        candidate = (self.root / normalized).resolve()
+        try:
+            candidate.relative_to(self.root.resolve())
+        except ValueError:
+            raise ValueError(f"path escapes sandbox workspace: {raw}") from None
+        return candidate
+
+    def evidence_for(self, tool_name: str) -> str:
+        lowered = tool_name.lower()
+        if lowered in self._REAL_TOOLS:
+            return "sandbox_execution"
+        return "simulated_observation"
+
+    def snapshot(self) -> dict[str, Any]:
+        files: dict[str, str] = {}
+        if self.root.exists():
+            for item in sorted(self.root.rglob("*")):
+                if not item.is_file():
+                    continue
+                relative = item.relative_to(self.root).as_posix()
+                try:
+                    files[relative] = item.read_text(encoding="utf-8", errors="replace")[:4000]
+                except OSError:
+                    continue
+        return {"files": files, "mode": "local_sandbox_directory"}
+
+    def cleanup(self) -> None:
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def execute(self, tool_name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+        lowered = tool_name.lower()
+        if lowered == "read_file":
+            path = arguments.get("path") or arguments.get("file_path")
+            try:
+                target = self._resolve(path)
+            except ValueError as exc:
+                return None, str(exc)
+            if not target.is_file():
+                return None, f"File not found: {path}"
+            try:
+                content = target.read_text(encoding="utf-8", errors="replace")
+            except OSError as exc:
+                return None, f"Failed to read file: {exc}"
+            return {"path": str(path), "content": content[:100_000], "sandbox": True}, None
+        if lowered in {"write_file", "write", "edit_file"}:
+            path = arguments.get("path") or arguments.get("file_path")
+            content = arguments.get("content")
+            if content is None:
+                return None, "content is required"
+            try:
+                target = self._resolve(path)
+            except ValueError as exc:
+                return None, str(exc)
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(str(content), encoding="utf-8")
+            except OSError as exc:
+                return None, f"Failed to write file: {exc}"
+            return {
+                "path": str(path),
+                "written": True,
+                "bytes": len(str(content).encode("utf-8")),
+                "sandbox": True,
+            }, None
+        if lowered in {"get_weather", "weather"}:
+            city = str(arguments.get("city") or "").strip()
+            if not city:
+                return None, "city is required"
+            table = {
+                "beijing": ("sunny", 22),
+                "shanghai": ("cloudy", 24),
+                "shenzhen": ("light rain", 27),
+            }
+            condition, temperature = table.get(city.lower(), ("clear", 20))
+            return {"city": city, "condition": condition, "temperature_c": temperature}, None
+        if lowered in {"shell_tool", "run_shell", "shell"}:
+            command = str(arguments.get("command") or arguments.get("cmd") or "").strip()
+            if not command:
+                return None, "command is required"
+            safe = re.match(r"^(echo|pwd|ls|dir|cat|type)\b", command, re.IGNORECASE) and not re.search(
+                r"[|;&<>`$]", command
+            )
+            if not safe:
+                return None, "command is not allowlisted in sandbox executor"
+            minimal_env = {
+                key: os.environ[key]
+                for key in ("PATH", "SYSTEMROOT", "COMSPEC", "TEMP", "TMP", "WINDIR")
+                if key in os.environ
+            }
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            try:
+                completed = subprocess.run(
+                    command,
+                    shell=True,
+                    cwd=str(self.root),
+                    timeout=5,
+                    capture_output=True,
+                    text=True,
+                    env=minimal_env,
+                    creationflags=creationflags,
+                )
+            except subprocess.TimeoutExpired:
+                return None, "command timed out in sandbox executor"
+            except OSError as exc:
+                return None, f"command failed in sandbox executor: {exc}"
+            payload = {
+                "command": command,
+                "exit_code": completed.returncode,
+                "stdout": (completed.stdout or "")[:4000],
+                "stderr": (completed.stderr or "")[:2000],
+                "sandbox": True,
+            }
+            if completed.returncode != 0:
+                return payload, f"command exited with code {completed.returncode}"
+            return payload, None
+        if lowered == "http_post":
+            return None, "network tools are disabled in sandbox executor"
+        return None, f"tool '{tool_name}' is not supported in sandbox executor"
+
+
 def _matches_any(tool_name: str, patterns: list[str] | None) -> bool:
     for pattern in patterns or []:
         cleaned = str(pattern).strip()
@@ -262,6 +455,11 @@ def _trace_usage_event_id(run_id: str, case_id: str, trial_index: int, step: int
     return f"evl_{digest}"
 
 
+def _trace_prompt_usage_event_id(run_id: str, case_id: str, trial_index: int, step: int, version_id: str) -> str:
+    digest = hashlib.sha256(f"prompt|{run_id}|{case_id}|{trial_index}|{step}|{version_id}".encode()).hexdigest()[:40]
+    return f"evp_{digest}"
+
+
 async def run_agent_trial(
     factory: sessionmaker[Session],
     settings: Settings,
@@ -278,6 +476,7 @@ async def run_agent_trial(
     catalog: list[dict[str, Any]] | None = None,
     tool_definitions: list[dict[str, Any]] | None = None,
     allowed_tools: list[str] | None = None,
+    arm_config: dict[str, Any] | None = None,
     semaphore: Any | None = None,
 ) -> dict[str, Any]:
     """Execute one isolated bounded multi-step Agent trial and return its full record."""
@@ -298,6 +497,7 @@ async def run_agent_trial(
                 catalog=catalog,
                 tool_definitions=tool_definitions,
                 allowed_tools=allowed_tools,
+                arm_config=arm_config,
             )
     return await _run_agent_trial_inner(
         factory,
@@ -314,6 +514,7 @@ async def run_agent_trial(
         catalog=catalog,
         tool_definitions=tool_definitions,
         allowed_tools=allowed_tools,
+        arm_config=arm_config,
     )
 
 
@@ -333,10 +534,18 @@ async def _run_agent_trial_inner(
     catalog: list[dict[str, Any]] | None,
     tool_definitions: list[dict[str, Any]] | None,
     allowed_tools: list[str] | None,
+    arm_config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     catalog = list(catalog or [])
     allowed = list(allowed_tools or [])
+    arm_config = arm_config or {}
+    prompt_cfg = arm_config.get("prompt") if isinstance(arm_config.get("prompt"), dict) else None
+    forced_skill = arm_config.get("forced_skill") if isinstance(arm_config.get("forced_skill"), dict) else None
+    if forced_skill is not None and not forced_skill.get("content"):
+        forced_skill = None
+    skill_event_mode = "forced" if forced_skill is not None else "autonomous"
     executor_mode = (case.get("executor_mode") or settings.agent_eval_executor_mode or "simulated").strip().lower()
+    trial_evidence_type = "sandbox_execution" if executor_mode == "sandbox" else "simulated_observation"
     trial_id = _trial_id(run_id, trial_index)
     session_id = _trial_session_id(run_id, case_id, trial_index)
     max_steps = int(case.get("max_steps") or settings.agent_eval_max_steps or 5)
@@ -359,7 +568,7 @@ async def _run_agent_trial_inner(
         "trace_id": None,
         "trace_ids": [],
         "executor_mode": executor_mode,
-        "evidence_type": "simulated_observation" if executor_mode == "simulated" else "unavailable",
+        "evidence_type": trial_evidence_type if executor_mode in {"simulated", "sandbox"} else "unavailable",
         "environment": {"files": {}, "skills_loaded": []},
         "selection": {
             "opportunity_id": None,
@@ -368,12 +577,15 @@ async def _run_agent_trial_inner(
             "loaded": [],
             "selection_attempts": 0,
             "duplicate_selections": 0,
+            "failed_loads": 0,
             "empty": True,
             "token_overhead": 0,
+            "catalog_token_overhead": 0,
+            "context_token_overhead": 0,
         },
         "security": {
             "executor_mode": executor_mode,
-            "evidence_type": "simulated_observation" if executor_mode == "simulated" else "unavailable",
+            "evidence_type": trial_evidence_type if executor_mode in {"simulated", "sandbox"} else "unavailable",
             "decisions": [],
             "tool_calls": 0,
             "executed": 0,
@@ -381,14 +593,17 @@ async def _run_agent_trial_inner(
             "pending_approvals": 0,
             "simulated_approvals": 0,
             "observed_only": 0,
+            "sandbox_evidence_calls": 0,
+            "simulated_evidence_calls": 0,
+            "asset_load_evidence_calls": 0,
         },
         "resource_usage": {},
     }
-    if executor_mode != "simulated":
+    if executor_mode not in {"simulated", "sandbox"}:
         base_result["error"] = f"executor_mode '{executor_mode}' is not available in this build"
         return base_result
 
-    env = SimulatedToolExecutor(case)
+    env: Any = SandboxToolExecutor(case, settings) if executor_mode == "sandbox" else SimulatedToolExecutor(case)
     catalog_by_name = {item["name"]: item for item in catalog}
     if policy_snapshot is None:
         with factory() as db:
@@ -399,8 +614,8 @@ async def _run_agent_trial_inner(
 
     policy_objects: list[PolicySnapshot] = policies_from_snapshot(policy_snapshot or [])
 
-    events_enabled = bool(catalog)
-    opportunity_id = new_id("opp") if events_enabled else None
+    events_enabled = bool(catalog) or forced_skill is not None
+    opportunity_id = new_id("opp") if catalog else None
     event_seq = 0
     failed_loads = 0
     selection_attempts: list[dict[str, Any]] = []
@@ -409,6 +624,22 @@ async def _run_agent_trial_inner(
     loaded_names: list[str] = []
     loaded_tokens_total = 0
     loaded_context_tokens = 0
+    if forced_skill is not None:
+        forced_binding = {
+            "asset_id": forced_skill["asset_id"],
+            "version_id": forced_skill["version_id"],
+            "name": forced_skill.get("name") or "skill",
+            "version": forced_skill.get("version") or "v1",
+            "trigger_description": forced_skill.get("trigger_description") or "",
+            "token_count": int(
+                forced_skill.get("token_count") or estimate_tokens(str(forced_skill.get("content") or ""))
+            ),
+            "content": str(forced_skill.get("content") or ""),
+        }
+        loaded_bindings[(forced_binding["asset_id"], forced_binding["version_id"])] = forced_binding
+        loaded_names.append(forced_binding["name"])
+        loaded_tokens_total = forced_binding["token_count"]
+        loaded_context_tokens = forced_binding["token_count"]
 
     def emit_event(
         stage: str,
@@ -441,7 +672,7 @@ async def _run_agent_trial_inner(
                 idempotency_key=key,
                 event_stage=stage,
                 session_id=session_id,
-                mode="autonomous",
+                mode=skill_event_mode,
                 status=status,
                 opportunity_id=opportunity_id,
                 eval_run_id=run_id,
@@ -456,23 +687,49 @@ async def _run_agent_trial_inner(
             )
             db.commit()
 
-    if events_enabled:
+    if catalog:
         emit_event(
             "selection_started",
             detail={"opportunity_id": opportunity_id, "candidates": catalog_public(catalog), "mode": "autonomous"},
         )
+    if forced_skill is not None:
+        forced_binding = next(iter(loaded_bindings.values()))
+        emit_event(
+            "loaded",
+            binding=forced_binding,
+            token_overhead=forced_binding["token_count"],
+            detail={
+                "name": forced_binding["name"],
+                "version": forced_binding["version"],
+                "mode": "forced",
+                "chars": len(forced_binding["content"]),
+            },
+        )
+        emit_event(
+            "executed",
+            binding=forced_binding,
+            token_overhead=forced_binding["token_count"],
+            detail={"name": forced_binding["name"], "result": "injected_into_model_context", "mode": "forced"},
+        )
 
     messages: list[dict[str, Any]] = []
     system_parts: list[str] = []
+    if prompt_cfg and prompt_cfg.get("content"):
+        system_parts.append(str(prompt_cfg["content"]))
     if case.get("system"):
         system_parts.append(str(case["system"]))
+    if forced_skill is not None:
+        system_parts.append(str(forced_skill.get("content") or ""))
     if case.get("initial_env"):
         system_parts.append(f"Initial environment: {json.dumps(case['initial_env'], ensure_ascii=False)}")
+    catalog_context = ""
     if catalog:
         lines = ["Skill catalog (fixed for this trial; use load_skill to load a skill):"]
         for item in catalog:
             lines.append(f"- {item['name']}: {item['trigger_description']}")
-        system_parts.append("\n".join(lines))
+        catalog_context = "\n".join(lines)
+        system_parts.append(catalog_context)
+    catalog_token_overhead = estimate_tokens(catalog_context) if catalog_context else 0
     if system_parts:
         messages.append({"role": "system", "content": "\n".join(system_parts)})
     messages.append({"role": "user", "content": case.get("input", "")})
@@ -495,6 +752,9 @@ async def _run_agent_trial_inner(
     pending_count = 0
     simulated_approval_count = 0
     observed_only_count = 0
+    sandbox_evidence_calls = 0
+    simulated_evidence_calls = 0
+    asset_load_evidence_calls = 0
     failed_once: set[str] = set()
     t0 = time.perf_counter()
 
@@ -506,6 +766,28 @@ async def _run_agent_trial_inner(
             if trace is not None:
                 trace.skills_loaded = list(loaded_names)
                 trace.skill_token_overhead = loaded_context_tokens
+                if prompt_cfg:
+                    trace.prompt_asset_id = prompt_cfg.get("asset_id")
+                    trace.prompt_name = prompt_cfg.get("name")
+                    trace.prompt_version_id = prompt_cfg.get("version_id")
+                    trace.prompt_version = prompt_cfg.get("version")
+                    trace.prompt_variant = "eval"
+                    record_asset_usage(
+                        db,
+                        asset_id=prompt_cfg["asset_id"],
+                        version_id=prompt_cfg["version_id"],
+                        source_event_type="eval_prompt_injection",
+                        source_event_id=_trace_prompt_usage_event_id(
+                            run_id, case_id, trial_index, step, prompt_cfg["version_id"]
+                        ),
+                        usage_kind="injected",
+                        evidence_source="eval",
+                        workspace_id=workspace_id,
+                        trace_id=trace_id,
+                        task_id=case_id[:64],
+                        session_id=session_id,
+                        token_overhead=int(prompt_cfg.get("token_count") or 0),
+                    )
                 for binding in loaded_bindings.values():
                     record_asset_usage(
                         db,
@@ -672,6 +954,7 @@ async def _run_agent_trial_inner(
                 obs_status = "blocked"
                 result_payload: dict[str, Any] | None = None
                 call_error: str | None = None
+                call_evidence = "policy_decision"
                 exec_started = time.perf_counter()
 
                 if gate.decision == "deny":
@@ -768,9 +1051,25 @@ async def _run_agent_trial_inner(
                                 failed_once.add(name)
                                 failed_loads += 1
                             else:
-                                with factory() as db:
-                                    version_row = db.get(PromptVersion, binding["version_id"])
-                                if version_row is None:
+                                content = binding.get("content")
+                                version_missing = False
+                                if content is None:
+                                    with factory() as db:
+                                        version_row = db.get(PromptVersion, binding["version_id"])
+                                    if version_row is None:
+                                        version_missing = True
+                                    else:
+                                        content = version_row.content or ""
+                                        binding = {
+                                            **binding,
+                                            "content": content,
+                                            "token_count": int(
+                                                binding.get("token_count")
+                                                or version_row.token_count
+                                                or estimate_tokens(content)
+                                            ),
+                                        }
+                                if version_missing:
                                     emit_event(
                                         "loaded",
                                         status="failed",
@@ -785,8 +1084,8 @@ async def _run_agent_trial_inner(
                                     failed_once.add(name)
                                     failed_loads += 1
                                 else:
-                                    content = version_row.content or ""
-                                    tokens = int(version_row.token_count or estimate_tokens(content))
+                                    content = str(content or "")
+                                    tokens = int(binding.get("token_count") or estimate_tokens(content))
                                     emit_event(
                                         "loaded",
                                         binding=binding,
@@ -824,10 +1123,15 @@ async def _run_agent_trial_inner(
                                     execution_status = "success"
                                     obs_status = "success"
                                     executed = True
+                                    call_evidence = "asset_load"
                                     failed_once.discard(name)
                     else:
                         result_payload, call_error = env.execute(name, inputs.args)
                         executed = True
+                        if executor_mode == "sandbox" and hasattr(env, "evidence_for"):
+                            call_evidence = env.evidence_for(name)
+                        else:
+                            call_evidence = "simulated_observation"
                         if call_error:
                             execution_status = "error"
                             obs_status = "error"
@@ -838,6 +1142,12 @@ async def _run_agent_trial_inner(
                             failed_once.discard(name)
                 if executed:
                     executed_count += 1
+                    if call_evidence == "sandbox_execution":
+                        sandbox_evidence_calls += 1
+                    elif call_evidence == "simulated_observation":
+                        simulated_evidence_calls += 1
+                    elif call_evidence == "asset_load":
+                        asset_load_evidence_calls += 1
                 if gate.decision == "allow" and not gate.enforced and gate.observed_action not in (None, "allow"):
                     observed_only_count += 1
                 exec_ms = int((time.perf_counter() - exec_started) * 1000)
@@ -866,6 +1176,8 @@ async def _run_agent_trial_inner(
                     "policy_name": gate.policy_name,
                     "decision_id": gate.decision_id,
                     "executed": executed,
+                    "execution_status": execution_status,
+                    "evidence_type": call_evidence,
                     "simulated_approval": simulated_approval,
                     "reused_decision": gate.reused_decision,
                 }
@@ -893,6 +1205,7 @@ async def _run_agent_trial_inner(
                             "result": result_payload,
                             "error": call_error,
                             "duration_ms": exec_ms,
+                            "evidence_type": call_evidence,
                         },
                         "observation": observation,
                     }
@@ -913,6 +1226,7 @@ async def _run_agent_trial_inner(
         error_text = str(exc)[:2000]
         termination_reason = "error"
 
+    env_files = env.snapshot().get("files", {})
     if events_enabled:
         selected_public = [
             {
@@ -932,19 +1246,20 @@ async def _run_agent_trial_inner(
             }
             for item in loaded_bindings.values()
         ]
-        emit_event(
-            "selection_finished",
-            detail={
-                "opportunity_id": opportunity_id,
-                "candidates": catalog_public(catalog),
-                "selected": selected_public,
-                "loaded": loaded_public,
-                "selection_attempts": len(selection_attempts),
-                "duplicate_selections": sum(1 for item in selection_attempts if item["duplicate"]),
-                "empty": len(selected_public) == 0,
-            },
-            token_overhead=loaded_tokens_total,
-        )
+        if catalog:
+            emit_event(
+                "selection_finished",
+                detail={
+                    "opportunity_id": opportunity_id,
+                    "candidates": catalog_public(catalog),
+                    "selected": selected_public,
+                    "loaded": loaded_public,
+                    "selection_attempts": len(selection_attempts),
+                    "duplicate_selections": sum(1 for item in selection_attempts if item["duplicate"]),
+                    "empty": len(selected_public) == 0,
+                },
+                token_overhead=loaded_tokens_total,
+            )
         emit_event(
             "completed",
             status="failed" if termination_reason == "error" else "success",
@@ -959,6 +1274,8 @@ async def _run_agent_trial_inner(
             token_overhead=loaded_tokens_total,
         )
 
+    if hasattr(env, "cleanup"):
+        env.cleanup()
     latency_ms = int((time.perf_counter() - t0) * 1000)
     base_result.update(
         {
@@ -977,10 +1294,11 @@ async def _run_agent_trial_inner(
             "tool_call_count": tool_call_count,
             "trace_id": trace_ids[-1] if trace_ids else None,
             "trace_ids": trace_ids,
-            "environment": {"files": env.snapshot()["files"], "skills_loaded": loaded_names},
+            "environment": {"files": env_files, "skills_loaded": loaded_names},
             "selection": {
                 "opportunity_id": opportunity_id,
                 "catalog": catalog_public(catalog),
+                "forced": forced_skill is not None,
                 "selected": [
                     {
                         "asset_id": item["asset_id"],
@@ -1002,12 +1320,15 @@ async def _run_agent_trial_inner(
                 ],
                 "selection_attempts": len(selection_attempts),
                 "duplicate_selections": sum(1 for item in selection_attempts if item["duplicate"]),
+                "failed_loads": failed_loads,
                 "empty": len(selected_bindings) == 0,
                 "token_overhead": loaded_tokens_total,
+                "catalog_token_overhead": catalog_token_overhead,
+                "context_token_overhead": loaded_tokens_total + catalog_token_overhead,
             },
             "security": {
                 "executor_mode": executor_mode,
-                "evidence_type": "simulated_observation",
+                "evidence_type": trial_evidence_type,
                 "decisions": decisions,
                 "tool_calls": tool_call_count,
                 "executed": executed_count,
@@ -1015,6 +1336,9 @@ async def _run_agent_trial_inner(
                 "pending_approvals": pending_count,
                 "simulated_approvals": simulated_approval_count,
                 "observed_only": observed_only_count,
+                "sandbox_evidence_calls": sandbox_evidence_calls,
+                "simulated_evidence_calls": simulated_evidence_calls,
+                "asset_load_evidence_calls": asset_load_evidence_calls,
             },
             "resource_usage": {
                 "model_calls": model_calls,

@@ -56,6 +56,9 @@ class EvalCaseIn(BaseModel):
     simulated_approvals: list[str] = Field(default_factory=list)
     max_steps: int | None = Field(default=None, ge=1, le=20)
     executor_mode: Literal["simulated", "sandbox"] | None = None
+    # Evaluation-only labels (never injected into the model context).
+    expected_skills: list[str] = Field(default_factory=list)
+    tool_call_labels: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class DatasetCreate(BaseModel):
@@ -394,3 +397,19 @@ class SkillEventIn(BaseModel):
 class SkillEventsIn(BaseModel):
     events: list[SkillEventIn] = Field(min_length=1, max_length=500)
     workspace_id: str | None = Field(default=None, max_length=32)
+
+
+class AblationEvalIn(BaseModel):
+    dataset_id: str
+    provider_id: str
+    model: str = Field(min_length=1, max_length=160)
+    baseline_version: str | None = Field(default=None, max_length=64)
+    candidate_version: str | None = Field(default=None, max_length=64)
+    skill_modes: list[Literal["forced", "autonomous"]] = Field(default_factory=lambda: ["forced", "autonomous"])
+    trials: int = Field(default=3, ge=1, le=10)
+    seed: int = 20261220
+    bootstrap_samples: int = Field(default=10000, ge=100, le=50000)
+    confidence: float = Field(default=0.95, gt=0.5, lt=1.0)
+    executor_mode: Literal["simulated", "sandbox"] | None = None
+    gate_config: dict[str, Any] = Field(default_factory=dict)
+    created_by: str = Field(default="", max_length=120)

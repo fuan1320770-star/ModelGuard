@@ -873,3 +873,35 @@ class SkillEvent(Base):
     detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     idempotency_key: Mapped[str] = mapped_column(String(120))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class PromptExperiment(Base):
+    """Offline Prompt A/B or Skill ablation experiment with an immutable snapshot."""
+
+    __tablename__ = "prompt_experiments"
+    __table_args__ = (Index("ix_prompt_experiments_asset_created", "asset_id", "created_at"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    asset_id: Mapped[str] = mapped_column(String(32), index=True)
+    asset_type: Mapped[str] = mapped_column(String(20), default="prompt")
+    design: Mapped[str] = mapped_column(String(30), default="prompt_ab")
+    status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
+    dataset_id: Mapped[str] = mapped_column(String(32), index=True)
+    provider_id: Mapped[str] = mapped_column(String(32))
+    model: Mapped[str] = mapped_column(String(160))
+    trials: Mapped[int] = mapped_column(Integer, default=1)
+    seed: Mapped[int] = mapped_column(Integer, default=0)
+    executor_mode: Mapped[str] = mapped_column(String(20), default="simulated")
+    baseline_version_id: Mapped[str | None] = mapped_column(String(32))
+    candidate_version_id: Mapped[str | None] = mapped_column(String(32))
+    skill_modes: Mapped[list[str]] = mapped_column(JSON, default=list)
+    arm_runs: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    experiment_snapshot: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    snapshot_hash: Mapped[str] = mapped_column(String(64), default="")
+    metrics: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[str] = mapped_column(String(120), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime)

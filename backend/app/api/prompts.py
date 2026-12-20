@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import secrets
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import Settings
 from ..models import PromptAsset, PromptRelease
 from ..schemas import (
+    AblationEvalIn,
     PromptAssetCreate,
     PromptClearOverrideIn,
     PromptPromoteIn,
@@ -18,9 +19,16 @@ from ..schemas import (
 )
 from ..serializers import (
     prompt_asset_public,
+    prompt_experiment_public,
     prompt_release_public,
     prompt_resolution_public,
     prompt_version_public,
+)
+from ..services.prompt_experiments import (
+    ExperimentNotFoundError,
+    ExperimentValidationError,
+    create_prompt_experiment,
+    run_experiment,
 )
 from ..services.prompt_packages import PromptPackageError, export_package
 from ..services.prompt_routing import (
@@ -301,6 +309,29 @@ def rollback(
     except PromptValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return _release_response(db, release, impact)
+
+
+@router.post("/{asset_id}/ablation-eval", status_code=202)
+def create_ablation_eval(
+    asset_id: str,
+    payload: AblationEvalIn,
+    background: BackgroundTasks,
+    request: Request,
+    workspace_id: str = "ws_default",
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_runtime_settings),
+    _: None = Depends(_require_admin_key),
+):
+    try:
+        experiment = create_prompt_experiment(db, settings, asset_id, payload, workspace_id=workspace_id)
+    except ExperimentNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ExperimentValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    db.commit()
+    db.refresh(experiment)
+    background.add_task(run_experiment, experiment.id, request.app.state.session_factory, settings)
+    return prompt_experiment_public(experiment)
 
 
 @router.post("/{asset_id}/clear-override")

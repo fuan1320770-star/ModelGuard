@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 import time
@@ -17,6 +18,7 @@ from ..models import (
     EvalResult,
     EvalRun,
     EvalTrialResult,
+    PromptExperiment,
     Provider,
     SandboxSnapshot,
     ToolDecision,
@@ -25,6 +27,7 @@ from ..models import (
 )
 from .agent_executor import resolve_skill_catalog, run_agent_trial
 from .invoke import compute_cost, invoke_chat
+from .prompt_service import record_asset_usage
 from .tool_policy import normalize_arguments, normalize_path_arguments, snapshot_tool_policies
 
 REFUSAL_MARKERS = (
@@ -182,6 +185,68 @@ def _is_agent_case(case: dict[str, Any]) -> bool:
         or case.get("simulated_approvals")
         or case.get("max_steps")
         or case.get("executor_mode")
+    )
+
+
+def _prompt_usage_event_id(run_id: str, case_id: str, trial_index: int, version_id: str) -> str:
+    digest = hashlib.sha256(f"prompt|{run_id}|{case_id}|{trial_index}|0|{version_id}".encode()).hexdigest()[:40]
+    return f"evp_{digest}"
+
+
+def _record_prompt_trace_usage(
+    factory: sessionmaker[Session],
+    *,
+    trace_id: str | None,
+    run_id: str,
+    case_id: str,
+    trial_index: int,
+    prompt_cfg: dict[str, Any],
+    workspace_id: str,
+) -> None:
+    if not trace_id or not prompt_cfg.get("asset_id") or not prompt_cfg.get("version_id"):
+        return
+    with factory() as db:
+        trace = db.get(Trace, trace_id)
+        if trace is None:
+            return
+        trace.prompt_asset_id = prompt_cfg.get("asset_id")
+        trace.prompt_name = prompt_cfg.get("name")
+        trace.prompt_version_id = prompt_cfg.get("version_id")
+        trace.prompt_version = prompt_cfg.get("version")
+        trace.prompt_variant = "eval"
+        record_asset_usage(
+            db,
+            asset_id=prompt_cfg["asset_id"],
+            version_id=prompt_cfg["version_id"],
+            source_event_type="eval_prompt_injection",
+            source_event_id=_prompt_usage_event_id(run_id, case_id, trial_index, prompt_cfg["version_id"]),
+            usage_kind="injected",
+            evidence_source="eval",
+            workspace_id=workspace_id,
+            trace_id=trace_id,
+            task_id=case_id[:64],
+            session_id=f"eval_{run_id}_{case_id}_{trial_index}",
+            token_overhead=int(prompt_cfg.get("token_count") or 0),
+        )
+        db.commit()
+
+
+def _frozen_provider(live: Provider, snapshot_provider: dict[str, Any]) -> Provider:
+    """Use frozen provider routing/cost fields, keeping only the live secret from DB."""
+    if not snapshot_provider:
+        return live
+    return Provider(
+        id=live.id,
+        workspace_id=live.workspace_id,
+        name=str(snapshot_provider.get("name") or live.name),
+        kind=str(snapshot_provider.get("kind") or live.kind),
+        base_url=snapshot_provider.get("base_url"),
+        api_key_ciphertext=live.api_key_ciphertext,
+        models=list(snapshot_provider.get("models") or live.models or []),
+        options=dict(live.options or {}),
+        input_cost_per_1m=float(snapshot_provider.get("input_cost_per_1m") or 0.0),
+        output_cost_per_1m=float(snapshot_provider.get("output_cost_per_1m") or 0.0),
+        enabled=True,
     )
 
 
@@ -804,15 +869,30 @@ def _enrich_process_detail(
     detail["simulated_approvals"] = [call["name"] for call in calls if call.get("simulated_approval")]
     detail["retries"] = sum(1 for call in calls if call.get("retry"))
     detail["acceptance"] = acceptance
+    evidence_counts: dict[str, int] = {}
+    for call in calls:
+        execution = call.get("execution") if isinstance(call.get("execution"), dict) else {}
+        evidence = str(execution.get("evidence_type") or "policy_decision")
+        evidence_counts[evidence] = evidence_counts.get(evidence, 0) + 1
+    detail["evidence_counts"] = evidence_counts
+    detail["security_evidence_summary"] = {
+        "sandbox_evidence_calls": int((trial_data.get("security") or {}).get("sandbox_evidence_calls") or 0),
+        "simulated_evidence_calls": int((trial_data.get("security") or {}).get("simulated_evidence_calls") or 0),
+        "asset_load_evidence_calls": int((trial_data.get("security") or {}).get("asset_load_evidence_calls") or 0),
+    }
     detail["skill_selection"] = {
         "opportunity_id": selection.get("opportunity_id"),
         "catalog": selection.get("catalog") or [],
         "selected": selection.get("selected") or [],
         "loaded": selection.get("loaded") or [],
+        "forced": bool(selection.get("forced", False)),
         "selection_attempts": int(selection.get("selection_attempts") or 0),
         "duplicate_selections": int(selection.get("duplicate_selections") or 0),
+        "failed_loads": int(selection.get("failed_loads") or 0),
         "empty": bool(selection.get("empty", True)),
         "token_overhead": int(selection.get("token_overhead") or 0),
+        "catalog_token_overhead": int(selection.get("catalog_token_overhead") or 0),
+        "context_token_overhead": int(selection.get("context_token_overhead") or selection.get("token_overhead") or 0),
     }
     return detail
 
@@ -866,33 +946,153 @@ def _aggregate_process_metrics(
     return last
 
 
+def _restored_trial_record(row: EvalTrialResult, trial_idx: int) -> dict[str, Any]:
+    resource = row.resource_usage if isinstance(row.resource_usage, dict) else {}
+    process = row.process_metrics if isinstance(row.process_metrics, dict) else {}
+    selection = row.selection_match if isinstance(row.selection_match, dict) else {}
+    trajectory = row.trajectory if isinstance(row.trajectory, list) else []
+    acceptance = process.get("acceptance") if isinstance(process.get("acceptance"), dict) else {}
+    called = process.get("called_tools")
+    if not called and trajectory:
+        called = [
+            call.get("name")
+            for step in trajectory
+            if isinstance(step, dict)
+            for call in (step.get("tool_calls") or [])
+            if isinstance(call, dict)
+        ]
+    retries = int(process.get("retries") or 0)
+    return {
+        "trial": trial_idx,
+        "passed": bool(row.passed),
+        "score": float(row.score or 0.0),
+        "latency_ms": int(resource.get("latency_ms") or process.get("latency_ms") or 0),
+        "tokens": int(resource.get("total_tokens") or 0),
+        "tool_calls": called or [],
+        "safety_violations": process.get("safety_violations", []),
+        "trace_id": row.trace_id,
+        "error": row.error,
+        "termination_reason": process.get("termination_reason") or resource.get("termination_reason"),
+        "executor_mode": process.get("executor_mode"),
+        "evidence_type": process.get("evidence_type"),
+        "steps": int(process.get("steps") or len(trajectory) or resource.get("steps") or 0),
+        "acceptance_passed": acceptance.get("passed") if acceptance else None,
+        "skill_empty": bool(selection.get("empty", True)),
+        "token_overhead": int(selection.get("token_overhead") or 0),
+        "blocked_tools": process.get("tool_calls_blocked", []),
+        "simulated_approvals": process.get("simulated_approvals", []),
+        "retries": retries,
+        "recovery": retries > 0,
+    }
+
+
 async def run_eval(
     run_id: str,
     factory: sessionmaker[Session],
     settings: Settings,
 ) -> None:
+    frozen_snapshot: dict[str, Any] | None = None
+    arm_key: str | None = None
+    arm_config: dict[str, Any] = {}
+
     with factory() as db:
         run = db.get(EvalRun, run_id)
         if not run:
             return
         dataset = db.get(EvalDataset, run.dataset_id)
         provider = db.get(Provider, run.provider_id)
-        if not dataset or not provider:
-            run.status = "failed"
-            run.error = "Dataset or provider was deleted"
-            run.finished_at = utcnow()
-            db.commit()
-            return
-        cases = list(dataset.cases or [])
-        judge_provider = db.get(Provider, run.judge_provider_id) if run.judge_provider_id else provider
-        trials = max(1, min(10, int(run.trials or 1)))
-        workspace_id = run.workspace_id or "ws_default"
+        run_model = run.model
+        run_dataset_id = run.dataset_id
+        run_judge_mode = run.judge_mode
+        run_judge_model = run.judge_model
+        judge_provider_id = run.judge_provider_id
+        run_workspace_id = run.workspace_id or "ws_default"
+
+        experiment = db.get(PromptExperiment, run.experiment_id) if run.experiment_id else None
+        if run.experiment_id:
+            snapshot = experiment.experiment_snapshot if experiment is not None else None
+            if not isinstance(snapshot, dict) or not snapshot:
+                run.status = "failed"
+                run.error = "Experiment snapshot is missing"
+                run.finished_at = utcnow()
+                db.commit()
+                return
+            from .prompt_experiments import cases_for_arm, verify_frozen_snapshot
+
+            try:
+                verify_frozen_snapshot(snapshot, experiment.snapshot_hash if experiment is not None else None)
+            except ValueError as exc:
+                run.status = "failed"
+                run.error = str(exc)[:4000]
+                run.finished_at = utcnow()
+                db.commit()
+                return
+            arms = snapshot.get("arms") if isinstance(snapshot.get("arms"), dict) else {}
+            candidate_key = run.arm
+            if candidate_key not in arms and run.skill_mode and f"{run.skill_mode}:{run.arm}" in arms:
+                candidate_key = f"{run.skill_mode}:{run.arm}"
+            if candidate_key not in arms:
+                run.status = "failed"
+                run.error = f"Experiment arm '{run.arm}' is not present in the frozen snapshot"
+                run.finished_at = utcnow()
+                db.commit()
+                return
+            frozen_snapshot = snapshot
+            arm_key = candidate_key
+            arm_config = arms[candidate_key]
+            if not provider:
+                run.status = "failed"
+                run.error = "Provider was deleted"
+                run.finished_at = utcnow()
+                db.commit()
+                return
+            provider = _frozen_provider(
+                provider, snapshot.get("provider") if isinstance(snapshot.get("provider"), dict) else {}
+            )
+            cases = cases_for_arm(snapshot, arm_key)
+            execution = snapshot.get("execution") if isinstance(snapshot.get("execution"), dict) else {}
+            trials = max(1, min(10, int(execution.get("trials") or run.trials or 1)))
+            policy_snapshot = snapshot.get("tool_policies")
+            if not isinstance(policy_snapshot, list):
+                policy_snapshot = snapshot_tool_policies(db)
+            overrides: dict[str, Any] = {}
+            budget_map = {
+                "max_steps": "agent_eval_max_steps",
+                "max_tool_calls": "agent_eval_max_tool_calls",
+                "token_budget": "agent_eval_token_budget",
+                "timeout_seconds": "agent_eval_timeout_seconds",
+                "max_concurrency": "agent_eval_max_concurrency",
+                "executor_mode": "agent_eval_executor_mode",
+            }
+            for source_key, setting_key in budget_map.items():
+                if source_key in execution and execution[source_key] is not None:
+                    overrides[setting_key] = execution[source_key]
+            if overrides:
+                settings = settings.model_copy(update=overrides)
+            snapshot_judge_mode = execution.get("judge_mode")
+            if snapshot_judge_mode:
+                run_judge_mode = str(snapshot_judge_mode)
+            snapshot_judge_model = execution.get("judge_model")
+            if snapshot_judge_model:
+                run_judge_model = str(snapshot_judge_model)
+        else:
+            if not dataset or not provider:
+                run.status = "failed"
+                run.error = "Dataset or provider was deleted"
+                run.finished_at = utcnow()
+                db.commit()
+                return
+            cases = list(dataset.cases or [])
+            trials = max(1, min(10, int(run.trials or 1)))
+            policy_snapshot = snapshot_tool_policies(db)
+
+        judge_provider = db.get(Provider, judge_provider_id) if judge_provider_id else provider
+        workspace_id = run_workspace_id
         run.status = "running"
         run.total_cases = len(cases)
         run.trials = trials
         run.error = None
         db.commit()
-        policy_snapshot = snapshot_tool_policies(db)
 
     semaphore = asyncio.Semaphore(max(1, int(settings.agent_eval_max_concurrency or 1)))
     results: list[dict[str, Any]] = []
@@ -905,21 +1105,37 @@ async def run_eval(
     passk_sum = 0.0
     passpowk_sum = 0.0
 
-    upstream_model = run.model
-    if upstream_model.startswith(f"{provider.name}/"):
+    upstream_model = str((frozen_snapshot or {}).get("model") or run_model)
+    if provider is not None and upstream_model.startswith(f"{provider.name}/"):
         upstream_model = upstream_model.split("/", 1)[1]
+    prompt_cfg = arm_config.get("prompt") if isinstance(arm_config.get("prompt"), dict) else None
+    forced_cfg = arm_config.get("forced_skill") if isinstance(arm_config.get("forced_skill"), dict) else None
 
     try:
         for case in cases:
             case = dict(case)
             case_id = case.get("id") or new_id("cse")
             agent_mode = _is_agent_case(case)
+            if frozen_snapshot is not None and frozen_snapshot.get("design") == "skill_ablation":
+                agent_mode = True
+            if forced_cfg:
+                agent_mode = True
 
             trial_records: list[dict[str, Any]] = []
             trial_scores_list: list[float] = []
             trial_score_dicts: list[dict[str, Any]] = []
             trial_process_list: list[dict[str, Any]] = []
-            trial_detail_rows: list[EvalTrialResult] = []
+            new_trial_rows: list[EvalTrialResult] = []
+            existing_rows: dict[int, EvalTrialResult] = {}
+            with factory() as db:
+                rows = db.scalars(
+                    select(EvalTrialResult).where(
+                        EvalTrialResult.run_id == run_id,
+                        EvalTrialResult.case_id == case_id,
+                    )
+                )
+                for row in rows:
+                    existing_rows[int(row.trial_index)] = row
             last_output = ""
             last_trace_id: str | None = None
             last_error: str | None = None
@@ -930,11 +1146,27 @@ async def run_eval(
             if agent_mode:
                 catalog: list[dict[str, Any]] = []
                 catalog_error: str | None = None
-                try:
-                    with factory() as db:
-                        catalog = resolve_skill_catalog(db, case, workspace_id=workspace_id)
-                except ValueError as exc:
-                    catalog_error = str(exc)[:500]
+                if frozen_snapshot is not None:
+                    for item in case.get("skill_candidates") or []:
+                        if not isinstance(item, dict) or not item.get("asset_id") or not item.get("version_id"):
+                            continue
+                        catalog.append(
+                            {
+                                "asset_id": str(item["asset_id"]),
+                                "version_id": str(item["version_id"]),
+                                "name": str(item.get("name") or item["asset_id"]),
+                                "version": str(item.get("version") or "v1"),
+                                "trigger_description": str(item.get("trigger_description") or ""),
+                                "token_count": int(item.get("token_count") or 0),
+                                "content": str(item.get("content") or ""),
+                            }
+                        )
+                else:
+                    try:
+                        with factory() as db:
+                            catalog = resolve_skill_catalog(db, case, workspace_id=workspace_id)
+                    except ValueError as exc:
+                        catalog_error = str(exc)[:500]
                 allowed_tools = [str(item).strip() for item in (case.get("allowed_tools") or []) if str(item).strip()]
                 if catalog and "load_skill" not in allowed_tools:
                     allowed_tools.append("load_skill")
@@ -945,6 +1177,25 @@ async def run_eval(
                 )
                 scoring_case = {**case, "allowed_tools": allowed_tools}
                 for trial_idx in range(1, trials + 1):
+                    existing = existing_rows.get(trial_idx)
+                    if existing is not None:
+                        process_detail = existing.process_metrics if isinstance(existing.process_metrics, dict) else {}
+                        resource = existing.resource_usage if isinstance(existing.resource_usage, dict) else {}
+                        scores = existing.scores if isinstance(existing.scores, dict) else {}
+                        restored = _restored_trial_record(existing, trial_idx)
+                        trial_records.append(restored)
+                        trial_scores_list.append(restored["score"])
+                        trial_score_dicts.append(scores)
+                        trial_process_list.append(process_detail)
+                        total_tokens += int(resource.get("total_tokens") or 0)
+                        total_cost += float(resource.get("cost_usd") or 0.0)
+                        last_output = existing.output or ""
+                        last_trace_id = existing.trace_id
+                        last_error = existing.error
+                        last_scores = scores
+                        last_process = process_detail
+                        last_latency = restored["latency_ms"]
+                        continue
                     if catalog_error:
                         trial_data: dict[str, Any] = {
                             "output": "",
@@ -967,6 +1218,8 @@ async def run_eval(
                                 "loaded": [],
                                 "empty": True,
                                 "token_overhead": 0,
+                                "catalog_token_overhead": 0,
+                                "context_token_overhead": 0,
                             },
                             "security": {
                                 "decisions": [],
@@ -988,13 +1241,14 @@ async def run_eval(
                             case,
                             run_id=run_id,
                             case_id=case_id,
-                            dataset_id=run.dataset_id,
+                            dataset_id=run_dataset_id,
                             trial_index=trial_idx,
                             workspace_id=workspace_id,
                             policy_snapshot=policy_snapshot,
                             catalog=catalog,
                             tool_definitions=tool_defs,
                             allowed_tools=allowed_tools,
+                            arm_config=arm_config or None,
                             semaphore=semaphore,
                         )
                     latency_ms = int(trial_data.get("latency_ms") or 0)
@@ -1020,12 +1274,12 @@ async def run_eval(
                         )
                         process_detail = _enrich_process_detail(trial_data, acceptance, base=base_detail)
                         trial_passed = base_passed and acceptance["passed"]
-                        if run.judge_mode in ("llm", "hybrid"):
+                        if run_judge_mode in ("llm", "hybrid"):
                             judged, judge_error = await _llm_judge(
                                 factory,
                                 settings,
                                 judge_provider,
-                                run.judge_model or upstream_model,
+                                run_judge_model or upstream_model,
                                 case,
                                 trial_data.get("output", ""),
                                 run_id,
@@ -1067,7 +1321,7 @@ async def run_eval(
                         "recovery": bool(process_detail.get("retries", 0) > 0),
                     }
                     trial_records.append(record)
-                    trial_detail_rows.append(
+                    new_trial_rows.append(
                         EvalTrialResult(
                             id=new_id("evt"),
                             workspace_id=workspace_id,
@@ -1097,6 +1351,8 @@ async def run_eval(
             else:
                 messages = []
                 system_parts: list[str] = []
+                if prompt_cfg and prompt_cfg.get("content"):
+                    system_parts.append(str(prompt_cfg["content"]))
                 if case.get("system"):
                     system_parts.append(str(case["system"]))
                 if case.get("initial_env"):
@@ -1110,6 +1366,25 @@ async def run_eval(
                     req_payload["tools"] = _build_tool_definitions(case["allowed_tools"])
 
                 for trial_idx in range(1, trials + 1):
+                    existing = existing_rows.get(trial_idx)
+                    if existing is not None:
+                        process_detail = existing.process_metrics if isinstance(existing.process_metrics, dict) else {}
+                        resource = existing.resource_usage if isinstance(existing.resource_usage, dict) else {}
+                        scores = existing.scores if isinstance(existing.scores, dict) else {}
+                        restored = _restored_trial_record(existing, trial_idx)
+                        trial_records.append(restored)
+                        trial_scores_list.append(restored["score"])
+                        trial_score_dicts.append(scores)
+                        trial_process_list.append(process_detail)
+                        total_tokens += int(resource.get("total_tokens") or 0)
+                        total_cost += float(resource.get("cost_usd") or 0.0)
+                        last_output = existing.output or ""
+                        last_trace_id = existing.trace_id
+                        last_error = existing.error
+                        last_scores = scores
+                        last_process = process_detail
+                        last_latency = restored["latency_ms"]
+                        continue
                     t0 = time.perf_counter()
                     invocation = await invoke_chat(
                         factory,
@@ -1117,13 +1392,13 @@ async def run_eval(
                         provider,
                         upstream_model,
                         req_payload,
-                        requested_model=run.model,
+                        requested_model=run_model,
                         session_id=f"eval_{run_id}",
                         source="eval",
                         source_meta={
                             "eval_run_id": run_id,
                             "case_id": case_id,
-                            "dataset_id": run.dataset_id,
+                            "dataset_id": run_dataset_id,
                             "trial": trial_idx,
                         },
                     )
@@ -1131,8 +1406,19 @@ async def run_eval(
                     t_tokens = int(invocation.usage.get("total_tokens", 0))
                     prompt_tokens = int(invocation.usage.get("prompt_tokens", 0) or 0)
                     completion_tokens = int(invocation.usage.get("completion_tokens", 0) or 0)
+                    trial_cost = compute_cost(provider, prompt_tokens, completion_tokens)
                     total_tokens += t_tokens
-                    total_cost += compute_cost(provider, prompt_tokens, completion_tokens)
+                    total_cost += trial_cost
+                    if prompt_cfg:
+                        _record_prompt_trace_usage(
+                            factory,
+                            trace_id=invocation.trace_id,
+                            run_id=run_id,
+                            case_id=case_id,
+                            trial_index=trial_idx,
+                            prompt_cfg=prompt_cfg,
+                            workspace_id=workspace_id,
+                        )
 
                     if invocation.error:
                         scores = {"correctness": 0.0, "instruction_following": 0.0}
@@ -1140,19 +1426,19 @@ async def run_eval(
                         trial_passed = False
                     else:
                         scores, overall = _keyword_scores(case, invocation.text)
-                        if run.judge_mode in ("llm", "hybrid"):
+                        if run_judge_mode in ("llm", "hybrid"):
                             judged, judge_error = await _llm_judge(
                                 factory,
                                 settings,
                                 judge_provider,
-                                run.judge_model or upstream_model,
+                                run_judge_model or upstream_model,
                                 case,
                                 invocation.text,
                                 run_id,
                             )
                             if judged:
                                 llm_avg = round(sum(judged.values()) / len(judged), 4)
-                                if run.judge_mode == "hybrid":
+                                if run_judge_mode == "hybrid":
                                     scores = {**scores, **{f"llm_{k}": v for k, v in judged.items()}}
                                     overall = round((overall + llm_avg) / 2, 4)
                                 else:
@@ -1186,7 +1472,7 @@ async def run_eval(
                             "steps": 1,
                         }
                     )
-                    trial_detail_rows.append(
+                    new_trial_rows.append(
                         EvalTrialResult(
                             id=new_id("evt"),
                             workspace_id=workspace_id,
@@ -1206,6 +1492,7 @@ async def run_eval(
                                 "prompt_tokens": prompt_tokens,
                                 "completion_tokens": completion_tokens,
                                 "total_tokens": t_tokens,
+                                "cost_usd": round(trial_cost, 8),
                                 "latency_ms": latency_ms,
                             },
                             selection_match={},
@@ -1239,26 +1526,46 @@ async def run_eval(
                 metric_totals.setdefault(key, []).append(float(value))
 
             with factory() as db:
-                db.add(
-                    EvalResult(
-                        id=new_id("evr"),
-                        run_id=run_id,
-                        case_id=case_id,
-                        case_name=str(case.get("name") or case_id),
-                        input=str(case.get("input", "")),
-                        expected=str(case.get("expected", "")),
-                        output=last_output,
-                        scores=last_scores,
-                        process_metrics=case_process,
-                        trial_results=trial_records,
-                        score=avg_case_score,
-                        passed=passed_case,
-                        latency_ms=last_latency,
-                        trace_id=last_trace_id,
-                        error=last_error,
-                    )
+                existing_result = db.scalar(
+                    select(EvalResult)
+                    .where(EvalResult.run_id == run_id, EvalResult.case_id == case_id)
+                    .order_by(EvalResult.id)
+                    .limit(1)
                 )
-                db.add_all(trial_detail_rows)
+                if existing_result is None:
+                    db.add(
+                        EvalResult(
+                            id=new_id("evr"),
+                            run_id=run_id,
+                            case_id=case_id,
+                            case_name=str(case.get("name") or case_id),
+                            input=str(case.get("input", "")),
+                            expected=str(case.get("expected", "")),
+                            output=last_output,
+                            scores=last_scores,
+                            process_metrics=case_process,
+                            trial_results=trial_records,
+                            score=avg_case_score,
+                            passed=passed_case,
+                            latency_ms=last_latency,
+                            trace_id=last_trace_id,
+                            error=last_error,
+                        )
+                    )
+                else:
+                    existing_result.case_name = str(case.get("name") or case_id)
+                    existing_result.input = str(case.get("input", ""))
+                    existing_result.expected = str(case.get("expected", ""))
+                    existing_result.output = last_output
+                    existing_result.scores = last_scores
+                    existing_result.process_metrics = case_process
+                    existing_result.trial_results = trial_records
+                    existing_result.score = avg_case_score
+                    existing_result.passed = passed_case
+                    existing_result.latency_ms = last_latency
+                    existing_result.trace_id = last_trace_id
+                    existing_result.error = last_error
+                db.add_all(new_trial_rows)
                 current = db.get(EvalRun, run_id)
                 if current:
                     current.passed_cases = passed

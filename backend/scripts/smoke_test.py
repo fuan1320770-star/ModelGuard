@@ -1517,6 +1517,74 @@ def run(base_url: str, key_file: str) -> None:
         "subsequent model calls record loaded skill context on the trace",
     )
 
+    smoke_experiment_resp = request(
+        f"{base_url}/api/prompts/{prompt_id}/ablation-eval",
+        method="POST",
+        payload={
+            "dataset_id": smoke_dataset_id,
+            "provider_id": smoke_provider["id"],
+            "model": smoke_provider["models"][0],
+            "baseline_version": "v1",
+            "candidate_version": "v2",
+            "trials": 1,
+            "seed": 42,
+            "bootstrap_samples": 100,
+            "confidence": 0.95,
+        },
+        headers=closed_auth,
+    )
+    check(
+        smoke_experiment_resp.status == 202
+        and smoke_experiment_resp.json()["design"] == "prompt_ab"
+        and len(smoke_experiment_resp.json()["snapshot_hash"]) == 64,
+        "prompt A/B experiment starts with an immutable frozen snapshot",
+    )
+    smoke_experiment_id = smoke_experiment_resp.json()["id"]
+    smoke_experiment_detail: dict[str, Any] = {}
+    smoke_experiment_deadline = time.time() + 30
+    while time.time() < smoke_experiment_deadline:
+        smoke_experiment_detail = request(f"{base_url}/api/prompt-experiments/{smoke_experiment_id}").json()
+        if smoke_experiment_detail.get("status") in ("completed", "failed"):
+            break
+        time.sleep(0.1)
+    smoke_prompt_metrics = smoke_experiment_detail.get("metrics", {})
+    smoke_prompt_group = smoke_prompt_metrics.get("groups", {}).get("prompt", {})
+    check(
+        smoke_experiment_detail.get("status") == "completed"
+        and set(smoke_prompt_group.get("arms", {})) == {"v1", "v2"}
+        and "v2-v1" in smoke_prompt_group.get("deltas", {})
+        and smoke_prompt_group.get("bootstrap", {})
+        .get("metrics", {})
+        .get("pass_at_1", {})
+        .get("deltas", {})
+        .get("v2-v1")
+        is not None,
+        "prompt A/B experiment completes with paired deltas and bootstrap intervals",
+    )
+    check(
+        smoke_experiment_detail.get("snapshot", {}).get("dataset", {}).get("case_count") == 1
+        and smoke_prompt_metrics.get("comparable") is True
+        and smoke_experiment_detail.get("snapshot", {}).get("dataset_counts", {}).get("case_count") == 1,
+        "experiment response exposes the frozen snapshot and comparable sample coverage",
+    )
+    smoke_retry_resp = request(
+        f"{base_url}/api/prompt-experiments/{smoke_experiment_id}/retry",
+        method="POST",
+        headers=closed_auth,
+    )
+    check(smoke_retry_resp.status == 202, "prompt experiment retry endpoint accepts missing-trial backfill")
+    smoke_retry_deadline = time.time() + 30
+    smoke_retry_detail: dict[str, Any] = {}
+    while time.time() < smoke_retry_deadline:
+        smoke_retry_detail = request(f"{base_url}/api/prompt-experiments/{smoke_experiment_id}").json()
+        if smoke_retry_detail.get("status") in ("completed", "failed"):
+            break
+        time.sleep(0.1)
+    check(
+        smoke_retry_detail.get("status") == "completed",
+        "prompt experiment completes after retry without duplicate scoring",
+    )
+
     print("\nSMOKE TEST PASSED")
 
 

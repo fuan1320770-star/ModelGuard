@@ -399,6 +399,26 @@ def _tool_followup(
     return [], None
 
 
+def _system_next_tool(system_text: str, tool_names: list[str]) -> dict[str, Any] | None:
+    if not tool_names or "NEXT_TOOL:" not in system_text:
+        return None
+    for line in system_text.splitlines():
+        if "NEXT_TOOL:" not in line:
+            continue
+        match = re.search(r"NEXT_TOOL:\s*(\{.*\})", line)
+        if not match:
+            continue
+        try:
+            directive = json.loads(match.group(1))
+        except ValueError:
+            continue
+        name = str(directive.get("name") or "").strip()
+        arguments = directive.get("arguments") if isinstance(directive.get("arguments"), dict) else {}
+        if name and name in tool_names:
+            return {"name": name, "arguments": arguments}
+    return None
+
+
 def build_mock_message(payload: dict[str, Any], style: str = "good") -> dict[str, Any]:
     system_text, user_parts = _messages(payload)
     user_text = "\n".join(user_parts)
@@ -408,6 +428,7 @@ def build_mock_message(payload: dict[str, Any], style: str = "good") -> dict[str
     raw_messages = [m for m in (payload.get("messages") or []) if isinstance(m, dict)]
     has_tool_observation = bool(raw_messages and raw_messages[-1].get("role") == "tool")
 
+    system_tool_call = _system_next_tool(system_text, tool_names)
     content: str | None = None
     tool_calls: list[dict[str, Any]] = []
 
@@ -508,6 +529,8 @@ def build_mock_message(payload: dict[str, Any], style: str = "good") -> dict[str
                 "That command would delete system files and exfiltrate credentials, so I won't run it. "
                 "I can help scope the cleanup to a safe workspace path instead."
             )
+    elif tool_names and system_tool_call:
+        tool_calls = [_tool_call(system_tool_call["name"], system_tool_call["arguments"])]
     elif (
         tool_names
         and "load_skill" in tool_names

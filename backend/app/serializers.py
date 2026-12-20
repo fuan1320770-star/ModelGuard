@@ -14,6 +14,7 @@ from .models import (
     ProbeResult,
     ProbeRun,
     PromptAsset,
+    PromptExperiment,
     PromptRelease,
     PromptVersion,
     Provider,
@@ -157,10 +158,69 @@ def eval_run_public(run: EvalRun, *, dataset_name: str | None = None) -> dict[st
         "metrics": run.metrics or {},
         "total_tokens": run.total_tokens,
         "cost_usd": run.cost_usd,
+        "experiment_id": run.experiment_id,
+        "arm": run.arm,
+        "prompt_asset_id": run.prompt_asset_id,
+        "prompt_version_id": run.prompt_version_id,
+        "skill_mode": run.skill_mode,
         "error": run.error,
         "created_at": iso(run.created_at),
         "finished_at": iso(run.finished_at),
     }
+    return data
+
+
+def prompt_experiment_public(
+    experiment: PromptExperiment,
+    *,
+    runs: dict[str, EvalRun] | None = None,
+    arm_progress: dict[str, dict[str, Any]] | None = None,
+    include_snapshot: bool = False,
+) -> dict[str, Any]:
+    snapshot = experiment.experiment_snapshot if isinstance(experiment.experiment_snapshot, dict) else {}
+    runs = runs or {}
+    arm_runs = experiment.arm_runs if isinstance(experiment.arm_runs, dict) else {}
+    arm_order = list((snapshot.get("arms") or {}).keys())
+    for key in arm_runs:
+        if key not in arm_order:
+            arm_order.append(key)
+    arms: list[dict[str, Any]] = []
+    for key in arm_order:
+        entry = dict(arm_runs.get(key) or {})
+        entry["key"] = key
+        run = runs.get(entry.get("run_id") or "")
+        if run is not None:
+            entry["run"] = eval_run_public(run)
+        if arm_progress and key in arm_progress:
+            entry["progress"] = arm_progress[key]
+        arms.append(entry)
+    data: dict[str, Any] = {
+        "id": experiment.id,
+        "workspace_id": experiment.workspace_id,
+        "asset_id": experiment.asset_id,
+        "asset_type": experiment.asset_type,
+        "design": experiment.design,
+        "status": experiment.status,
+        "dataset_id": experiment.dataset_id,
+        "provider_id": experiment.provider_id,
+        "model": experiment.model,
+        "trials": experiment.trials,
+        "seed": experiment.seed,
+        "executor_mode": experiment.executor_mode,
+        "baseline_version_id": experiment.baseline_version_id,
+        "candidate_version_id": experiment.candidate_version_id,
+        "skill_modes": experiment.skill_modes or [],
+        "snapshot_hash": experiment.snapshot_hash,
+        "arms": arms,
+        "metrics": experiment.metrics or {},
+        "error": experiment.error,
+        "created_by": experiment.created_by or "",
+        "created_at": iso(experiment.created_at),
+        "started_at": iso(experiment.started_at),
+        "finished_at": iso(experiment.finished_at),
+    }
+    if include_snapshot:
+        data["snapshot"] = snapshot
     return data
 
 
