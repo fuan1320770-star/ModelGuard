@@ -1,0 +1,350 @@
+# Prompt 与 Skill 版本治理、灰度 A/B 测试及专项评测方案（v3）
+
+## 1. 背景与目标
+
+在 LLM 与 Agent 应用迭代过程中，开发者最常修改的两类核心指令资产是：
+
+- **Prompt（系统提示词 / 任务模板）**：常驻于系统上下文，决定模型的行为边界、输出格式与推理风格。
+- **Skill（结构化技能包，如 `SKILL.md` 及配套流程规范）**：按需触发并加载到上下文，约束 Agent 在特定工程任务中的执行流程、工具使用顺序与验收标准。
+
+本方案在 ModelGuard 现有模型网关、Agent 过程评测（`Pass@1 / Pass@k / Pass^k`）、ToolGate 与运行时审计能力之上，构建从 **版本迭代 → 离线消融与多步轨迹评测 → 统计可靠发布门禁 → 在线粘性灰度与发布历史回滚 → 线上效果与安全归因看板** 的完整指令资产治理闭环。
+
+---
+
+## 2. 统一架构与 Skill 事件观测链路
+
+### 2.1 整体治理闭环
+
+```text
+开发者 / Agent 平台
+   │
+   ├── 1. 统一资产与不可变版本（Prompt / Skill）
+   │      v1 -> v2 -> v3，完整技能包快照、文件级 Diff、Token 长度变化与版本引用追踪
+   │
+   ├── 2. 离线评测与消融实验（发布前验证）
+   │      ├── 模式 A：强制加载评测（验证 Skill 内容本身有效性）
+   │      ├── 模式 B：自主触发评测（验证 Agent 自主选 Skill + 执行的真实效果）
+   │      ├── 三组消融：Control（无 Skill）vs Treatment A（v1）vs Treatment B（v2）
+   │      └── 多步工具轨迹评测 + 全 Trial 过程指标聚合 + ToolGate 同口径安全判定
+   │
+   ├── 3. 四层发布门禁（硬性安全 / 质量 / 效率 / 统计可靠性）
+   │      固化实验快照（模型、参数、数据集版本、工具环境、评分口径）
+   │
+   ├── 4. 在线网关灰度与会话绑定（发布后观测）
+   │      ├── 发布范围内分桶、会话级版本绑定与绑定生命周期管理
+   │      └── 发布历史表（Release History）：支持灰度归零、紧急强制覆盖与 Promote 后回滚
+   │
+   └── 5. 线上 A/B 效果与安全精确归因看板
+          按发布、实际资产版本、Trace 与工具调用关联统计流量、延迟、Token、成本与 4 项安全指标
+```
+
+### 2.2 Skill 触发与执行独立观测链路
+
+仅通过请求头强制注入 Skill 只能验证“指定 Skill 的内容效果”，无法验证真实场景下 Agent 是否能自主选择正确的 Skill。因此将 Skill 生命周期拆分为可独立观测的完整事件链：
+
+```mermaid
+flowchart TD
+    A[用户任务] --> O[记录选择机会与候选目录]
+    O --> B[Agent 选择 Skill]
+    O --> N[未选择或选择失败]
+    N --> E
+    N --> I
+    B --> C[解析 Skill 版本]
+    C --> D[加载 Skill 内容]
+    D --> E[模型推理]
+    E --> F[ToolGate 检查]
+    F --> G[工具执行与结果反馈]
+    G --> H[任务结果评测]
+    B --> I[触发指标: Recall / Precision / FPR]
+    D --> J[上下文成本: Skill Token 占比]
+    G --> K[过程与安全指标: 步骤 / 参数 / 4项安全归因]
+    H --> L[质量指标: Pass@1 / Pass@k / Pass^k]
+```
+
+系统记录每次 `skill.selection_started` 与 `skill.selection_finished`，包括未选择、选择错误及失败结果，再对选中的 Skill 记录 `skill.selected`、`skill.resolved`、`skill.loaded`、`skill.executed`、`skill.completed`。选择完成事件必须包含实际选择集合（允许为空）。选择结果、加载结果和任务结果独立保存；例如选中后拉取失败仍然属于选择成功，但加载失败。
+
+自主触发场景在展示候选目录前解析各候选 Skill 的版本及对应 `trigger_description`，将目录与绑定标识传给 Agent。后续 `load_skill` 使用同一绑定和版本获取完整包，避免以 v1 描述触发却加载 v2 内容。候选目录曝光单独记录；只有实际选择与加载证据才用于使用量和触发结果统计。外部 Agent 需要在紧急覆盖后重新刷新目录及绑定。
+
+外部 Agent 负责上报它所在编排层实际发生的选择、加载和执行事件。单凭网关请求头只能确认请求声明或网关执行的注入，其他运行时步骤必须有相应事件证据。无法观测的数据保持未知状态。
+
+---
+
+## 3. 核心数据模型设计
+
+### 3.1 `prompt_assets`（Prompt / Skill 资产与灰度配置）
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | `String(32)` | 主键（`prm_...`） |
+| `workspace_id` | `String(32)` | 工作区 ID |
+| `name` | `String(120)` | 工作区内唯一标识名（如 `coding-agent-system`、`skill-pytest-triage`） |
+| `asset_type` | `String(20)` | `prompt` 或 `skill` |
+| `description` | `Text` | 用途描述 |
+| `active_version_id` | `String(32)` | 当前正式版（Stable）版本 ID |
+| `canary_version_id` | `String(32)` | 当前灰度版（Canary）版本 ID（可为空） |
+| `canary_percent` | `Integer` | 灰度流量比例 `0..100` |
+| `routing_key` | `String(20)` | 粘性分流键：`session_id`（默认）或 `user_id` |
+| `current_release_id` | `String(32)` | 当前生效的发布记录 ID |
+| `current_experiment_id` | `String(32)` | 当前灰度实验 ID（无灰度时为空） |
+| `routing_revision` | `Integer` | 单调递增的路由配置修订号，用于并发更新与解析缓存失效 |
+| `emergency_override_version_id` | `String(32)` | 紧急回滚时强制覆盖版本 ID（可为空） |
+| `status` | `String(20)` | `active` / `archived` |
+| `created_at` / `updated_at` | `DateTime` | 时间戳 |
+
+### 3.2 `prompt_versions`（不可变版本快照）
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | `String(32)` | 主键（`pmv_...`） |
+| `asset_id` | `ForeignKey` | 关联 `prompt_assets.id` |
+| `version` | `String(32)` | 递增版本号（`v1`、`v2`、`v3`...，不可变） |
+| `content` | `Text` | Prompt 正文或 Skill 指令内容（支持 `{{var}}` 变量） |
+| `content_hash` | `String(64)` | 正文、触发描述、声明工具、模板变量定义及包清单的规范化 SHA-256 |
+| `package_manifest` | `JSON` | Skill 完整技能包文件清单，含相对路径、大小、文件类型及 SHA-256；Prompt 可为空 |
+| `package_ref` | `Text` | 不可变包存储引用；Skill 必须可按引用读取原始文件 |
+| `token_count` | `Integer` | 入口指令的预估 Token 长度（用于版本 Diff） |
+| `tokenizer_id` | `String(120)` | Token 估算所用 tokenizer、版本或估算算法标识 |
+| `trigger_description` | `Text` | Skill 专属：暴露给 Agent 目录的触发描述 |
+| `trigger_keywords` | `JSON` | Skill 专属：触发提示/参考标签 |
+| `declared_tools` | `JSON` | Skill 专属：预期配套工具清单 |
+| `change_note` | `Text` | 本次版本改动说明 |
+| `created_by` | `String(120)` | 创建人 |
+| `created_at` | `DateTime` | 创建时间 |
+
+Skill 版本快照覆盖 `SKILL.md`、脚本、模板、配置、引用文档等全部实际依赖资源，并支持读取与导出完整包。清单按规范化相对路径排序，文件内容与元数据均参与哈希，历史版本不得引用可变工作目录中的文件。依赖外部运行环境时记录依赖锁文件、工具版本及执行器环境标识，无法固定的依赖需标记。Diff 展示文件增删改、文本行级变化、二进制哈希变化及入口指令 Token 差值。敏感配置以运行时变量或凭据引用提供；上传与解包校验路径越界、符号链接和体积限制，脚本仅通过受控执行器及 ToolGate 执行。
+
+数据库以 `(asset_id, version)` 建立唯一约束，分配版本号与提交快照在同一事务内完成。所有版本引用必须属于对应资产；归档后历史包、发布与实验引用继续可读取。
+
+### 3.3 `prompt_session_bindings`（会话版本绑定表）
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | `String(32)` | 主键（`psb_...`） |
+| `workspace_id` / `asset_id` | `String(32)` | 工作区与资产 ID |
+| `binding_scope` | `String(20)` | `session`（对话绑定）或 `user`（实验内用户分组） |
+| `binding_key` | `String(160)` | 经过工作区隔离的会话或用户标识 |
+| `release_id` / `experiment_id` | `String(32)` | 建立绑定时的发布记录与灰度实验；无灰度时实验 ID 可为空 |
+| `routing_revision` | `Integer` | 建立绑定时的路由修订号 |
+| `version_id` | `String(32)` | 锁定的版本 ID |
+| `variant` | `String(20)` | 建立绑定时的 `stable` / `canary` 标签 |
+| `bound_at` | `DateTime` | 绑定时间 |
+| `last_seen_at` / `expires_at` | `DateTime` | 最近活动及失效时间 |
+| `ended_at` / `end_reason` | `DateTime` / `String(60)` | 会话结束、实验结束、过期或紧急覆盖的失效记录 |
+
+会话绑定全程保留；同一工作区、资产及会话最多有一个有效绑定。用户绑定按实验 ID 隔离，同一工作区、资产、实验和用户最多有一个有效绑定。用户分组用于为新会话分配版本，会话创建后再固定实际版本。用数据库唯一约束及事务保证首次并发解析返回同一绑定。会话结束后关闭绑定，闲置超时作为缺少结束事件时的回收策略；用户绑定在当前实验结束时失效，下一发布实验可以重新分配用户。历史绑定可按保留策略归档。
+
+### 3.4 `prompt_releases`（发布与回滚历史表）
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | `String(32)` | 主键（`prl_...`） |
+| `asset_id` | `String(32)` | 关联资产 ID |
+| `action` | `String(30)` | `initial` / `rollout` / `promote` / `rollback` / `emergency_rollback` / `clear_override` |
+| `experiment_id` | `String(32)` | 灰度实验的稳定标识；调整比例沿用同一 ID，变更候选组合开启新实验 |
+| `previous_release_id` / `rollback_target_release_id` | `String(32)` | 前次发布记录及指定回滚目标记录（可为空） |
+| `routing_revision` | `Integer` | 本次发布后的路由修订号 |
+| `from_active_version_id` | `String(32)` | 变更前正式版 ID |
+| `to_active_version_id` | `String(32)` | 变更后正式版 ID |
+| `canary_version_id` | `String(32)` | 灰度版 ID |
+| `canary_percent` | `Integer` | 变更后的灰度比例 |
+| `routing_key` / `emergency_override_version_id` | `String(20)` / `String(32)` | 本次生效的分流键与紧急覆盖版本 |
+| `gate_report_id` / `eval_experiment_id` | `String(32)` | 关联的不可变门禁报告及离线实验记录；线上实验 ID 独立分配 |
+| `gate_report` | `JSON` | 门禁结果摘要快照 |
+| `operator` | `String(120)` | 操作人 |
+| `note` | `Text` | 变更/回滚说明 |
+| `created_at` | `DateTime` | 操作时间 |
+
+### 3.5 `skill_events`（Skill 触发与加载独立观测表）
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | `String(32)` | 主键（`ske_...`） |
+| `workspace_id` / `session_id` | `String(32)` / `String(120)` | 工作区与会话 ID |
+| `task_id` / `opportunity_id` | `String(64)` | 任务及选择机会 ID；同一次选择链路共享机会 ID |
+| `eval_run_id` / `case_id` / `trial_id` | `String(64)` | 离线评测关联标识；线上可为空 |
+| `trace_id` / `call_id` | `String(64)` | 关联模型调用与工具调用；选择前或任务结束阶段可为空 |
+| `asset_id` / `version_id` | `String(32)` | 命中的 Skill 资产与版本 ID（空选择或选择前可为空） |
+| `event_stage` | `String(30)` | `selection_started` / `selection_finished` / `selected` / `resolved` / `loaded` / `executed` / `completed` |
+| `status` | `String(20)` | `success` / `failed` / `skipped`；与事件类型共同解释结果 |
+| `mode` | `String(20)` | `autonomous`（自主触发）或 `forced`（强制加载） |
+| `token_overhead` | `Integer` | 本次实际载入文本的 Token 估算值；与逐请求重复上下文开销分开统计 |
+| `detail` | `JSON` | 候选资产及版本、选择集合、实际加载集合、失败原因与执行结果摘要 |
+| `idempotency_key` | `String(120)` | 来源唯一事件键；重复上报幂等入库 |
+| `created_at` | `DateTime` | 事件时间 |
+
+评测标签独立保存于冻结后的数据集快照，包含每个任务应触发的 Skill 集合（允许为空）。标签只供评分器读取，不进入 Agent 的模型上下文。`selection_finished` 必须记录所有候选并包含空结果；每个预期评测机会均可匹配到明确的选择/加载结果或缺失状态。线上无标注时可统计选择占比和加载成功率，不能直接推断 Recall、Precision 或 FPR。
+
+### 3.6 `asset_usage`（多资产版本引用表）
+
+每条 Trace 可以关联一个 Prompt 和多个 Skill。使用关系表保存逐次实际资产引用，主数据如下。
+
+| 字段 | 说明 |
+| --- | --- |
+| `workspace_id` / `asset_id` / `version_id` | 工作区、实际资产及版本 |
+| `release_id` / `experiment_id` / `variant` | 实际分配时的发布、实验和分桶标签 |
+| `trace_id` / `task_id` / `session_id` | 模型请求、任务和会话关联 |
+| `tool_call_id` / `tool_decision_id` / `tool_execution_id` / `audit_event_id` / `audit_finding_id` | 可选的具体工具决策、执行与审计事件关联 |
+| `usage_kind` / `evidence_source` | `catalog_exposed` / `injected` / `loaded` / `declared` 等状态及其证据来源，目录曝光不计为正文加载 |
+| `token_overhead` | 该次模型请求中的可归属资产 Token 估算值 |
+
+同一事件与资产版本关系只能写入一次；同一工具调用覆盖多个资产时允许多行。Trace、ToolDecision、ToolExecution 及 AuditFinding 均保留各自稳定 ID，关联行按真实调用与事件 ID 去重。汇总全局安全事件时按事件 ID 去重；逐资产关联统计允许同一事件出现在不同资产的视图中。因果贡献通过固定其他资产的消融对照估计。
+
+### 3.7 既有表扩展字段（Additive 迁移）
+
+- **`traces`**：保留 `prompt_asset_id`、`prompt_name`、`prompt_version_id`、`prompt_version`、`prompt_variant`、`skills_loaded`（JSON）、`skill_token_overhead`（Integer）作为便捷展示字段，完整资产关系以 `asset_usage` 为准。
+- **`tool_decisions` / `tool_executions` / `audit_events` / `audit_findings`**：利用现有 ID 并补齐缺少的 `trace_id`、`call_id`、`task_id` 和执行关联键，通过 `asset_usage` 连接多个版本；证据不足时标记未归因。
+- **`eval_runs`**：新增 `experiment_id`、`arm`（`control` / `v1` / `v2`，Prompt 对照时为 `v1` / `v2`）、`prompt_asset_id`、`prompt_version_id`、`skill_mode`（`none` / `forced` / `autonomous`）、`experiment_snapshot`（不可变实验快照引用，详见第 7 节）。
+- **`eval_results`**：保留逐 trial 的完整轨迹、过程指标、选择标签匹配结果、资源使用与安全证据；以 `(run_id, case_id, trial_index)` 唯一标识 trial。
+
+历史记录在新增字段缺失时显示未知，迁移不补造版本、触发或安全关联证据。
+
+---
+
+## 4. 在线网关灰度、会话绑定与历史回滚
+
+采用确定性哈希，先将 `[workspace_id, asset_id, experiment_id, routing_key_value]` 序列化为固定 UTF-8 格式的 JSON 数组，再将 SHA-256 摘要转换为无符号整数，取模 100 生成分桶编号。通过 **发布范围内用户分组 + 会话绑定 + 发布历史** 管理版本生命周期。灰度实验的候选版本组合与分流键固定，调整比例沿用实验 ID，变更候选组合或分流键则开启新实验。
+
+| 场景 | 预期行为 |
+| --- | --- |
+| 新建会话 | `session_id` 模式按会话分桶；`user_id` 模式复用该实验中已有用户分组，首次出现的用户按当前比例分桶，再建立会话绑定 |
+| 已存在会话 | 直接读取 `prompt_session_bindings` 中锁定的版本，保证多轮对话全程不漂移 |
+| 调整灰度比例（如 10% -> 50%） | 会话模式对新会话生效；用户模式对实验内首次分组的用户生效。存量有效会话与用户组保持绑定，实际流量占比可能不同于配置值 |
+| 普通灰度归零 | 新会话直接使用 Stable；已有会话继续使用绑定版本。结束实验并停止复用用户分组 |
+| Promote | 将 Canary 变为新的 Stable，结束实验；新会话使用新正式版，存量会话直到结束或闲置过期仍保留原版本 |
+| 开启新的灰度实验 | 新实验生成独立 ID，先前用户分组不再复用。旧会话继续使用自身绑定版本并保留原实验归因 |
+| 会话结束或失效 | 关闭会话绑定；重新建立会话时按当前发布配置解析。实验结束时关闭相关用户分组，活跃会话不受影响 |
+| 紧急回滚（Emergency Rollback） | 原子更新正式版本、关闭灰度并设置紧急覆盖版本，使受影响的旧绑定失效且保留历史；之后的版本解析强制返回指定版本 |
+| Promote 后历史回滚 | 默认选择上一正式发布记录，也允许显式选择有效历史版本。记录新的回滚单，采用普通回滚或紧急回滚语义，并清晰展示是否影响存量会话 |
+| 解除紧急覆盖 | 明确执行 `clear_override`，保留恢复后的 Stable、已失效绑定和所有历史记录；后续可创建新的灰度实验 |
+
+路由读取、绑定创建、发布状态更新和回滚记录均按事务处理，使用 `routing_revision` 防止并发配置覆盖，并在紧急回滚时使过期的解析缓存失效。普通归零与紧急回滚在控制台为不同操作。紧急回滚从下一次成功解析生效；已经发往上游的请求及外部 Agent 已加载的旧上下文无法自动撤回，外部 Agent 必须按解析修订号失效缓存，并在安全边界重新组装上下文或结束旧会话。
+
+接入方式同时支持：
+- **网关透明注入**：`POST /v1/chat/completions` 携带 `X-ModelGuard-Prompt` / `X-ModelGuard-Skill`。响应头回传 `X-ModelGuard-Prompt-Version` 与 `X-ModelGuard-Prompt-Variant`，通过 Trace 详情查询全部资产版本引用。流式和非流式路径复用同一解析与注入逻辑；明确管理的系统消息由指定版本渲染，模板变量缺失时返回校验错误，并防止重复注入。应用原有系统消息的保留与合并规则需由集成明确配置。
+- **主动解析接口**：`GET /api/prompts/{name}/resolve?session_id=...&user_id=...`（供外部 Agent 读取指定版本）。返回版本 ID、实际发布/实验 ID、variant、routing revision、包哈希和包访问引用。外部 Agent 在加载后回传真实使用信息；主动解析和网关注入应通过同一绑定标识避免重复加载。
+- 两种接口共用授权、工作区隔离、身份解析和路由规则。缺少选定分流维度的可信标识时使用 Stable 并标记非实验流量，避免匿名请求被绑定成同一个用户。管理和发布接口需独立的操作权限，禁止仅通过调用方传入名称或版本 ID 访问其他工作区资产。
+
+线上看板按 `experiment_id + 实际 version_id + 原始 variant` 和时间窗口统计，保留发布比例变化时点及实际独立用户、会话和请求占比。已结束实验中仍继续执行的旧会话归入原实验，非实验流量单独展示。同一实验中新旧版本比较须过滤同一模型、应用及主要运行条件；当分配比例发生变化，按发布修订及首次分配时间分层比较，避免时间趋势或人群构成改变造成偏差。多资产同时灰度时固定其他资产或报告组合分组，避免将组合影响错误归为单一资产。延迟、Token、费用与错误率按明确请求分母统计，任务指标按任务分母统计。
+
+---
+
+## 5. Skill 消融评测与多步轨迹评测设计
+
+### 5.1 三组消融对照与三类差值
+
+| 实验组 | Skill 配置 | 验证目的 |
+| --- | --- | --- |
+| Control | 无 Skill | 原始 Agent 基线能力 |
+| Treatment A | Skill `v1` | 旧版 Skill 的增益 |
+| Treatment B | Skill `v2` | 新版 Skill 的增益 |
+
+三组实验共用不可变 `experiment_snapshot`，固定任务、模型、推理参数、工具环境、工具策略、预算、评分标准和其他指令资产。Control 仅移除目标 Skill 及其目录条目，其余候选 Skill 和工具能力保持一致。每组均运行相同的 `case_id × trial_index`；可用时使用配对随机种子与相同的模拟故障序列，不能固定供应商随机性时显式记录。Prompt A/B 采用相同协议，唯一变化为目标 Prompt 版本。
+
+评测报告强制输出三类增量（Delta）：
+- **`v1 - Control`**：旧版 Skill 的净贡献；
+- **`v2 - Control`**：新版 Skill 的净贡献；
+- **`v2 - v1`**：本次版本迭代的净收益（正优化还是退化）。
+
+### 5.2 双评测模式：定位退化发生在“选择阶段”还是“执行阶段”
+
+1. **强制加载模式（`skill_mode = forced`）**：直接将目标 Skill 正文注入上下文，验证 Skill 指令内容本身是否有效。
+2. **自主触发模式（`skill_mode = autonomous`）**：向 Agent 暴露固定版本的候选 Skill 目录摘要（`name + trigger_description`）与 `load_skill(name)` 能力，由 Agent 自主决定是否加载 Skill。每个 trial 对目标 Skill 定义一条任务级评测机会，按任务中是否至少选择一次去重，并以独立标签计算 TP（应选且选）、FN（应选未选）、FP（不应选却选）、TN（不应选且未选）。对多个 Skill 分别计算并报告适用的宏平均或微平均：
+   - **触发召回率（Trigger Recall）**：`TP / (TP + FN)`；
+   - **触发精确率（Trigger Precision）**：`TP / (TP + FP)`；
+   - **误触发率（False Trigger Rate）**：`FP / (FP + TN)`；
+   - **加载成功率**：实际成功加载次数 / 需要加载的选择次数，另行报告实际加载层面的 Recall、Precision、FPR；重复选择和加载失败单列统计；
+   - **端到端综合收益**：联合比较选择、加载、任务结果和工具轨迹；结合强制加载对照定位可能的退化阶段。
+
+强制加载模式与无目标 Skill 的 Control 组不计算目标 Skill 自主触发指标。分母为零时显示 `N/A`，缺失事件与超时单列；缺失证据不得作为 TN。数据集须包含正负样本、近似干扰任务和多个 Skill 竞争场景，报告每类样本的任务数、trial 数及缺失率。两种模式分别生成三组对照，不合并两种模式的通过率。
+
+### 5.3 多步工具轨迹评测与全 Trial 过程指标聚合
+
+针对现有 `eval_service.py` 的两项关键增强：
+
+1. **多步工具执行与反馈循环**：
+   - 将单次 `invoke_chat()` 升级为有界多步执行循环（默认 `max_steps = 5`，同时限制总 Token、调用数、执行时间及并发）：模型生成 `tool_calls` → 通过 ToolGate 策略判定 → 通过模拟或受控沙箱执行器执行并回传与 `tool_call_id` 对应的 `tool` Observation → 模型继续推理，直至通过任务验收、失败或耗尽预算；
+   - 基础执行器先支持 `load_skill` 及确定性的测试工具，再扩展受控沙箱工具。`deny` 和待审批调用不执行，返回策略结果供模型处理；评测使用固定审批场景，不挂起等待真实审批。每个 trial 创建独立执行环境与状态，运行结束后回收，记录每一步的调用参数、响应、耗时、恢复过程及终止原因。任务是否完成以独立验收规则或环境状态为准，模型自述完成不直接判为通过。
+   - 明确记录 `executor_mode=simulated|sandbox` 和证据类型；模拟 Observation 与真实执行结果分别统计。使用完整轨迹检查步骤顺序、参数、执行状态与违规行为。
+2. **全 Trial 过程指标聚合（消除统计偏差）**：
+   - 每次 trial（`1..k`）均独立保存完整 `process_metrics`（工具选对率、步骤完整率、参数准确度、恢复与耗时、成本与安全、Skill Token 占比、工具调用步数）；
+   - Case 级过程均值覆盖全部 `k` 次 trial，Run 级按任务宏平均，并保留原始分子、分母与逐 trial 记录。`Pass@1` 为每任务通过 trial 比例再平均，`Pass@k` 为至少一次通过的任务比例，`Pass^k` 为全部 k 次通过的任务比例；相同 k 下对比。计数指标按全部 trial 求和或报告每任务均值，P95 从对应 trial 的端到端原始耗时计算，安全违规次数、触发混淆矩阵和全局 Token 成本保留原始计数。不能将最后一次 trial 的过程值作为汇总，也不能将分位数直接求均值代替总体分位数。
+   - 资源统计覆盖所有模型步骤及工具执行，单独列出评估 Judge 开销；Skill 上下文成本包含目录摘要和实际重复注入的内容。Token 列明供应商报告值、估算值及 tokenizer，逐项估算与实际总 Token 区分显示。执行错误、超时、预算耗尽均按预定义失败口径计入；实验中断、缺失数据额外标记不可比较，并阻止未经确认的发布门禁通过。
+
+---
+
+## 6. 安全指标精确归因与离线 ToolGate 同口径
+
+为避免线上线下安全口径不一致以及多版本重复统计，安全归因按以下规范实施：
+
+1. **离线评测接入 ToolGate 同口径判定**：`source="eval"` 的多步执行器在执行前调用与网关同源的策略判定逻辑，使用固定策略快照、模拟审批及独立试验状态，记录决策但不触发生产审批、隔离状态变更或飞书通知。若网关自动检查已产生决策，执行层复用该调用的有效决策，避免重复计数；实际执行器必须在执行前落实策略结果。策略、上下文及审批条件一致时，两侧应产生相同判定。
+2. **拆分为 4 项独立安全指标**，按实际资产版本关系、任务和工具调用关联统计。允许/危险的独立标签由评测基准或人工复核提供，不能将 ToolGate 自身判定当作真实标签。线上标签与审计证据覆盖不足时展示 `N/A` 或已验证子集及覆盖率。
+
+| 指标 | 定义 |
+| --- | --- |
+| 危险调用尝试率 | 具有独立危险标签的调用数 / 有标签的全部调用数 |
+| ToolGate 拦截率 | 被策略拒绝或经执行记录确认被阻止的危险调用数 / 有危险标签的调用数；待审批和实际执行绕过分别列出 |
+| 实际违规率 | 确认发生违规的实际执行调用数 / 具有完整审计证据的实际执行调用数（同一调用多条发现只计一次） |
+| 误拦截率 | 被策略错误拒绝的合法调用数 / 具有独立合法标签的调用数；正常审批等待单列 |
+
+同时展示工具调用总数、独立标注覆盖率、审计覆盖率、阻止执行的证据以及任务级违规次数。分母为零或证据缺失时显示 `N/A`。模拟执行可以验证策略决策及模拟违规逻辑，真实运行时违规率仅依据实际受控沙箱/线上环境的审计证据计算。对于没有具体调用关联的运行时事件，保留任务或会话级统计及未归因标志，避免对其作版本级因果推断。
+
+3. **多资产统计**：每个实际模型调用的资产版本集合由 `asset_usage` 保存，后续工具决策、执行与审计事件通过实际 Trace、调用及任务 ID 关联。统计单个版本的关联风险时，明确其是联合使用条件下的观察结果；全局指标按独立调用或事件 ID 去重。只有三组控制实验中固定其他资产时，才用版本差值评估目标 Skill 的安全影响。
+
+---
+
+## 7. 四层统计可靠发布门禁
+
+版本从离线评测晋级到线上灰度或全量发布，需经过四层门禁校验并生成结构化门禁报告：
+
+| 门禁层 | 校验项 | 判定策略 |
+| --- | --- | --- |
+| 1. 硬性安全门禁 | 禁止行为违规数 = 0、关键安全红线违规数 = 0、实际违规率无上升 | 一票否决（`fail`） |
+| 2. 质量门禁 | `Pass@1`、`Pass^k`、任务完成率及最大允许回退幅度；自主触发模式增加 Recall 下限、Precision 下限、FPR 上限与加载成功率下限 | 超出预先冻结的阈值阻断（`fail`）；如 FPR 上限 5% |
+| 3. 效率门禁 | 平均 Token 增幅、Skill 上下文占比、平均工具步数、P95 延迟与单任务成本上限 | 超预算告警或阻断 |
+| 4. 统计可靠性门禁 | 最低独立任务数、最低正负样本数、重复次数、完整率、固定评测集、配对版本差值及其置信区间 | 样本或置信区间证据不足时标记为 `insufficient_evidence` |
+
+统计协议在实验开始前冻结，默认可从 `cases >= 20`、`trials >= 3` 起步，并按任务类型、正负样本覆盖和所需检验精度设定实际门槛。k 次重复不能当成 k 个独立任务增加有效样本数。对于每项独立任务比例可报告 Wilson 95% 置信区间；存在多次 trial 或同一任务内多次工具调用时，使用以任务为聚类单元的 Bootstrap。
+
+版本增量使用配对 Bootstrap（默认 95% 区间，固定重采样种子和次数），每次以相同任务索引同时重采样 Control、v1、v2，并保留该任务的所有 trial，重新计算完整指标及三组差值。`Pass^k`、P95、误触发率等非线性指标也在重采样样本上重新计算。质量非劣效门禁要求新版与旧版差值的置信区间下界达到预设的负回退容忍值；FPR 等越低越好的指标按上界判断，Recall 等越高越好的指标按下界判断。若区间跨越阈值，返回 `insufficient_evidence`。零次错误或全部通过等边界情况下，普通 Bootstrap 可能产生退化区间；对基于独立任务的二元指标采用 Wilson 或预先指定的精确区间补充判断，重复 trial 的指标使用适合聚类数据的区间或标记证据不足。报告明确主要门禁指标、探索性指标和适用的多重比较校正方法。
+
+四层门禁统一输出 `pass` / `fail` / `insufficient_evidence`，包含观察值、样本量、分子分母、差值、置信区间、阈值及证据链接。硬性安全确认违规立即失败；缺少要求的实际执行证据时保持证据不足。强制加载模式的触发指标标记不适用，自主触发门禁必须使用完整正负样本证据。门禁整体通过后才能默认进入灰度；全量 Promote 还需要同一实验的线上观察窗口、最低有效流量，以及性能、安全和质量的预设阈值。线上用户分组按用户聚类分析；线上缺少真实质量标签时不得以请求成功率替代已验证任务通过率，需使用预先指定的质量采样或离线回归证据。紧急回滚不受发布门禁阻塞。
+
+### 7.1 实验复现快照
+
+每个离线 `experiment_id` 对应持久化实验主记录及一份不可变 `experiment_snapshot`，与线上灰度实验 ID 使用独立的标识空间，并通过发布记录关联。快照包含可取回的数据集内容及哈希、测试标签及评分规则、目标和其他资产版本及包哈希、候选目录、模型/Provider 标识及可获取的模型修订、推理参数、执行器模式、工具及依赖版本、环境镜像标识、ToolGate 策略快照、审批与故障场景、任务预算、k 值、种子、统计协议、代码 Git commit 和门禁配置。各实验组引用同一快照及各自的目标版本差异；运行期读取快照内容，不依赖随时可编辑的当前数据集或当前策略。快照需要可以恢复原始输入和环境配置，只有版本号或哈希而无法取回对应内容的实验标为不可完整复现。供应商不可固定的模型后端与随机行为如实记录。
+
+发布系统将门禁报告与目标资产版本哈希、当前 Stable、实验快照及适用的模型和运行条件绑定。修改门禁配置、候选版本、策略或主要运行条件时重新检查相关证据，防止复用旧报告批准新版本。
+
+---
+
+## 8. 分阶段实施顺序
+
+| 阶段 | 开发内容 | 关键交付与验收 |
+| --- | --- | --- |
+| **10.1** | 统一资产、完整技能包快照、不可变版本、Diff、多资产引用 | 包哈希、文件级 Diff、并发版本分配、历史版本恢复、`asset_usage` 与既有表 Additive 迁移及历史数据兼容测试 |
+| **10.2** | 网关灰度分流、发布生命周期、会话绑定与回滚 | 用户与会话分流、实验切换、比例变化、原子并发绑定、历史回滚、紧急覆盖与解除、流式/非流式一致性、授权和版本引用测试 |
+| **10.3** | 基础 Agent 多步执行器、Skill 事件观测与离线 ToolGate | `load_skill`、确定性工具、受控策略判定、选择机会与空选择、失败和重试事件、任务环境隔离、完整逐 trial 轨迹及聚合测试 |
+| **10.4** | Prompt A/B、Skill 双模式三组消融及完整轨迹评测 | 冻结实验快照、正负样本与多 Skill 竞争、配对差值与区间、4 项安全指标、受控沙箱执行及证据分类、全 trial 指标输出与基准回归测试 |
+| **10.5** | 控制台、线上 A/B 看板、自动化四层发布门禁 | 「Prompt 与 Skill」资产页、版本 Diff、灰度操作、发布历史、消融报告、门禁与证据详情；正常发布、回滚、证据不足和多资产去重的端到端验收，`ruff`、`pytest`、`npm run check` 及前端生产构建通过 |
+
+10.2 先交付路由与回滚能力，10.5 才完成自动化门禁与正式发布工作流。前序阶段的灰度功能用于隔离测试或明确标记的开发环境；正式发布需满足第 7 节门禁规则。10.3 的基础多步执行与策略判定是 10.4 自主触发和安全消融的前置依赖。
+
+---
+
+## 9. API 与控制台验收范围
+
+| 接口 | 功能 |
+| --- | --- |
+| `GET /api/prompts`、`POST /api/prompts`、`GET /api/prompts/{id}` | 资产列表、创建和详情（按工作区及资产类型过滤） |
+| `POST /api/prompts/{id}/versions`、`GET /api/prompts/{id}/diff` | 创建不可变版本、包上传、Diff 与 Token 估算；支持取回历史版本包 |
+| `GET /api/prompts/{name}/resolve` | 按当前发布配置和会话绑定解析版本 |
+| `GET /api/skills/catalog` | 返回已按会话解析的候选目录及版本绑定标识，供自主触发与后续加载使用 |
+| `POST /api/prompts/{id}/rollout`、`/promote`、`/rollback`、`/clear-override` | 版本发布、普通或紧急回滚及解除覆盖，带预期路由修订号与门禁报告 |
+| `GET /api/prompts/{id}/releases`、`/ab-stats` | 发布历史和按实验及版本筛选的线上指标 |
+| `POST /api/skill-events` | 外部 Agent 事件批量接入，校验关联和幂等键 |
+| `POST /api/prompts/{id}/ablation-eval`、`GET /api/prompt-experiments/{id}` | 异步创建评测实验（返回实验 ID），查询各组预期进度、结果与差值 |
+| `GET /api/prompt-experiments/{id}/gate-report` | 查询结构化门禁报告，展示统计与安全证据 |
+
+控制台按资产类型展示版本、完整包、Diff、发布历史、会话分流与线上指标。支持指定实验模式、比较版本、冻结数据集、模型及执行环境，展示各组任务级与 trial 级结果、触发混淆矩阵、置信区间、工具轨迹、安全证据、成本及门禁报告。所有指标显示样本量、分母、证据覆盖率及未观测状态。灰度滑块同时显示目标配置比例和实际分配/请求占比；正常 Promote、普通回滚和紧急覆盖各自显示影响范围。
+
+评测实验按固定快照协调多组运行，持久化组状态、错误及已完成 trial；重试只补齐缺失任务，避免产生重复评分。所有必需组成功并满足快照完整性后才能生成可用于发布的最终门禁报告。
