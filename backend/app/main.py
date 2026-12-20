@@ -4,9 +4,10 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
+from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 
 from .api.router import api_router
 from .bootstrap import bootstrap
@@ -15,6 +16,7 @@ from .db import make_engine, make_session_factory
 from .gateway import router as gateway_router
 from .services.notifications import NotificationDispatcher
 from .services.telemetry_export import OtlpExporter
+from .services.upstream_http import close_upstream_clients
 
 logger = logging.getLogger("modelguard")
 
@@ -48,6 +50,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             await exporter.stop()
             await dispatcher.stop()
+            await close_upstream_clients()
 
     app = FastAPI(
         title=settings.app_name,
@@ -80,6 +83,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         return response
+
+    @app.exception_handler(SQLAlchemyTimeoutError)
+    async def database_pool_timeout_handler(request: Request, exc: SQLAlchemyTimeoutError):
+        headers = {"Retry-After": "1"}
+        if request.url.path.startswith("/v1/"):
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": {
+                        "message": "Database connection pool exhausted; retry shortly.",
+                        "type": "service_unavailable",
+                    }
+                },
+                headers=headers,
+            )
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Database connection pool exhausted; retry shortly."},
+            headers=headers,
+        )
 
     app.include_router(api_router)
     app.include_router(gateway_router)

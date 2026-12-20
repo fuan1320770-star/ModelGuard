@@ -5,11 +5,11 @@ import json
 import time
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import urlparse
 
 import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
+from starlette.concurrency import run_in_threadpool
 
 from ..config import Settings
 from ..ids import new_id
@@ -17,8 +17,10 @@ from ..models import Provider, Trace, utcnow
 from ..security import decrypt_secret
 from . import mock_model
 from .notifications import emit_trace_error, kick_dispatchers
+from .provider_view import ProviderView, as_provider_view
 from .telemetry_export import enqueue_trace_export, kick_exporters
 from .tool_policy import evaluate_gateway_tool_calls
+from .upstream_http import client_for_url
 
 
 class ProviderNotFound(LookupError):
@@ -30,7 +32,7 @@ class Invocation:
     status_code: int
     body: dict[str, Any]
     trace_id: str
-    provider: Provider
+    provider: ProviderView
     model: str
     error: str | None = None
     text: str = ""
@@ -124,7 +126,7 @@ def _estimate_usage(payload: dict[str, Any], text: str, tool_calls: list[dict[st
     }
 
 
-def compute_cost(provider: Provider, prompt_tokens: int, completion_tokens: int) -> float:
+def compute_cost(provider: Provider | ProviderView, prompt_tokens: int, completion_tokens: int) -> float:
     cost = (prompt_tokens / 1_000_000) * (provider.input_cost_per_1m or 0)
     cost += (completion_tokens / 1_000_000) * (provider.output_cost_per_1m or 0)
     return round(cost, 8)
@@ -133,7 +135,7 @@ def compute_cost(provider: Provider, prompt_tokens: int, completion_tokens: int)
 def create_trace_row(
     session_factory: sessionmaker[Session],
     *,
-    provider: Provider,
+    provider: ProviderView,
     requested_model: str,
     upstream_model: str,
     payload: dict[str, Any],
@@ -189,7 +191,7 @@ def finalize_trace(
     text: str,
     tool_calls: list[dict[str, Any]],
     usage: dict[str, int],
-    provider: Provider,
+    provider: ProviderView,
     error: str | None = None,
     response_message: dict[str, Any] | None = None,
     settings: Settings | None = None,
@@ -275,7 +277,7 @@ def finalize_trace(
 async def invoke_chat(
     session_factory: sessionmaker[Session],
     settings: Settings,
-    provider: Provider,
+    provider: Provider | ProviderView,
     upstream_model: str,
     payload: dict[str, Any],
     *,
@@ -290,10 +292,12 @@ async def invoke_chat(
     notify: bool = True,
 ) -> Invocation:
     """Non-streaming invocation. Always records a trace, including failures."""
+    view = as_provider_view(provider)
     requested_model = requested_model or payload.get("model") or upstream_model
-    trace_id = create_trace_row(
+    trace_id = await run_in_threadpool(
+        create_trace_row,
         session_factory,
-        provider=provider,
+        provider=view,
         requested_model=requested_model,
         upstream_model=upstream_model,
         payload=payload,
@@ -319,23 +323,27 @@ async def invoke_chat(
     tool_calls: list[dict[str, Any]] = []
     usage: dict[str, int] = {}
 
-    if provider.kind == "mock":
-        await asyncio.sleep(0.05 if provider.options.get("style", "good") == "good" else 0.035)
-        body = mock_model.completion_payload(upstream_payload, provider.options.get("style", "good"), upstream_model)
+    if view.kind == "mock":
+        style = view.options.get("style", "good")
+        await asyncio.sleep(0.05 if style == "good" else 0.035)
+        body = mock_model.completion_payload(upstream_payload, style, upstream_model)
         status_code = 200
         text, tool_calls, usage = extract_response(body)
         usage["_reported"] = 1  # mock reports a computed usage
     else:
-        api_key = decrypt_secret(settings, provider.api_key_ciphertext)
+        api_key = decrypt_secret(settings, view.api_key_ciphertext)
         headers = {"Content-Type": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
-        url = f"{(provider.base_url or '').rstrip('/')}/chat/completions"
-        host = (urlparse(url).hostname or "").lower()
-        trust_env = host not in {"127.0.0.1", "localhost", "::1"}
+        url = f"{(view.base_url or '').rstrip('/')}/chat/completions"
         try:
-            async with httpx.AsyncClient(timeout=settings.upstream_timeout_seconds, trust_env=trust_env) as http:
-                response = await http.post(url, json=upstream_payload, headers=headers)
+            http = client_for_url(url)
+            response = await http.post(
+                url,
+                json=upstream_payload,
+                headers=headers,
+                timeout=settings.upstream_timeout_seconds,
+            )
             status_code = response.status_code
             try:
                 body = response.json()
@@ -356,7 +364,8 @@ async def invoke_chat(
         usage = _estimate_usage(upstream_payload, text, tool_calls)
 
     status = "success" if 200 <= status_code < 300 and not error else "error"
-    finalize_trace(
+    await run_in_threadpool(
+        finalize_trace,
         session_factory,
         trace_id,
         status=status,
@@ -366,7 +375,7 @@ async def invoke_chat(
         text=text,
         tool_calls=tool_calls,
         usage=usage,
-        provider=provider,
+        provider=view,
         error=error,
         response_message=(body.get("choices") or [{}])[0].get("message") if body.get("choices") else None,
         settings=settings,
@@ -376,7 +385,7 @@ async def invoke_chat(
         status_code=status_code,
         body=body,
         trace_id=trace_id,
-        provider=provider,
+        provider=view,
         model=upstream_model,
         error=error,
         text=text,

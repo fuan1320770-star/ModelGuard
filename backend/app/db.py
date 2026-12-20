@@ -11,12 +11,21 @@ from .config import Settings, get_settings
 def make_engine(settings: Settings | None = None) -> Engine:
     settings = settings or get_settings()
     url = settings.resolved_database_url
-    if url.startswith("sqlite"):
+    is_sqlite = url.startswith("sqlite")
+    pool_size = settings.db_pool_size if settings.db_pool_size is not None else (20 if is_sqlite else 5)
+    max_overflow = settings.db_max_overflow if settings.db_max_overflow is not None else (40 if is_sqlite else 10)
+    pool_options = {
+        "pool_pre_ping": True,
+        "pool_size": max(0, int(pool_size)),
+        "max_overflow": max(0, int(max_overflow)),
+        "pool_timeout": max(0.1, float(settings.db_pool_timeout_seconds)),
+    }
+    if is_sqlite:
         settings.data_dir.mkdir(parents=True, exist_ok=True)
         engine = create_engine(
             url,
             connect_args={"check_same_thread": False},
-            pool_pre_ping=True,
+            **pool_options,
         )
 
         @event.listens_for(engine, "connect")
@@ -29,7 +38,7 @@ def make_engine(settings: Settings | None = None) -> Engine:
 
         return engine
 
-    return create_engine(url, pool_pre_ping=True)
+    return create_engine(url, **pool_options)
 
 
 def make_session_factory(engine: Engine) -> sessionmaker[Session]:
