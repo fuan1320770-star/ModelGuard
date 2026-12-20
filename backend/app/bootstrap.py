@@ -259,9 +259,34 @@ def ensure_schema_columns(engine) -> list[str]:
     return added
 
 
+def ensure_schema_indexes(engine) -> list[str]:
+    """Create indexes declared on models but missing from pre-existing tables.
+
+    ``create_all`` only creates indexes together with new tables, so tables created by older
+    releases never receive indexes added later unless we add them explicitly.
+    """
+    if engine.dialect.name != "sqlite":
+        return []
+    inspector = inspect(engine)
+    existing_tables = set(inspector.get_table_names())
+    created: list[str] = []
+    with engine.begin() as conn:
+        for table in Base.metadata.sorted_tables:
+            if table.name not in existing_tables:
+                continue
+            existing_indexes = {row["name"] for row in inspector.get_indexes(table.name)}
+            for index in table.indexes:
+                if index.name in existing_indexes:
+                    continue
+                index.create(bind=conn, checkfirst=True)
+                created.append(f"{table.name}.{index.name}")
+    return created
+
+
 def bootstrap(engine, factory: sessionmaker[Session], settings: Settings) -> dict:
     Base.metadata.create_all(engine)
     added_columns = ensure_schema_columns(engine)
+    added_indexes = ensure_schema_indexes(engine)
     with factory() as db:
         ensure_workspace(db)
         providers = ensure_providers(db)
@@ -276,4 +301,5 @@ def bootstrap(engine, factory: sessionmaker[Session], settings: Settings) -> dic
         "tool_policies": len(policies),
         "bootstrap_key_created": bool(key),
         "added_columns": added_columns,
+        "added_indexes": added_indexes,
     }

@@ -13,6 +13,7 @@ from . import (
     notifications,
     overview,
     probe_runs,
+    prompts,
     providers,
     sandbox,
     system,
@@ -34,6 +35,7 @@ api_router.include_router(sandbox.router)
 api_router.include_router(tool_gate.router)
 api_router.include_router(tool_gate.approvals_router)
 api_router.include_router(closed_loop.router)
+api_router.include_router(prompts.router)
 api_router.include_router(notifications.router)
 api_router.include_router(integrations.router)
 api_router.include_router(demo.router)

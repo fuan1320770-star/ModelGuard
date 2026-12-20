@@ -1175,6 +1175,95 @@ def run(base_url: str, key_file: str) -> None:
     ).json()
     check(ro_shell["decision"] == "deny", "readonly task-phase profile denies shell tools")
 
+    suffix = int(time.time() * 1000)
+    prompt_name = f"ci-smoke-prompt-{suffix}"
+    prompt_resp = request(
+        f"{base_url}/api/prompts",
+        method="POST",
+        payload={"name": prompt_name, "asset_type": "prompt", "description": "CI smoke prompt"},
+        headers=closed_auth,
+    )
+    check(
+        prompt_resp.status == 201 and prompt_resp.json()["asset_type"] == "prompt",
+        "prompt asset can be created",
+    )
+    prompt_id = prompt_resp.json()["id"]
+    prompt_v1 = request(
+        f"{base_url}/api/prompts/{prompt_id}/versions",
+        method="POST",
+        payload={"content": "You are {{role}}. Answer briefly."},
+        headers=closed_auth,
+    )
+    prompt_v2 = request(
+        f"{base_url}/api/prompts/{prompt_id}/versions",
+        method="POST",
+        payload={"content": "You are {{role}}. Answer in bullet points."},
+        headers=closed_auth,
+    )
+    check(
+        prompt_v1.status == 201
+        and prompt_v2.status == 201
+        and prompt_v1.json()["version"]["version"] == "v1"
+        and prompt_v2.json()["version"]["version"] == "v2"
+        and prompt_v1.json()["version"]["content_hash"] != prompt_v2.json()["version"]["content_hash"],
+        "immutable prompt versions are allocated in order with distinct content hashes",
+    )
+    prompt_diff = request(
+        f"{base_url}/api/prompts/{prompt_id}/diff?from_version=v1&to_version=v2", headers=closed_auth
+    ).json()
+    check(
+        prompt_diff["content_changed"] is True
+        and prompt_diff["content_diff"]["lines_added"] >= 1
+        and "token_count_delta" in prompt_diff,
+        "prompt version diff reports line-level changes",
+    )
+
+    skill_name = f"ci-smoke-skill-{suffix}"
+    skill_resp = request(
+        f"{base_url}/api/prompts",
+        method="POST",
+        payload={"name": skill_name, "asset_type": "skill", "description": "CI smoke skill"},
+        headers=closed_auth,
+    )
+    check(skill_resp.status == 201 and skill_resp.json()["asset_type"] == "skill", "skill asset can be created")
+    skill_id = skill_resp.json()["id"]
+    unsafe_pkg = request(
+        f"{base_url}/api/prompts/{skill_id}/versions",
+        method="POST",
+        payload={
+            "package_files": [
+                {"path": "SKILL.md", "content": "# Smoke skill"},
+                {"path": "../escape.txt", "content": "nope"},
+            ]
+        },
+        headers=closed_auth,
+    )
+    check(unsafe_pkg.status == 422, "skill package upload rejects path traversal")
+    skill_version = request(
+        f"{base_url}/api/prompts/{skill_id}/versions",
+        method="POST",
+        payload={
+            "trigger_description": "Use for CI smoke checks",
+            "package_files": [
+                {"path": "SKILL.md", "content": "# Smoke skill\nRead {{target_file}}."},
+                {"path": "scripts/check.py", "content": "print('ok')\n"},
+            ],
+        },
+        headers=closed_auth,
+    )
+    check(
+        skill_version.status == 201
+        and skill_version.json()["version"]["package_ref"].startswith("pkg/")
+        and len(skill_version.json()["version"]["package_manifest"]) == 2,
+        "skill package version is stored content-addressed with a file manifest",
+    )
+    skill_package = request(f"{base_url}/api/prompts/{skill_id}/versions/v1/package", headers=closed_auth).json()
+    check(
+        {entry["path"] for entry in skill_package["files"]} == {"SKILL.md", "scripts/check.py"}
+        and skill_package["package_hash"] == skill_version.json()["version"]["package_ref"].removeprefix("pkg/"),
+        "stored skill package can be retrieved and matches its hash",
+    )
+
     print("\nSMOKE TEST PASSED")
 
 

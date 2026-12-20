@@ -103,6 +103,14 @@ class Trace(Base):
     error: Mapped[str | None] = mapped_column(Text)
     client: Mapped[str | None] = mapped_column(String(200))
     metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    # Prompt / Skill asset references (convenience display fields; asset_usage is authoritative).
+    prompt_asset_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    prompt_name: Mapped[str | None] = mapped_column(String(120))
+    prompt_version_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    prompt_version: Mapped[str | None] = mapped_column(String(32))
+    prompt_variant: Mapped[str | None] = mapped_column(String(20))
+    skills_loaded: Mapped[list[str] | None] = mapped_column(JSON, default=list)
+    skill_token_overhead: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
 
 
@@ -146,6 +154,12 @@ class EvalRun(Base):
     metrics: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     total_tokens: Mapped[int] = mapped_column(Integer, default=0)
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    experiment_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    arm: Mapped[str | None] = mapped_column(String(20))
+    prompt_asset_id: Mapped[str | None] = mapped_column(String(32))
+    prompt_version_id: Mapped[str | None] = mapped_column(String(32))
+    skill_mode: Mapped[str | None] = mapped_column(String(20))
+    experiment_snapshot: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime)
@@ -241,6 +255,9 @@ class AuditEvent(Base):
     severity: Mapped[str] = mapped_column(String(20), default="info")
     execution_id: Mapped[str | None] = mapped_column(String(32), index=True)
     tool_call_id: Mapped[str | None] = mapped_column(String(120), index=True)
+    trace_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    call_id: Mapped[str | None] = mapped_column(String(120), index=True)
+    task_id: Mapped[str | None] = mapped_column(String(64), index=True)
     idempotency_key: Mapped[str | None] = mapped_column(String(160), index=True)
 
 
@@ -335,6 +352,7 @@ class ToolDecision(Base):
     trace_id: Mapped[str | None] = mapped_column(String(32), index=True)
     source: Mapped[str] = mapped_column(String(30), default="check", index=True)
     call_id: Mapped[str | None] = mapped_column(String(120))
+    task_id: Mapped[str | None] = mapped_column(String(64), index=True)
     idempotency_key: Mapped[str | None] = mapped_column(String(160), index=True)
     arguments_fingerprint: Mapped[str | None] = mapped_column(String(64))
     permission_profile: Mapped[str | None] = mapped_column(String(30))
@@ -379,6 +397,7 @@ class ToolExecution(Base):
     trace_id: Mapped[str | None] = mapped_column(String(32), index=True)
     tool_call_id: Mapped[str | None] = mapped_column(String(120), index=True)
     call_id: Mapped[str | None] = mapped_column(String(120), index=True)
+    task_id: Mapped[str | None] = mapped_column(String(64), index=True)
     idempotency_key: Mapped[str | None] = mapped_column(String(160), unique=True, index=True)
     tool_name: Mapped[str] = mapped_column(String(160), index=True)
     arguments: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
@@ -630,3 +649,124 @@ class IntegrationRecord(Base):
     external_id: Mapped[str] = mapped_column(String(160))
     trace_id: Mapped[str | None] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class PromptAsset(Base):
+    """Governed instruction asset: a system prompt / task template or a structured skill package."""
+
+    __tablename__ = "prompt_assets"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "name", name="uq_prompt_asset_workspace_name"),
+        Index("ix_prompt_assets_workspace_type", "workspace_id", "asset_type"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    asset_type: Mapped[str] = mapped_column(String(20), default="prompt")
+    description: Mapped[str] = mapped_column(Text, default="")
+    active_version_id: Mapped[str | None] = mapped_column(String(32))
+    canary_version_id: Mapped[str | None] = mapped_column(String(32))
+    canary_percent: Mapped[int] = mapped_column(Integer, default=0)
+    routing_key: Mapped[str] = mapped_column(String(20), default="session_id")
+    current_release_id: Mapped[str | None] = mapped_column(String(32))
+    current_experiment_id: Mapped[str | None] = mapped_column(String(32))
+    routing_revision: Mapped[int] = mapped_column(Integer, default=0)
+    emergency_override_version_id: Mapped[str | None] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(20), default="active", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class PromptVersion(Base):
+    """Immutable snapshot of a prompt body or a skill package."""
+
+    __tablename__ = "prompt_versions"
+    __table_args__ = (
+        UniqueConstraint("asset_id", "version", name="uq_prompt_version_asset_version"),
+        Index("ix_prompt_versions_asset_created", "asset_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    asset_id: Mapped[str] = mapped_column(ForeignKey("prompt_assets.id"), index=True)
+    version: Mapped[str] = mapped_column(String(32))
+    content: Mapped[str] = mapped_column(Text, default="")
+    content_hash: Mapped[str] = mapped_column(String(64), default="")
+    package_manifest: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    package_ref: Mapped[str | None] = mapped_column(Text)
+    token_count: Mapped[int] = mapped_column(Integer, default=0)
+    tokenizer_id: Mapped[str] = mapped_column(String(120), default="")
+    trigger_description: Mapped[str] = mapped_column(Text, default="")
+    trigger_keywords: Mapped[list[str]] = mapped_column(JSON, default=list)
+    declared_tools: Mapped[list[str]] = mapped_column(JSON, default=list)
+    change_note: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(String(120), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class AssetUsage(Base):
+    """Per-request reference between an event (trace/tool/audit) and an actual asset version."""
+
+    __tablename__ = "asset_usage"
+    __table_args__ = (
+        UniqueConstraint(
+            "workspace_id",
+            "source_event_type",
+            "source_event_id",
+            "asset_id",
+            "version_id",
+            "usage_kind",
+            name="uq_asset_usage_event_version",
+        ),
+        Index("ix_asset_usage_asset_version", "asset_id", "version_id"),
+        Index("ix_asset_usage_trace", "trace_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    asset_id: Mapped[str] = mapped_column(String(32), index=True)
+    version_id: Mapped[str] = mapped_column(String(32), index=True)
+    release_id: Mapped[str | None] = mapped_column(String(32))
+    experiment_id: Mapped[str | None] = mapped_column(String(32))
+    variant: Mapped[str | None] = mapped_column(String(20))
+    source_event_type: Mapped[str] = mapped_column(String(30))
+    source_event_id: Mapped[str] = mapped_column(String(64))
+    trace_id: Mapped[str | None] = mapped_column(String(32))
+    task_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    session_id: Mapped[str | None] = mapped_column(String(120), index=True)
+    tool_call_id: Mapped[str | None] = mapped_column(String(120))
+    tool_decision_id: Mapped[str | None] = mapped_column(String(32))
+    tool_execution_id: Mapped[str | None] = mapped_column(String(32))
+    audit_event_id: Mapped[str | None] = mapped_column(String(32))
+    audit_finding_id: Mapped[str | None] = mapped_column(String(32))
+    usage_kind: Mapped[str] = mapped_column(String(30), default="injected")
+    evidence_source: Mapped[str] = mapped_column(String(30), default="gateway")
+    token_overhead: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class EvalTrialResult(Base):
+    """Per-trial evaluation detail, uniquely identified by (run_id, case_id, trial_index)."""
+
+    __tablename__ = "eval_trial_results"
+    __table_args__ = (
+        UniqueConstraint("run_id", "case_id", "trial_index", name="uq_eval_trial_result_run_case_trial"),
+        Index("ix_eval_trial_results_case", "run_id", "case_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("eval_runs.id"), index=True)
+    case_id: Mapped[str] = mapped_column(String(64))
+    trial_index: Mapped[int] = mapped_column(Integer)
+    trace_id: Mapped[str | None] = mapped_column(String(32))
+    passed: Mapped[bool] = mapped_column(Boolean, default=False)
+    score: Mapped[float] = mapped_column(Float, default=0.0)
+    output: Mapped[str] = mapped_column(Text, default="")
+    scores: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    process_metrics: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    resource_usage: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    selection_match: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    security_evidence: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)

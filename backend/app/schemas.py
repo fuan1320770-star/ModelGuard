@@ -300,6 +300,32 @@ class SandboxBaselineUpdate(BaseModel):
     allow_host_network: bool | None = None
     allow_docker_socket: bool | None = None
     require_read_only_rootfs: bool | None = None
-    allowed_mounts: list[str] | None = Field(default=None, max_length=50)
+    allowed_mounts: list[str] | None = Field(default=None, max_length=100)
     allowed_env: list[str] | None = Field(default=None, max_length=100)
     enabled: bool | None = None
+
+
+class PackageFileIn(BaseModel):
+    path: str = Field(min_length=1, max_length=240)
+    content: str | None = None
+    content_base64: str | None = None
+    sha256: str | None = Field(default=None, max_length=64)
+    kind: str = Field(default="file", max_length=20)
+    executable: bool = False
+
+
+class PromptAssetCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
+    asset_type: Literal["prompt", "skill"] = "prompt"
+    description: str = Field(default="", max_length=4000)
+    workspace_id: str = Field(default="ws_default", min_length=1, max_length=32)
+
+
+class PromptVersionCreate(BaseModel):
+    content: str | None = None
+    change_note: str = Field(default="", max_length=4000)
+    created_by: str = Field(default="", max_length=120)
+    trigger_description: str | None = Field(default=None, max_length=8000)
+    trigger_keywords: list[str] | None = Field(default=None, max_length=200)
+    declared_tools: list[str] | None = Field(default=None, max_length=200)
+    package_files: list[PackageFileIn] | None = Field(default=None, max_length=1000)

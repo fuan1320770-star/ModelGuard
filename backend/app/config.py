@@ -122,6 +122,14 @@ class Settings(BaseSettings):
     kill_switch_action: str = "pause"  # pause | kill
     kill_switch_docker_timeout_seconds: float = 5.0
 
+    # Prompt / Skill instruction assets: immutable version snapshots and skill packages.
+    prompt_content_max_chars: int = 200_000
+    prompt_package_max_files: int = 200
+    prompt_package_max_file_bytes: int = 2_000_000
+    prompt_package_max_total_bytes: int = 5_000_000
+    prompt_package_max_path_length: int = 240
+    prompt_package_orphan_min_age_seconds: int = 3600
+
     @property
     def resolved_database_url(self) -> str:
         if self.database_url:

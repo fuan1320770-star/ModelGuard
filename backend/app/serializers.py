@@ -13,6 +13,8 @@ from .models import (
     EvalRun,
     ProbeResult,
     ProbeRun,
+    PromptAsset,
+    PromptVersion,
     Provider,
     SandboxSnapshot,
     SessionLock,
@@ -105,6 +107,13 @@ def trace_detail(trace: Trace) -> dict[str, Any]:
             "error": trace.error,
             "client": trace.client,
             "metadata": trace.metadata_json or {},
+            "prompt_asset_id": trace.prompt_asset_id,
+            "prompt_name": trace.prompt_name,
+            "prompt_version_id": trace.prompt_version_id,
+            "prompt_version": trace.prompt_version,
+            "prompt_variant": trace.prompt_variant,
+            "skills_loaded": trace.skills_loaded or [],
+            "skill_token_overhead": trace.skill_token_overhead or 0,
         }
     )
     return data
@@ -448,3 +457,50 @@ def session_lock_public(lock: SessionLock) -> dict[str, Any]:
         "created_at": iso(lock.created_at),
         "released_at": iso(lock.released_at),
     }
+
+
+def prompt_version_public(version: PromptVersion, *, with_content: bool = True) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "id": version.id,
+        "asset_id": version.asset_id,
+        "version": version.version,
+        "content_hash": version.content_hash,
+        "package_manifest": version.package_manifest or [],
+        "package_ref": version.package_ref,
+        "token_count": version.token_count,
+        "tokenizer_id": version.tokenizer_id,
+        "trigger_description": version.trigger_description or "",
+        "trigger_keywords": version.trigger_keywords or [],
+        "declared_tools": version.declared_tools or [],
+        "change_note": version.change_note or "",
+        "created_by": version.created_by or "",
+        "created_at": iso(version.created_at),
+    }
+    if with_content:
+        data["content"] = version.content or ""
+    return data
+
+
+def prompt_asset_public(asset: PromptAsset, versions: list[PromptVersion] | None = None) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "id": asset.id,
+        "workspace_id": asset.workspace_id,
+        "name": asset.name,
+        "asset_type": asset.asset_type,
+        "description": asset.description or "",
+        "active_version_id": asset.active_version_id,
+        "canary_version_id": asset.canary_version_id,
+        "canary_percent": asset.canary_percent,
+        "routing_key": asset.routing_key,
+        "current_release_id": asset.current_release_id,
+        "current_experiment_id": asset.current_experiment_id,
+        "routing_revision": asset.routing_revision,
+        "emergency_override_version_id": asset.emergency_override_version_id,
+        "status": asset.status,
+        "created_at": iso(asset.created_at),
+        "updated_at": iso(asset.updated_at),
+    }
+    if versions is not None:
+        data["versions"] = [prompt_version_public(item) for item in versions]
+        data["version_count"] = len(versions)
+    return data

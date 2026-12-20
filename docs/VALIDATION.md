@@ -14,11 +14,11 @@ $ cd backend
 $ ..\.venv\Scripts\python -m ruff check .
 All checks passed!
 $ ..\.venv\Scripts\python -m ruff format --check .
-78 files already formatted
+82 files already formatted
 $ ..\.venv\Scripts\python -m pytest -ra
-........................................................................ [ 91%]
-.......                                                                  [100%]
-79 passed
+........................................................................ [ 68%]
+.................................                                        [100%]
+105 passed
 ```
 
 覆盖内容：
@@ -43,6 +43,7 @@ $ ..\.venv\Scripts\python -m pytest -ra
 - `tests/test_closed_loop_governance.py`（7 个闭环治理测试）：路径归一化、`observe` 观测模式与只读权限档位；审批参数哈希防篡改、一次性执行令牌（`mgt_`）与 bypass 检测；会话风险状态（`approved_executed` / `blocked` / `runtime_detected` / `policy_bypassed`）与时间线一致性；准入网关自动锁会话、Falco critical 触发 kill switch 与人工释放；边界对比实验、任务阶段策略档位、指标聚合与总览；网关工具意图记录、风险时间线与输出 DLP 脱敏；`agent_hook.py` 与 `boundary_probe.py` 脚本 `--dry-run`。
 - `tests/test_governance_hardening.py`（5 个治理加固测试）：路径穿越归一化与权限档位；`Idempotency-Key` 跨 check / execution / audit 幂等；单次审批防篡改与重放阻断；沙箱准入拦截、隔离 / 释放与闭环对账；Hook 脚本辅助函数与脱敏。
 - `tests/test_user_usage_and_agent_eval.py`（3 个用户用量与 Agent 轨迹评估测试）：按用户 / API Key 的用量隔离与会话归属；Agent 轨迹评估、pass@k 与人工复核；基准导入与失败演化统计。
+- `tests/test_prompt_assets.py`（26 个 Prompt / Skill 指令资产测试）：Skill 包清单、内容寻址哈希、回读与跨资产去重；非法路径（穿越 / 绝对路径 / 盘符 / 反斜杠 / 控制字符 / NTFS 冒号 / Windows 保留名 / 首尾空白）、符号链接、重复路径、文件数 / 单文件 / 总量 / 路径长度上限；存储篡改检测、重新上传拒绝与孤立包回收；资产 CRUD 与工作区隔离；版本校验、`content_hash` 与触发字段继承；文件级 / 行级 / 二进制 / 元数据 Diff 与参数校验；历史版本包取回；6 线程并发版本分配；`asset_usage` 幂等、归属校验与多资产同调用；`eval_trial_results` 唯一约束；旧库 Additive 列与索引恢复及遗留行兼容。
 
 ### 1.2 前端
 
@@ -86,12 +87,12 @@ $ python backend/scripts/smoke_test.py --base-url http://127.0.0.1:8000 --key-fi
 [13/16] Tool governance: policies, approvals and decision log ... ok（10 项）
 [14/16] Falco runtime alert ingestion and audit correlation ... ok（7 项）
 [15/16] Sandbox consistency and leakage probes ... ok（8 项）
-[16/16] Closed-loop governance: risk verdict, execution verification, admission gate, kill switch and boundary experiment ... ok（38 项）
+[16/16] Closed-loop governance: risk verdict, execution verification, admission gate, kill switch, boundary experiment and instruction assets ... ok（45 项）
 
 SMOKE TEST PASSED
 ```
 
-共 128 项检查（前 15 步 90 项 + 第 16 步闭环治理 38 项）；已在本地全新临时数据目录验证全部通过（2026-12-20 复跑）。第 16 步覆盖：闭环总览与设置、路径穿越归一化、只读权限档位、幂等 `Idempotency-Key` 检查、执行回执校验与 DLP 脱敏（`[REDACTED:openai_key]` / `[REDACTED:canary]`）、`approved_executed` 风险结论与「意图 → 决策 → 执行 → 风险结论」时间线、审计会话详情聚合、审批令牌 `atk_` + 一次性执行令牌 `mgt_` 的 claim / authorize / report 与令牌重用 bypass 检测、`policy_bypassed` 风险判定、恶意沙箱快照触发准入网关锁会话与工具拒绝 / 人工释放、手动隔离后网关 403 与释放、Falco Emergency 告警触发 kill switch（默认 `kill_switch_docker_enabled=false`，动作为 `revoke_only` / `skipped`，仍吊销会话并写入 `kill_switch` 证据）、治理指标聚合、任务阶段权限档位列表与应用、边界对比模拟实验（未硬化 100% vs 硬化 0% 越界成功率）。
+共 135 项检查（前 15 步 90 项 + 第 16 步闭环治理与指令资产 45 项）；已在本地全新临时数据目录验证全部通过（2026-12-20 复跑，含 10.1 新增 7 项指令资产检查）。第 16 步覆盖：闭环总览与设置、路径穿越归一化、只读权限档位、幂等 `Idempotency-Key` 检查、执行回执校验与 DLP 脱敏（`[REDACTED:openai_key]` / `[REDACTED:canary]`）、`approved_executed` 风险结论与「意图 → 决策 → 执行 → 风险结论」时间线、审计会话详情聚合、审批令牌 `atk_` + 一次性执行令牌 `mgt_` 的 claim / authorize / report 与令牌重用 bypass 检测、`policy_bypassed` 风险判定、恶意沙箱快照触发准入网关锁会话与工具拒绝 / 人工释放、手动隔离后网关 403 与释放、Falco Emergency 告警触发 kill switch（默认 `kill_switch_docker_enabled=false`，动作为 `revoke_only` / `skipped`，仍吊销会话并写入 `kill_switch` 证据）、治理指标聚合、任务阶段权限档位列表与应用、边界对比模拟实验（未硬化 100% vs 硬化 0% 越界成功率），以及 10.1 的 Prompt v1/v2 创建与哈希差异、行级 Diff、Skill 包拒绝路径穿越、内容寻址存储与取回。
 
 > 说明：此前第 1–15 步（90 项）已在 `modelguard:v7-local` 容器内通过；本次合并增加第 16 步后未重新构建镜像，容器内复跑由 CI `container` 阶段覆盖。
 
@@ -369,6 +370,16 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 - **自动化测试**：`tests/test_closed_loop_governance.py`（7）、`tests/test_governance_hardening.py`（5）、`tests/test_user_usage_and_agent_eval.py`（3），全量 79 个 pytest 用例通过；Ruff lint / format 通过。
 - **冒烟与控制台**：`smoke_test.py` 第 16 步 38 项检查全部通过（见 1.3 节）；控制台新增 `/closed-loop` 页面与会话 `GovernanceTimeline`，Traces 页增加用户卡片与会话侧滑详情，中英文文案补齐，`npm run check` 通过。
 - **未在真实环境验证**：本机没有运行中的 OpenHands / MCP 运行时，`agent_hook.py` 仅以 `--dry-run` 与单元测试验证，未对真实 Agent 工具执行链路接线；`boundary_probe.py` 未对真实 Docker 容器执行（使用 `simulate` 模式与恶意 `docker inspect` 快照）；kill switch 的 Docker `pause` / `kill` 动作未在真实容器上启用验证（默认关闭）。
+
+### 9.9 Prompt 与 Skill 指令资产（阶段 10.1）
+
+- **数据模型（Additive 迁移）**：新增 `prompt_assets`（`(workspace_id, name)` 唯一）、`prompt_versions`（`(asset_id, version)` 唯一）、`asset_usage`（事件 → 资产版本复合唯一）、`eval_trial_results`（`(run_id, case_id, trial_index)` 唯一）四张表；`traces` 新增 prompt/skill 便捷展示字段，`tool_decisions` / `tool_executions` 补 `task_id`，`audit_events` 补 `trace_id` / `call_id` / `task_id`，`eval_runs` 补 `experiment_id` / `arm` / `prompt_asset_id` / `prompt_version_id` / `skill_mode` / `experiment_snapshot`。`ensure_schema_indexes` 为既有表补齐模型声明的索引；旧库遗留行保留，新列显示默认值或未知（`skill_token_overhead=0`、`skills_loaded` 为空）。
+- **10.1a 包存储与上传安全**：`POST /api/prompts/{id}/versions` 接收 `package_files`（`content` 或 `content_base64`，可选 `sha256` 客户端校验）；单包文件数、单文件大小、解包总体积与路径长度上限由 `MODELGUARD_PROMPT_PACKAGE_*` 配置（默认 200 个文件 / 2 MB / 5 MB / 240 字符）。拒绝 `..`、绝对路径、盘符、反斜杠、控制字符、冒号（NTFS ADS）、Windows 保留设备名、首尾空白、重复路径与非 `file` 类型（符号链接 / 特殊文件）条目。包按路径排序的规范化清单（路径、大小、SHA-256、media_type、executable）计算 `pkg/<sha256>`，以本地只读、内容寻址目录存储；相同文件不同顺序去重到同一包；重新上传或读取时逐文件校验，篡改返回 409；`collect_orphan_packages` 仅回收未被任何版本引用且超过保留时间的包，被引用（含归档资产）的包永不回收。
+- **10.1b 资产、版本与 Diff**：`GET/POST /api/prompts`、`GET /api/prompts/{id}`、`POST /api/prompts/{id}/versions`、`GET /api/prompts/{id}/versions/{version}/package`、`GET /api/prompts/{id}/diff`。资产名冲突返回 409、跨工作区查询返回 404；版本号 v1/v2…在分配与提交的同一事务内生成，受唯一约束与并发重试（`IntegrityError` / SQLite 锁）保护；`content_hash` 覆盖正文、触发描述、声明工具、`{{var}}` 变量集合与包清单；Prompt 版本禁止包文件，Skill 包必须包含 `SKILL.md` 且与 `content` 一致，未指定触发字段时继承上一版本；Diff 输出文件增删改、文本 unified diff（单文件超 1500 行截断）、二进制哈希变化、入口正文行级变化、Token 差值与触发元数据变化。
+- **多资产引用**：`record_asset_usage` 记录事件到资产版本的引用，`usage_kind` 取 `catalog_exposed` / `injected` / `loaded` / `declared`，按 `(workspace_id, source_event_type, source_event_id, asset_id, version_id, usage_kind)` 幂等；校验版本属于对应资产、资产属于工作区；同一工具调用关联多个资产时允许多行。
+- **自动化测试**：`tests/test_prompt_assets.py`（26 个用例）覆盖上述包安全、完整性、资产/版本/Diff、并发分配、`asset_usage`、`eval_trial_results` 唯一约束与旧库迁移兼容；全量 105 个 pytest 用例通过，Ruff lint / format 通过。
+- **冒烟**：`smoke_test.py` 第 16 步新增 7 项指令资产检查（Prompt v1/v2 创建与哈希差异、行级 Diff、Skill 包路径穿越拒绝、内容寻址存储与取回），在全新临时数据目录实跑全部通过（共 135 项）。
+- **未包含（后续阶段）**：解析路由 / 灰度 / 会话绑定与回滚（10.2）、Skill 事件与离线 ToolGate / 多步执行器（10.3）、消融评测与四层门禁（10.4）、控制台资产页与线上 A/B 看板（10.5）；本阶段尚未把资产版本接入网关注入或 `resolve` 接口。
 
 真实 Langfuse / LiteLLM / MCP 运行时 / Falco / OpenHands 实例未在本机部署，因此上述相关验证使用 MockTransport、模拟告警、模拟容器配置与本地上报完成；真实部署步骤见 `docs/INTEGRATION.md` 第 7、8、12 节、`docs/TOOL_GOVERNANCE.md`、`docs/FALCO_INGESTION.md` 与 `docs/SANDBOX_CONSISTENCY.md`。
 

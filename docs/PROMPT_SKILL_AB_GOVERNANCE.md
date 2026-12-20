@@ -184,9 +184,11 @@ Skill 版本快照覆盖 `SKILL.md`、脚本、模板、配置、引用文档等
 | `workspace_id` / `asset_id` / `version_id` | 工作区、实际资产及版本 |
 | `release_id` / `experiment_id` / `variant` | 实际分配时的发布、实验和分桶标签 |
 | `trace_id` / `task_id` / `session_id` | 模型请求、任务和会话关联 |
+| `source_event_type` / `source_event_id` | 来源事件类型（如 `trace`、`tool_decision`、`tool_execution`、`audit_event`）与事件稳定 ID，用于跨事件去重 |
 | `tool_call_id` / `tool_decision_id` / `tool_execution_id` / `audit_event_id` / `audit_finding_id` | 可选的具体工具决策、执行与审计事件关联 |
 | `usage_kind` / `evidence_source` | `usage_kind` 取 `catalog_exposed` / `injected` / `loaded` / `declared` 等；`evidence_source` 记录网关注入、Agent 上报或评测执行器等证据来源。目录曝光不计为正文加载 |
 | `token_overhead` | 该次模型请求中的可归属资产 Token 估算值 |
+| `created_at` | 事件关联写入时间 |
 
 同一事件与资产版本关系只能写入一次，以 `(workspace_id, source_event_type, source_event_id, asset_id, version_id, usage_kind)` 复合唯一索引保证；同一工具调用覆盖多个资产时允许多行（不同 `asset_id`）。Trace、ToolDecision、ToolExecution 及 AuditFinding 均保留各自稳定 ID，关联行按真实调用与事件 ID 去重。汇总全局安全事件时按事件 ID 去重；逐资产关联统计允许同一事件出现在不同资产的视图中。因果贡献通过固定其他资产的消融对照估计。
 
@@ -344,7 +346,7 @@ Skill 版本快照覆盖 `SKILL.md`、脚本、模板、配置、引用文档等
 | 接口 | 功能 |
 | --- | --- |
 | `GET /api/prompts`、`POST /api/prompts`、`GET /api/prompts/{id}` | 资产列表、创建和详情（按工作区及资产类型过滤） |
-| `POST /api/prompts/{id}/versions`、`GET /api/prompts/{id}/diff` | 创建不可变版本、包上传、Diff 与 Token 估算；支持取回历史版本包 |
+| `POST /api/prompts/{id}/versions`、`GET /api/prompts/{id}/versions/{version}/package`、`GET /api/prompts/{id}/diff` | 创建不可变版本、包上传、Diff 与 Token 估算；按版本号或版本 ID 取回历史版本包 |
 | `GET /api/prompts/{id_or_name}/resolve` | 按当前发布配置和会话绑定解析版本；`id_or_name` 接受资产 ID 或工作区内唯一名称 |
 | `GET /api/skills/catalog` | 返回已按会话解析的候选目录及版本绑定标识，供自主触发与后续加载使用 |
 | `POST /api/prompts/{id}/rollout`、`/promote`、`/rollback`、`/clear-override` | 版本发布、普通或紧急回滚及解除覆盖，带预期路由修订号与门禁报告 |
