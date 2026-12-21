@@ -168,6 +168,42 @@ def run(base_url: str, key_file: str) -> None:
     check(trace["status"] == "success" and trace["session_id"] == session_id, "trace is stored with session id")
     check(trace["total_tokens"] > 0 and trace["latency_ms"] is not None, "trace records tokens and latency")
 
+    preset_items = request(f"{base_url}/api/providers/presets").json()["items"]
+    preset_map = {item["id"]: item for item in preset_items}
+    check(
+        {"deepseek", "deepseek-anthropic", "anthropic"} <= set(preset_map),
+        "provider presets cover OpenAI-compatible and Anthropic endpoints",
+    )
+    check(
+        preset_map["deepseek"]["base_url"] == "https://api.deepseek.com"
+        and preset_map["deepseek-anthropic"]["base_url"] == "https://api.deepseek.com/anthropic",
+        "DeepSeek presets expose both OpenAI and Anthropic base URLs",
+    )
+    draft_test = request(
+        f"{base_url}/api/providers/test-connection",
+        method="POST",
+        payload={"kind": "mock", "models": ["mock-orion-large"], "stream": True},
+    ).json()
+    check(
+        draft_test.get("ok") is True and [step["name"] for step in draft_test.get("steps", [])] == ["mock", "stream"],
+        "draft connection test returns step-by-step verification",
+    )
+    saved_provider = next(
+        item for item in request(f"{base_url}/api/providers").json()["items"] if item["name"] == "mock-lab"
+    )
+    saved_test = request(f"{base_url}/api/providers/{saved_provider['id']}/test", method="POST", payload={}).json()
+    check(saved_test.get("ok") is True and saved_test.get("model_tested"), "saved provider test runs real verification")
+    strict = request(
+        f"{base_url}/v1/chat/completions",
+        method="POST",
+        payload={"model": "typo-model", "messages": [{"role": "user", "content": "hi"}]},
+        headers=auth,
+    )
+    check(
+        strict.status == 404 and strict.json().get("error", {}).get("type") == "not_found_error",
+        "unknown model returns OpenAI-style 404 instead of mock fallback",
+    )
+
     print("[6/16] streaming chat and tool calls")
     stream_trace_id, stream_content = streaming_chat(base_url, key, session_id)
     check(stream_trace_id.startswith("trc_"), "streaming response carries a trace id")

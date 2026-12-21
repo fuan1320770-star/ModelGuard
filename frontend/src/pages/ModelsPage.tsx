@@ -10,6 +10,7 @@ import {
   KeyRound,
   Pencil,
   Plus,
+  RefreshCw,
   Server,
   ShieldCheck,
   Trash2,
@@ -17,7 +18,14 @@ import {
   Zap,
 } from "lucide-react";
 import { api } from "../api";
-import type { Provider, ProviderUsageItem, UserUsageItem } from "../types";
+import type {
+  Provider,
+  ProviderPreset,
+  ProviderTestResult,
+  ProviderTestStep,
+  ProviderUsageItem,
+  UserUsageItem,
+} from "../types";
 import { formatCost, formatNumber, formatPercent, formatTokens, relativeTime } from "../format";
 import { PageHeader } from "../components/Layout";
 import { Badge } from "../components/Badge";
@@ -29,7 +37,7 @@ import { useDocumentTitle } from "../hooks";
 
 interface Draft {
   name: string;
-  kind: "openai" | "mock";
+  kind: "openai" | "mock" | "anthropic";
   base_url: string;
   api_key: string;
   models: string;
@@ -37,19 +45,28 @@ interface Draft {
   output_cost: string;
   enabled: boolean;
   style: string;
+  accept_any_model: boolean;
 }
 
 const EMPTY_DRAFT: Draft = {
   name: "",
   kind: "openai",
-  base_url: "http://127.0.0.1:8000/v1",
+  base_url: "",
   api_key: "",
   models: "",
   input_cost: "0",
   output_cost: "0",
   enabled: true,
   style: "good",
+  accept_any_model: false,
 };
+
+function parseModels(value: string): string[] {
+  return value
+    .split(/[,\n]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
 
 function toDraft(provider: Provider): Draft {
   return {
@@ -62,34 +79,56 @@ function toDraft(provider: Provider): Draft {
     output_cost: String(provider.output_cost_per_1m),
     enabled: provider.enabled,
     style: String(provider.options.style || "good"),
+    accept_any_model: Boolean(provider.options.accept_any_model),
   };
+}
+
+function stepSummary(step: ProviderTestStep): string {
+  const status = step.ok ? "OK" : "FAILED";
+  const code = step.status_code ? ` HTTP ${step.status_code}` : "";
+  const latency = ` · ${step.latency_ms}ms`;
+  const model = step.model ? ` · ${step.model}` : "";
+  const extra = step.detail
+    ? ` — ${step.detail}`
+    : step.reply_preview
+      ? ` — "${step.reply_preview}"`
+      : "";
+  return `${step.name}: ${status}${code}${latency}${model}${extra}`;
 }
 
 export function ModelsPage() {
   const { t } = usePreferences();
   useDocumentTitle(t("Model gateway · ModelGuard"));
   const [providers, setProviders] = useState<Provider[]>([]);
+  const [presets, setPresets] = useState<ProviderPreset[]>([]);
   const [providerUsage, setProviderUsage] = useState<Record<string, ProviderUsageItem>>({});
   const [userUsage, setUserUsage] = useState<UserUsageItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [modal, setModal] = useState<"create" | "edit" | null>(null);
   const [editing, setEditing] = useState<Provider | null>(null);
   const [deleting, setDeleting] = useState<Provider | null>(null);
+  const [presetId, setPresetId] = useState("custom");
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState<string | null>(null);
-  const [testResults, setTestResults] = useState<Record<string, { ok: boolean; detail: string; latency: number }>>({});
+  const [syncing, setSyncing] = useState<string | null>(null);
+  const [testResults, setTestResults] = useState<Record<string, ProviderTestResult>>({});
+  const [draftTesting, setDraftTesting] = useState(false);
+  const [draftTest, setDraftTest] = useState<ProviderTestResult | null>(null);
+  const [testStream, setTestStream] = useState(false);
   const toast = useToast();
 
   const load = async () => {
     setLoading(true);
     try {
-      const [result, pUsage, uUsage] = await Promise.all([
+      const [result, pUsage, uUsage, presetResult] = await Promise.all([
         api.providers(),
         api.providerUsage().catch(() => ({ items: [] as ProviderUsageItem[] })),
         api.traceUsers().catch(() => ({ items: [] as UserUsageItem[], total_users: 0 })),
+        api.providerPresets().catch(() => ({ items: [] as ProviderPreset[] })),
       ]);
       setProviders(result.items);
+      setPresets(presetResult.items);
       const usageMap: Record<string, ProviderUsageItem> = {};
       for (const item of pUsage.items) {
         usageMap[item.provider_name] = item;
@@ -110,14 +149,37 @@ export function ModelsPage() {
 
   const openCreate = () => {
     setDraft(EMPTY_DRAFT);
+    setPresetId("custom");
+    setDraftTest(null);
+    setTestStream(false);
     setEditing(null);
     setModal("create");
   };
 
   const openEdit = (provider: Provider) => {
     setDraft(toDraft(provider));
+    setPresetId("");
+    setDraftTest(null);
+    setTestStream(false);
     setEditing(provider);
     setModal("edit");
+  };
+
+  const selectedPreset = presets.find((preset) => preset.id === presetId) || null;
+
+  const applyPreset = (nextPresetId: string) => {
+    setPresetId(nextPresetId);
+    const preset = presets.find((item) => item.id === nextPresetId);
+    if (!preset) return;
+    setDraft((current) => ({
+      ...current,
+      name: current.name.trim() ? current.name : preset.id === "custom" ? "" : preset.id,
+      kind: preset.kind,
+      base_url: preset.base_url,
+      models: preset.models.join(", "),
+      accept_any_model: false,
+    }));
+    setDraftTest(null);
   };
 
   const submit = async () => {
@@ -125,18 +187,23 @@ export function ModelsPage() {
       toast.push("Provider name is required", "error");
       return;
     }
-    const models = draft.models
-      .split(/[,\n]/)
-      .map((item) => item.trim())
-      .filter(Boolean);
+    if ((draft.kind === "openai" || draft.kind === "anthropic") && !draft.base_url.trim()) {
+      toast.push("Base URL is required for this provider type", "error");
+      return;
+    }
+    const models = parseModels(draft.models);
+    const options =
+      draft.kind === "mock"
+        ? { ...(editing?.options || {}), style: draft.style }
+        : { ...(editing?.options || {}), accept_any_model: draft.accept_any_model };
     const body: Record<string, unknown> = {
       name: draft.name.trim(),
-      base_url: draft.kind === "mock" || !draft.base_url.trim() ? null : draft.base_url.trim(),
+      base_url: draft.kind === "mock" ? null : draft.base_url.trim(),
       models,
       input_cost_per_1m: Number(draft.input_cost) || 0,
       output_cost_per_1m: Number(draft.output_cost) || 0,
       enabled: draft.enabled,
-      options: draft.kind === "mock" ? { ...(editing?.options || {}), style: draft.style } : editing?.options || {},
+      options,
     };
     if (draft.api_key.trim()) body.api_key = draft.api_key.trim();
 
@@ -158,6 +225,45 @@ export function ModelsPage() {
     }
   };
 
+  const testDraft = async () => {
+    if ((draft.kind === "openai" || draft.kind === "anthropic") && !draft.base_url.trim()) {
+      toast.push("Base URL is required before testing", "error");
+      return;
+    }
+    const models = parseModels(draft.models);
+    const body: Record<string, unknown> = {
+      kind: draft.kind,
+      base_url: draft.kind === "mock" ? null : draft.base_url.trim(),
+      models,
+      stream: testStream,
+    };
+    if (draft.api_key.trim()) body.api_key = draft.api_key.trim();
+    if (modal === "edit" && editing) body.provider_id = editing.id;
+    if (models.length) body.model = models[0];
+    setDraftTesting(true);
+    setDraftTest(null);
+    try {
+      const result = await api.testProviderConnection(body);
+      setDraftTest(result);
+      toast.push(
+        result.ok
+          ? `Connection verified in ${result.latency_ms}ms`
+          : `Connection test failed: ${result.detail || "see details"}`,
+        result.ok ? "success" : "error",
+      );
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : "Test failed", "error");
+    } finally {
+      setDraftTesting(false);
+    }
+  };
+
+  const applyDiscoveredModels = () => {
+    if (!draftTest?.models?.length) return;
+    setDraft((current) => ({ ...current, models: draftTest.models.join(", ") }));
+    toast.push(`Applied ${draftTest.models.length} discovered models`, "success");
+  };
+
   const remove = async () => {
     if (!deleting) return;
     setSaving(true);
@@ -177,18 +283,37 @@ export function ModelsPage() {
     setTesting(provider.id);
     try {
       const result = await api.testProvider(provider.id);
-      setTestResults((current) => ({
-        ...current,
-        [provider.id]: { ok: result.ok, detail: result.detail || `${result.models?.length ?? 0} models`, latency: result.latency_ms },
-      }));
+      setTestResults((current) => ({ ...current, [provider.id]: result }));
       toast.push(
-        result.ok ? `${provider.name} reachable in ${result.latency_ms}ms` : `${provider.name}: ${result.detail}`,
+        result.ok
+          ? `${provider.name} verified${result.model_tested ? ` (${result.model_tested})` : ""} in ${result.latency_ms}ms`
+          : `${provider.name}: ${result.detail}`,
         result.ok ? "success" : "error",
       );
     } catch (err) {
       toast.push(err instanceof Error ? err.message : "Test failed", "error");
     } finally {
       setTesting(null);
+    }
+  };
+
+  const syncModels = async (provider: Provider) => {
+    setSyncing(provider.id);
+    try {
+      const result = await api.syncProviderModels(provider.id);
+      if (result.ok) {
+        setProviders((current) => current.map((item) => (item.id === provider.id ? result.provider : item)));
+        toast.push(
+          `Synced ${result.models.length} models (${result.added.length} added, ${result.removed.length} removed)`,
+          "success",
+        );
+      } else {
+        toast.push(`${provider.name}: ${result.detail || "Model sync failed"}`, "error");
+      }
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : "Model sync failed", "error");
+    } finally {
+      setSyncing(null);
     }
   };
 
@@ -286,11 +411,14 @@ export function ModelsPage() {
                 </div>
 
                 {testResult && (
-                  <div className={`test-result ${testResult.ok ? "ok" : "bad"}`}>
+                  <div
+                    className={`test-result ${testResult.ok ? "ok" : "bad"}`}
+                    title={testResult.steps?.map(stepSummary).join("\n")}
+                  >
                     {testResult.ok ? <CheckCircle2 size={13} /> : <AlertTriangle size={13} />}
                     <span>
                       {testResult.ok
-                        ? t("Reachable · {latency}ms", { latency: testResult.latency })
+                        ? `${t("Verified")}${testResult.model_tested ? ` · ${testResult.model_tested}` : ""} · ${testResult.latency_ms}ms`
                         : testResult.detail}
                     </span>
                   </div>
@@ -300,6 +428,15 @@ export function ModelsPage() {
                   <button className="btn btn-ghost btn-sm" onClick={() => test(provider)} disabled={testing === provider.id}>
                     {testing === provider.id ? <Spinner size={13} /> : <ShieldCheck size={14} />} {t("Test")}
                   </button>
+                  {provider.kind !== "mock" ? (
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => syncModels(provider)}
+                      disabled={syncing === provider.id}
+                    >
+                      {syncing === provider.id ? <Spinner size={13} /> : <RefreshCw size={13} />} {t("Sync models")}
+                    </button>
+                  ) : null}
                   <button className="btn btn-ghost btn-sm" onClick={() => openEdit(provider)}>
                     <Pencil size={13} /> {t("Edit")}
                   </button>
@@ -322,7 +459,9 @@ export function ModelsPage() {
               </button>
             }
           >
-            {t("Connect a local vLLM, an OpenAI-compatible endpoint, or use the built-in mock target.")}
+            {t(
+              "Connect a provider using a preset (OpenAI, DeepSeek, Anthropic, vLLM, Ollama, LiteLLM and more), or use the built-in mock target.",
+            )}
           </EmptyState>
         </div>
       )}
@@ -446,8 +585,8 @@ export function ModelsPage() {
         open={modal !== null}
         onClose={() => setModal(null)}
         title={modal === "create" ? "Add provider" : "Edit provider"}
-        subtitle={modal === "create" ? "OpenAI-compatible endpoint or built-in mock" : editing?.name}
-        width={600}
+        subtitle={modal === "create" ? "Pick a preset, verify a real inference call, then save" : editing?.name}
+        width={640}
         footer={
           <>
             <button className="btn btn-ghost" onClick={() => setModal(null)}>
@@ -460,12 +599,42 @@ export function ModelsPage() {
         }
       >
         <div className="form-grid">
+          {modal === "create" && presets.length > 0 ? (
+            <>
+              <label className="field span-2">
+                <span>Provider preset</span>
+                <select value={presetId} onChange={(event) => applyPreset(event.target.value)}>
+                  <option value="custom">Custom / manual</option>
+                  {presets.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.label}
+                      {preset.local ? " (local)" : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {selectedPreset ? (
+                <div className="span-2 muted small" style={{ marginTop: -8 }}>
+                  {selectedPreset.description}
+                  {selectedPreset.note ? ` · ${selectedPreset.note}` : ""}
+                  {selectedPreset.docs_url ? (
+                    <>
+                      {" · "}
+                      <a href={selectedPreset.docs_url} target="_blank" rel="noreferrer">
+                        API docs
+                      </a>
+                    </>
+                  ) : null}
+                </div>
+              ) : null}
+            </>
+          ) : null}
           <label className="field">
             <span>Name</span>
             <input
               value={draft.name}
               onChange={(event) => setDraft({ ...draft, name: event.target.value })}
-              placeholder="vllm-a100"
+              placeholder="deepseek-prod"
             />
           </label>
           <label className="field">
@@ -473,19 +642,23 @@ export function ModelsPage() {
             <select
               value={draft.kind}
               disabled={modal === "edit"}
-              onChange={(event) => setDraft({ ...draft, kind: event.target.value as Draft["kind"] })}
+              onChange={(event) => {
+                setDraft({ ...draft, kind: event.target.value as Draft["kind"] });
+                setDraftTest(null);
+              }}
             >
               <option value="openai">OpenAI-compatible</option>
+              <option value="anthropic">Anthropic Messages API</option>
               <option value="mock">Built-in mock</option>
             </select>
           </label>
-          {draft.kind === "openai" ? (
+          {draft.kind !== "mock" ? (
             <label className="field span-2">
               <span>Base URL</span>
               <input
                 value={draft.base_url}
                 onChange={(event) => setDraft({ ...draft, base_url: event.target.value })}
-                placeholder="http://10.0.0.12:8000/v1"
+                placeholder={selectedPreset?.base_url || "https://api.openai.com/v1"}
               />
             </label>
           ) : (
@@ -498,7 +671,14 @@ export function ModelsPage() {
             </label>
           )}
           <label className="field span-2">
-            <span>{modal === "edit" ? "Replace API key (leave blank to keep)" : "API key (optional)"}</span>
+            <span>
+              {modal === "edit" ? "Replace API key (leave blank to keep)" : "API key"}
+              {selectedPreset?.requires_api_key
+                ? " (required by preset)"
+                : draft.kind !== "mock"
+                  ? " (optional for local endpoints)"
+                  : ""}
+            </span>
             <input
               type="password"
               value={draft.api_key}
@@ -513,9 +693,22 @@ export function ModelsPage() {
               rows={3}
               value={draft.models}
               onChange={(event) => setDraft({ ...draft, models: event.target.value })}
-              placeholder="mock-orion-large, qwen2.5-coder-32b"
+              placeholder="gpt-4.1-mini, deepseek-chat, Qwen/Qwen2.5-Coder-32B-Instruct"
             />
           </label>
+          {draft.kind !== "mock" ? (
+            <label className="checkbox-field span-2">
+              <input
+                type="checkbox"
+                checked={draft.accept_any_model}
+                onChange={(event) => setDraft({ ...draft, accept_any_model: event.target.checked })}
+              />
+              <span>
+                Allow undeclared models (pass-through to this provider). Keep off to prevent model-name typos from being
+                routed silently.
+              </span>
+            </label>
+          ) : null}
           <label className="field">
             <span>Input $ / 1M tokens</span>
             <input
@@ -542,6 +735,63 @@ export function ModelsPage() {
             />
             <span>Enabled for routing</span>
           </label>
+          <div className="span-2" style={{ borderTop: "1px solid var(--border)", paddingTop: 12 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+              <button type="button" className="btn btn-ghost" onClick={testDraft} disabled={draftTesting}>
+                {draftTesting ? <Spinner size={13} /> : <ShieldCheck size={14} />} {t("Test connection")}
+              </button>
+              <label className="checkbox-field" style={{ margin: 0 }}>
+                <input
+                  type="checkbox"
+                  checked={testStream}
+                  onChange={(event) => setTestStream(event.target.checked)}
+                />
+                <span>{t("Also test streaming")}</span>
+              </label>
+              {modal === "edit" && editing?.has_api_key && !draft.api_key.trim() ? (
+                <span className="muted small">{t("Uses the stored API key")}</span>
+              ) : null}
+            </div>
+            <div className="muted small" style={{ marginTop: 6 }}>
+              {t(
+                "Runs model discovery plus a real minimal chat call against the values above. Nothing is saved.",
+              )}
+            </div>
+            {draftTest ? (
+              <div
+                className={`test-result ${draftTest.ok ? "ok" : "bad"}`}
+                style={{ marginTop: 10, alignItems: "flex-start" }}
+              >
+                {draftTest.ok ? <CheckCircle2 size={14} /> : <AlertTriangle size={14} />}
+                <div style={{ display: "grid", gap: 4, minWidth: 0 }}>
+                  <strong>
+                    {draftTest.ok
+                      ? `Verified${draftTest.model_tested ? ` ${draftTest.model_tested}` : ""} in ${draftTest.latency_ms}ms`
+                      : draftTest.detail || "Connection test failed"}
+                  </strong>
+                  {draftTest.steps?.map((step, index) => (
+                    <span key={`${step.name}-${index}`} className="small" style={{ overflowWrap: "anywhere" }}>
+                      {stepSummary(step)}
+                    </span>
+                  ))}
+                  {draftTest.models?.length ? (
+                    <>
+                      <span className="muted small" style={{ overflowWrap: "anywhere" }}>
+                        {`${draftTest.models.length} models discovered: ${draftTest.models.slice(0, 6).join(", ")}${
+                          draftTest.models.length > 6 ? " …" : ""
+                        }`}
+                      </span>
+                      <div>
+                        <button type="button" className="btn btn-ghost btn-sm" onClick={applyDiscoveredModels}>
+                          {t("Use discovered models")}
+                        </button>
+                      </div>
+                    </>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+          </div>
         </div>
       </Modal>
 

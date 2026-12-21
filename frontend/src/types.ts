@@ -668,7 +668,7 @@ export interface SessionLink {
 export interface Provider {
   id: string;
   name: string;
-  kind: "openai" | "mock";
+  kind: "openai" | "mock" | "anthropic";
   base_url: string | null;
   has_api_key: boolean;
   models: string[];
@@ -678,6 +678,53 @@ export interface Provider {
   enabled: boolean;
   created_at: string;
   updated_at: string;
+}
+
+export interface ProviderPreset {
+  id: string;
+  label: string;
+  description: string;
+  kind: "openai" | "mock" | "anthropic";
+  base_url: string;
+  models: string[];
+  requires_api_key: boolean;
+  local: boolean;
+  docs_url: string;
+  note: string;
+}
+
+export interface ProviderTestStep {
+  name: string;
+  ok: boolean;
+  status_code: number | null;
+  latency_ms: number;
+  detail: string;
+  models_count?: number;
+  model?: string;
+  reply_preview?: string;
+  first_token_ms?: number | null;
+  usage?: Record<string, number>;
+}
+
+export interface ProviderTestResult {
+  ok: boolean;
+  status_code?: number | null;
+  latency_ms: number;
+  models: string[];
+  model_tested?: string | null;
+  detail: string;
+  steps: ProviderTestStep[];
+}
+
+export interface ProviderSyncResult {
+  ok: boolean;
+  status_code?: number | null;
+  latency_ms: number;
+  models: string[];
+  added: string[];
+  removed: string[];
+  detail: string;
+  provider: Provider;
 }
 
 export interface ApiKey {

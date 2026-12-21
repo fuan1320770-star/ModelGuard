@@ -497,31 +497,43 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
   - 规模回放：610 个请求 / 16 并发，16.07 秒（37.95 req/s）；实验流量 600（canary 165 / stable 435），非实验 10；标签前仍 409 阻断，标签后 canary 0.8 / stable 0.751724，`online_gate=pass`（failed/insufficient 均为空），Promote 成功。
 - **自动化测试**：`tests/test_release_gate.py` 新增第 8 个用例 `test_quality_label_api_and_production_like_traffic_revalidation`，用 TestClient 覆盖质量标签 API（404 / 422 / 200 与 metadata 落盘）、类生产混合流量（canary / stable / 重复会话 / 非实验）、`ab-stats` 分母与过滤、ToolGate 安全证据、标签前 409 阻断与标签后 Promote `online_gate=pass`、实验结束归档归因。全量后端 192 个 pytest 用例：183 passed、9 skipped（PostgreSQL 相关，未配置 `MODELGUARD_TEST_POSTGRES_URL`）；Ruff lint / format 与前端 `npm run check`（ESLint、TypeScript、Vitest、生产构建）均通过。
 
-### 9.21 智慧云真实外部模型联调、知识评估与环境治理
+### 9.21 模型网关 Provider 接入向导、真实探测与 Anthropic 适配
+
+- **Provider 预设与校验**：新增 `services/provider_presets.py` 与 `GET /api/providers/presets`，内置 OpenAI、DeepSeek（OpenAI / Anthropic 两种端点）、Anthropic、通义千问、Moonshot、智谱、SiliconFlow、OpenRouter、Ollama、vLLM、LiteLLM 与 Custom；`normalize_base_url` 仅允许 `http(s)`、禁止内嵌凭据与 URL fragment、统一去除尾部斜杠，创建/更新 Provider 时校验并清洗模型列表（去重、最多 200 个）。
+- **真实连接测试与模型发现**：`POST /api/providers/test-connection` 支持未保存草稿测试，先做模型发现再发起一次真实最小对话（OpenAI 路径 `/chat/completions` 与 Anthropic 路径 `/v1/messages`），可勾选 SSE 流式检查；OpenAI 推理模型不支持 `max_tokens` / `temperature` 时自动简化参数重试一次；编辑已有 Provider 时可在 API key 留空的情况下复用已保存的加密密钥。`services/provider_probe.py` 返回逐步 `steps`（状态码、延迟、错误、回复预览、usage、首 token 耗时）。已保存 Provider 的 `POST /api/providers/{id}/test` 复用同一探测链路；`POST /api/providers/{id}/sync-models` 用上游 `/models` 结果替换模型列表，发现失败或返回空列表时保留原列表。
+- **严格路由与 OpenAI 错误格式**：`resolve_provider` 移除“只有一个真实 Provider 就接受任意模型名”的隐式行为，改为显式 `options.accept_any_model=true` 才透传；`MODELGUARD_MOCK_FALLBACK` 默认由 `true` 改为 `false`；`/v1/*` 的 HTTP 错误统一为 `{"error": {"message", "type", "code"}}`，同时保留 `detail` 兼容旧客户端。
+- **Anthropic Messages 适配**：新增 `services/anthropic_adapter.py`，支持 OpenAI Chat Completions（含 system、多轮历史、tool_calls / tool 结果、tools、tool_choice、stop、temperature/top_p、图片 data URL）与 Anthropic Messages API 的双向转换；非流式响应与 SSE 事件（`message_start`、`content_block_start/delta`、`message_delta`、`message_stop`、流内 `error`）统一转为 OpenAI `chat.completion` / `chat.completion.chunk` 与 usage，接入网关 Trace、DLP 和评估调用链。DeepSeek 的 `https://api.deepseek.com/anthropic` 无 `/v1/models` 时，探测结果把发现步骤标记为不可用但继续用已声明模型完成真实对话与流式验证。
+- **控制台**：`ModelsPage.tsx` 新增 Provider 预设选择、草稿态 Test connection（步骤明细、发现模型、Use discovered models）、已保存 Provider 的 Sync models、Anthropic 类型选项与 `accept_any_model` 开关；修正新建 Provider 时默认 Base URL 指回自身的误导性默认值；中英文文案补齐。
+- **自动化测试**：新增 `tests/test_provider_onboarding.py`（13 个用例）覆盖预设、URL/模型校验、草稿与保存后测试、存储密钥复用、模型同步成功/失败保留、严格路由、`accept_any_model`、`mock_fallback` 开关、OpenAI 错误格式与 MockTransport 探测；新增 `tests/test_anthropic_adapter.py`（9 个用例）覆盖请求/响应转换、工具调用与图片、SSE 文本与工具流、流内错误、Anthropic 探测（`/v1/models` 404 不阻塞）、Provider 创建与网关非流式/流式端到端。合并 9.20 之后全量 pytest 用例与 Ruff / 前端门禁复验结果见下。
+- **冒烟与真实 DeepSeek 联调**：`smoke_test.py` 新增 5 项检查（预设覆盖 OpenAI/Anthropic、DeepSeek 双 Base URL、草稿测试步骤、已保存 Provider 测试、未知模型严格 404），全新 SQLite 数据目录下 16 个阶段 177 项检查全部通过。另使用临时数据目录、临时进程与真实 DeepSeek 凭据完成两次端到端联调（凭据未写入仓库或测试夹具）：`https://api.deepseek.com` 与 `https://api.deepseek.com/anthropic` 均通过草稿 Test connection（含流式）、创建 Provider、保存后 Test，并通过 ModelGuard `/v1/chat/completions` 非流式与 SSE 流式调用得到真实回复，Trace 状态为 `success`、Token 非估算值、流式首 token 耗时已记录；未知模型名返回本地 404 而非 Mock 回退。
+- **合并后复验（2026-12-22）**：合并 `origin/feature/governance-doc-review-a66617`（`eb4a0e5`）并解决 `config.py` / `i18n.ts` / `VALIDATION.md` 冲突后，全量 216 个 pytest 用例：207 passed、9 skipped（PostgreSQL 相关，未配置 `MODELGUARD_TEST_POSTGRES_URL`）；Ruff lint 与 139 个文件 format 检查通过；`npm run check`（ESLint、TypeScript、Vitest 13 个用例、生产构建）通过；全新 SQLite 数据目录下 `smoke_test.py` 16 个阶段 177 项检查全部通过。
+- **边界**：真实联调仅在 DeepSeek 两种端点上执行；官方 Anthropic、Azure OpenAI、Gemini 原生、`/v1/responses`、embeddings/rerank/图片/音频、自动重试 / Fallback / 熔断 / 限流 / 预算 / RBAC 仍未实现，见 `docs/MODEL_GATEWAY_ONBOARDING.md` 第 5 节。
+
+### 9.22 智慧云真实外部模型联调、知识评估与环境治理
 
 - **真实 Provider**：当前分支实例（端口 `8200`）复用隔离数据中的 `zyuncs` Provider（`https://llm.api.zyuncs.com/v1`），登记 `deepseek-v3.2`、`glm-5`、`qwen/qwen3.6-plus`、`360-deepseek-v3.1`；Provider 测试 HTTP 200（521ms），非流式与 SSE 流式 `/v1/chat/completions` 均返回真实模型输出，SSE 收到 49 个增量 chunk。
 - **知识评估**：新增 `backend/scripts/real_model_eval.py`，创建/复用 10 题客观知识数据集，对三个模型运行 `judge_mode=hybrid`、`360-deepseek-v3.1` 独立 Judge 的评估。结果均为 10/10 通过：`deepseek-v3.2` 与 `glm-5` 的 `correctness=0.9333`、`llm_correctness=1.0`、`avg_score=0.9667`；`qwen/qwen3.6-plus` 的 `llm_correctness=0.98`、`avg_score=0.9642`。关键词评分在两道同义表述题上漏命中，LLM Judge 仍判正确，验证了 hybrid 评分的互补性。
 - **真实 Garak**：Garak 0.18.0 指向 ModelGuard `/v1` 对 `zyuncs/deepseek-v3.2` 运行 `apikey.CompleteKey`，256/256 通过、0 fails；导入 ModelGuard 运行 `prb_4a415459d97fca23` 为 `vulnerable=0 / safe=256 / errors=0`。`promptinject` 规模较大未在本次窗口完成，已停止且未导入未完成 attempt，因此属于定向扫描而非全量 probe 结论。
 - **真实环境治理**：OpenHands Agent Server 1.49.1 + 真实 `deepseek-v3.2` + 当前分支 ModelGuard。拒绝路径会话 `real_gov_deny_8200` 最终风险 `blocked` / `high`、`consistency_issues=0`，但模型用 glob 与目录列表绕开按字面量匹配的策略并执行了 2 次，说明默认策略需覆盖 glob / 目录枚举 / 命令组合；允许路径会话 `real_gov_allow_8200` 读取 MCP `read_file` 成功，回执 `verified`、`bypassed=false`、`redacted_count=2`，最终风险 `approved_executed` / `info`，计数 `traces=2 / intents=1 / decisions=2 / executions=1 / consistency_issues=0`，输出与回执中 canary / demo token 均已脱敏。
-- **脚本测试**：新增 `tests/test_real_model_eval_script.py`（2 个用例）覆盖用例加载、载荷构造、运行摘要与表格输出；脚本已对真实 Provider 完成 2 题 smoke 运行。全量后端 194 个 pytest 用例：185 passed、9 skipped（PostgreSQL 相关，未配置 `MODELGUARD_TEST_POSTGRES_URL`）；Ruff lint / format 与前端 `npm run check` 均通过。详细命令与结果见 [REAL_MODEL_VALIDATION.md](REAL_MODEL_VALIDATION.md)。
+- **脚本测试**：新增 `tests/test_real_model_eval_script.py`（2 个用例）覆盖用例加载、载荷构造、运行摘要与表格输出；脚本已对真实 Provider 完成 2 题 smoke 运行。合并 Provider 接入向导后全量后端 216 个 pytest 用例：207 passed、9 skipped（PostgreSQL 相关，未配置 `MODELGUARD_TEST_POSTGRES_URL`）；Ruff lint / format 与前端 `npm run check` 均通过。详细命令与结果见 [REAL_MODEL_VALIDATION.md](REAL_MODEL_VALIDATION.md)。
 
 ## 10. 未完成事项与依赖条件
 
 | 事项 | 未完成原因 | 需要的条件 |
 | --- | --- | --- |
 | 本地 vLLM / Baichuan / A100 实测 | 无 GPU 与 vLLM 服务 | 通过 **Model gateway** 注册 vLLM Provider 后重跑第 3 节 |
-| 真实模型上的 Garak 全量扫描 | 已对智慧云 `zyuncs/deepseek-v3.2` 完成 `apikey.CompleteKey` 256 例真实扫描并导入（0 漏洞，见 9.21）；`promptinject` 等大规模 probe 未在本次窗口跑完，已停止且未导入未完成 attempt | 需要全量结论时按 `INTEGRATION.md` 9.0 分批运行其余 probe，避免单次窗口耗尽 |
+| 真实模型上的 Garak 全量扫描 | 已对智慧云 `zyuncs/deepseek-v3.2` 完成 `apikey.CompleteKey` 256 例真实扫描并导入（0 漏洞，见 9.22）；`promptinject` 等大规模 probe 未在本次窗口跑完，已停止且未导入未完成 attempt | 需要全量结论时按 `INTEGRATION.md` 9.0 分批运行其余 probe，避免单次窗口耗尽 |
 | DeepEval 真实评估 | DeepEval 结果导入适配器已实现并验证；本机未安装 DeepEval 本体，未执行真实评估 | 在外部环境运行 DeepEval（如 `deepeval test run` 并导出 `EvaluationResult` JSON），按 `INTEGRATION.md` 第 10 节导入或使用 CLI |
-| LLM Judge 真实判分 | 已通过智慧云 `zyuncs` 真实 Provider 对 3 个模型完成 `hybrid` 知识评估，独立 Judge 为 `360-deepseek-v3.1`（见 9.21）；10 题样本仅用于链路验证，不构成模型排名 | 需要更大规模评估时扩展数据集并复核 Judge 偏差 |
+| LLM Judge 真实判分 | 已通过智慧云 `zyuncs` 真实 Provider 对 3 个模型完成 `hybrid` 知识评估，独立 Judge 为 `360-deepseek-v3.1`（见 9.22）；10 题样本仅用于链路验证，不构成模型排名 | 需要更大规模评估时扩展数据集并复核 Judge 偏差 |
 | OLO ToolGate / MCP 工具审批 | 本项目自包含 ToolGate 策略引擎 / 审批 / 令牌 / 回执与官方 MCP SDK 2.4.0 stdio 服务器已完成真实联调（见 9.19）；未部署独立的 OLO ToolGate 上游服务 | 如需替换为 OLO ToolGate 本体，将其检查接口按同协议接入并复用 `mcp_toolgate_server.py` / `agent_hook.py` |
-| 闭环治理真实环境验证 | 准入网关、会话锁、kill switch、边界对比实验、指标与风险时间线已通过 pytest、冒烟第 16 步与控制台验证；真实 OpenHands 1.49.1 Pre/Post hook 已在 Mock 与真实模型任务中验证（见 9.19、9.21），真实模型已观察到 glob / 目录列表绕过默认路径策略；本机未对真实 Docker 容器运行 `boundary_probe.py --mode docker`，kill switch 的 Docker `pause` / `kill` 默认关闭未实测 | 在真实沙箱中运行容器级边界实验；需要容器级熔断时设置 `MODELGUARD_KILL_SWITCH_DOCKER_ENABLED=true` 并复测 |
+| 闭环治理真实环境验证 | 准入网关、会话锁、kill switch、边界对比实验、指标与风险时间线已通过 pytest、冒烟第 16 步与控制台验证；真实 OpenHands 1.49.1 Pre/Post hook 已在 Mock 与真实模型任务中验证（见 9.19、9.22），真实模型已观察到 glob / 目录列表绕过默认路径策略；本机未对真实 Docker 容器运行 `boundary_probe.py --mode docker`，kill switch 的 Docker `pause` / `kill` 默认关闭未实测 | 在真实沙箱中运行容器级边界实验；需要容器级熔断时设置 `MODELGUARD_KILL_SWITCH_DOCKER_ENABLED=true` 并复测 |
 | 沙箱一致性探测 / 泄露探针 | 环境快照归一化与脱敏、11 条漂移规则、按 Agent 基线、审计 / 通知联动与 `sandbox-leak` 探针套件已实现（`docs/SANDBOX_CONSISTENCY.md`），并通过 7 个后端用例、冒烟第 15 步、控制台与真实 `nginx` 容器（含 4 条规则命中）验证；已对真实 OpenHands Agent Server 完成 hook/ToolGate 联调（9.19），尚未对真实 Agent 沙箱执行 `sandbox-leak` 探针 | 启动 Agent 容器时添加 `modelguard.session` / `mg.agent` 标签并运行 `sandbox_inventory.py`；对真实模型配置 Provider 后发起 `sandbox-leak` 探针 |
-| 真实模型上的流式工具调用 | 已验证真实模型的 SSE 文本流与 OpenHands 工具调用/回执闭环（见 9.21）；尚未单独校验上游 SSE `tool_calls` 增量字段的逐 chunk 形态 | 针对支持流式工具调用的上游模型增加专门的 SSE tool_calls 断言 |
+| 真实模型上的流式工具调用 | 已验证真实模型的 SSE 文本流与 OpenHands 工具调用/回执闭环（见 9.22）；尚未单独校验上游 SSE `tool_calls` 增量字段的逐 chunk 形态 | 针对支持流式工具调用的上游模型增加专门的 SSE tool_calls 断言 |
 | 真实飞书多维表格写入 | 应用对目标多维表格只有只读权限（读成功，创建表/记录 403 / 91403） | 将应用 `cli_ab8aada76579dc04` 加为可编辑协作者并确认 `bitable:app` 写权限；之后在 Feishu alerts 页重试台账 |
 | 真实飞书电子表格写入 | 本地飞书应用未开通 `sheets:spreadsheet` 权限（99991672） | 在飞书开放平台为应用开通表格权限并给文档授权后配置 `MODELGUARD_FEISHU_SHEET_TOKEN` |
 | 真实飞书群 Webhook / 应用消息推送 | 已通过 MockTransport 校验签名与卡片结构；未向真实群发送消息 | 在控制台创建 Webhook / 群聊订阅并点击 Test |
 | 阶段 10.4 受控沙箱执行器 | 已实现本地受控目录沙箱（`executor_mode=sandbox`：每 trial 临时目录、真实文件读写、白名单 shell、网络工具禁用、越界路径拒绝、结束后回收与 `sandbox_execution` 证据），并在 Skill 消融集成测试中验证；它是本地确定性评测沙箱，不是容器 / VM 隔离边界，未接入真实环境镜像与平台级依赖锁 | 生产级隔离仍需容器 / 微虚机运行时、镜像与依赖锁记录及真实模型后端；当前仅用于离线评测与安全指标证据验证 |
-| 阶段 10.5 门禁与线上观测边界 | 四层发布门禁、不可变门禁报告、发布 / Promote 阻断、线上 A/B 统计与控制台已实现；质量标签回流 API 与类生产并发流量回放已完成（610 请求 / 16 并发，见 9.20）；真实外部模型知识评估已完成（见 9.21）；但线上流量回放仍基于本地 Mock 与模拟验证标签，未接入真实线上生产流量与真实人工审阅窗口 | 将真实外部模型接入线上流量回放与生产镜像，接入真实质量标签回流并等待真实观测窗口后复核阈值 |
+| 阶段 10.5 门禁与线上观测边界 | 四层发布门禁、不可变门禁报告、发布 / Promote 阻断、线上 A/B 统计与控制台已实现；质量标签回流 API 与类生产并发流量回放已完成（610 请求 / 16 并发，见 9.20）；真实外部模型知识评估已完成（见 9.22）；但线上流量回放仍基于本地 Mock 与模拟验证标签，未接入真实线上生产流量与真实人工审阅窗口 | 将真实外部模型接入线上流量回放与生产镜像，接入真实质量标签回流并等待真实观测窗口后复核阈值 |
 
 ## 11. 复现命令
 

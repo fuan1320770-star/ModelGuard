@@ -38,6 +38,9 @@ import type {
   ProbeRun,
   ProbeSuite,
   Provider,
+  ProviderPreset,
+  ProviderSyncResult,
+  ProviderTestResult,
   GateReport,
   ProviderUsageItem,
   RetentionRun,
@@ -169,17 +172,22 @@ export const api = {
   trace: (id: string) => http<TraceBundle>(`/api/traces/${id}`),
 
   providers: () => http<{ items: Provider[] }>("/api/providers"),
+  providerPresets: () => http<{ items: ProviderPreset[] }>("/api/providers/presets"),
   createProvider: (body: Record<string, unknown>) =>
     http<Provider>("/api/providers", { method: "POST", body: JSON.stringify(body) }),
   updateProvider: (id: string, body: Record<string, unknown>) =>
     http<Provider>(`/api/providers/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   deleteProvider: (id: string) =>
     http<{ deleted: string }>(`/api/providers/${id}`, { method: "DELETE" }),
-  testProvider: (id: string) =>
-    http<{ ok: boolean; latency_ms: number; detail: string; models?: string[]; status_code?: number | null }>(
-      `/api/providers/${id}/test`,
-      { method: "POST" },
-    ),
+  testProviderConnection: (body: Record<string, unknown>) =>
+    http<ProviderTestResult>("/api/providers/test-connection", { method: "POST", body: JSON.stringify(body) }),
+  testProvider: (id: string, body?: { stream?: boolean; model?: string | null }) =>
+    http<ProviderTestResult>(`/api/providers/${id}/test`, {
+      method: "POST",
+      body: JSON.stringify(body || {}),
+    }),
+  syncProviderModels: (id: string) =>
+    http<ProviderSyncResult>(`/api/providers/${id}/sync-models`, { method: "POST" }),
 
   keys: () => http<{ items: ApiKey[] }>("/api/keys"),
   createKey: (name: string, options: { user_id?: string; role?: Role; expires_at?: string } = {}) =>

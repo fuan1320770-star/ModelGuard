@@ -43,12 +43,13 @@ class Settings(BaseSettings):
     secret_key: str | None = None
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     allow_anonymous: bool = False
+    # Keep unknown models strict by default; opt into silent mock fallback only in demos.
+    mock_fallback: bool = False
     # RBAC: viewer < operator < admin < owner. Disabled keeps the local single-user console.
     rbac_enabled: bool = False
     rbac_default_role: str = "operator"  # role for legacy keys without an explicit role
     rbac_anonymous_role: str = "owner"  # used only when allow_anonymous is enabled
     rbac_bootstrap_email: str = "owner@local"
-    mock_fallback: bool = True
     # Retention sweep: operational telemetry uses retention_days; audit, jobs and
     # governance artifacts have their own horizons. Enabled by default for production.
     retention_enabled: bool = True
@@ -60,6 +61,7 @@ class Settings(BaseSettings):
     retention_batch_size: int = 5000
     stale_run_minutes: int = 30
     upstream_timeout_seconds: float = 120.0
+    provider_probe_timeout_seconds: float = 20.0
     frontend_dist: Path = BASE_DIR.parent / "frontend" / "dist"
 
     # Feishu integration (credentials follow the same Feishu Open API app model as the local bitable skill).

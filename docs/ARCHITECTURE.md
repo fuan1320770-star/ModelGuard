@@ -25,7 +25,7 @@ flowchart TB
 
     subgraph DP["模型调用数据平面 Data Plane"]
         GW["Gateway /v1/*<br/>鉴权 · 路由 · 流式透传 · Trace 采集"]
-        RESOLVE["Provider Resolver<br/>provider/model · 模型列表匹配 · mock fallback"]
+        RESOLVE["Provider Resolver<br/>provider/model · 声明模型匹配 · 显式透传 · 默认严格路由"]
     end
 
     subgraph EP["检测任务执行平面 Execution Plane"]
@@ -62,11 +62,14 @@ flowchart TB
 - `backend/app/services/invoke.py`：统一的非流式调用与 Trace 落库函数 `invoke_chat`，网关、评估、探针、Demo 共用。
 - 流式调用在网关内单独处理：先创建 `status=running` 的 Trace（响应头立即返回 `X-ModelGuard-Trace-Id`），逐块转发 SSE 同时累计内容 / 工具调用 / usage，流结束后（含客户端断开）在 `finally` 中回写最终状态。
 - `Provider Resolver` 路由规则：
-  1. 显式 `provider-name/model` → 对应 Provider；
-  2. 模型名命中某个启用 Provider 的 `models` 列表 → 该 Provider；
-  3. 只有一个真实（非 mock）Provider → 交给它处理任意模型名；
-  4. `MODELGUARD_MOCK_FALLBACK=true` 且存在 mock Provider → 落到 mock；
-  5. 否则 404。
+  1. 显式 `provider-name/model` → 对应 Provider（上游模型名为 `model`）；
+  2. 模型名命中某个启用 Provider 的 `models` 列表（真实 Provider 优先于 mock）→ 该 Provider；
+  3. Provider 显式开启 `options.accept_any_model=true` → 允许未知模型名透传到该真实 Provider；
+  4. `MODELGUARD_MOCK_FALLBACK=true` 且存在 mock Provider → 落到 mock（默认关闭，仅用于演示兼容）；
+  5. 否则返回 OpenAI 风格 404。
+- 网关错误统一为 `{"error": {"message", "type", "code"}}`，同时保留 `detail` 字段兼容旧客户端。
+- Provider 接入：`api/providers.py` 提供 CRUD、预设列表 `GET /api/providers/presets`、草稿测试 `POST /api/providers/test-connection`（模型发现 + 最小真实对话调用，可选 SSE 检查，可复用已保存密钥）、已保存测试 `POST /api/providers/{id}/test` 与模型同步 `POST /api/providers/{id}/sync-models`；`services/provider_probe.py` 负责 URL 校验、发现、推理与流式探测，`services/provider_presets.py` 维护内置预设。
+- 上游协议适配：`services/anthropic_adapter.py` 将 OpenAI Chat Completions 请求/响应/工具调用/流式事件与 Anthropic Messages API（官方 Anthropic 与 DeepSeek `/anthropic` 端点）互转；`services/invoke.py` 的非流式路径与 `gateway.py` 的流式路径按 `Provider.kind` 选择适配器，Trace 与 DLP 仍按统一的 OpenAI 形态处理。
 
 ### 2.3 检测任务执行平面
 

@@ -5,9 +5,11 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .api.router import api_router
 from .bootstrap import bootstrap
@@ -122,6 +124,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             content={"detail": "Database connection pool exhausted; retry shortly."},
             headers=headers,
         )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def gateway_http_exception_handler(request: Request, exc: StarletteHTTPException):
+        if request.url.path.startswith("/v1/"):
+            detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+            error_type = {
+                400: "invalid_request_error",
+                401: "authentication_error",
+                403: "permission_error",
+                404: "not_found_error",
+                409: "conflict_error",
+                422: "invalid_request_error",
+                429: "rate_limit_error",
+                503: "service_unavailable",
+            }.get(exc.status_code, "api_error")
+            return JSONResponse(
+                status_code=exc.status_code,
+                content={
+                    "error": {"message": detail, "type": error_type, "code": exc.status_code},
+                    # Keep the legacy field for existing clients and diagnostics.
+                    "detail": detail,
+                },
+                headers=exc.headers,
+            )
+        return await http_exception_handler(request, exc)
 
     app.include_router(api_router)
     app.include_router(gateway_router)

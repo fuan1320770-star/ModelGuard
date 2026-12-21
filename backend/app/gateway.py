@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 import httpx
@@ -18,6 +18,12 @@ from .config import Settings
 from .models import ApiKey, Provider
 from .security import decrypt_secret
 from .services import mock_model
+from .services.anthropic_adapter import (
+    anthropic_headers,
+    anthropic_messages_url,
+    anthropic_stream_lines,
+    openai_to_anthropic_payload,
+)
 from .services.dlp import redact_payload
 from .services.gateway_request import authenticate_api_key, prepare_gateway_request
 from .services.invoke import create_trace_row, finalize_trace, invoke_chat
@@ -227,13 +233,18 @@ async def chat_completions(
         return StreamingResponse(stream_body, media_type="text/event-stream", headers=headers)
 
     api_key = decrypt_secret(settings, provider.api_key_ciphertext)
-    upstream_payload = dict(payload)
-    upstream_payload["model"] = upstream_model
-    upstream_payload["stream"] = True
-    upstream_headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
-    if api_key:
-        upstream_headers["Authorization"] = f"Bearer {api_key}"
-    url = f"{(provider.base_url or '').rstrip('/')}/chat/completions"
+    if provider.kind == "anthropic":
+        upstream_payload = openai_to_anthropic_payload(payload, upstream_model=upstream_model)
+        upstream_headers = anthropic_headers(api_key, stream=True)
+        url = anthropic_messages_url(provider.base_url or "")
+    else:
+        upstream_payload = dict(payload)
+        upstream_payload["model"] = upstream_model
+        upstream_payload["stream"] = True
+        upstream_headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
+        if api_key:
+            upstream_headers["Authorization"] = f"Bearer {api_key}"
+        url = f"{(provider.base_url or '').rstrip('/')}/chat/completions"
 
     client_http = client_for_url(url)
     timeout = httpx.Timeout(connect=15.0, read=settings.upstream_timeout_seconds, write=30.0, pool=15.0)
@@ -295,15 +306,27 @@ async def chat_completions(
         )
         return JSONResponse(content=body, status_code=upstream.status_code, headers=headers)
 
-    stream_body = _upstream_stream_response(
-        factory,
-        settings,
-        provider,
-        upstream,
-        trace_id,
-        started,
-        upstream_payload,
-    )
+    if provider.kind == "anthropic":
+        stream_body = _anthropic_stream_response(
+            factory,
+            settings,
+            provider,
+            upstream,
+            trace_id,
+            started,
+            payload,
+            upstream_model,
+        )
+    else:
+        stream_body = _upstream_stream_response(
+            factory,
+            settings,
+            provider,
+            upstream,
+            trace_id,
+            started,
+            upstream_payload,
+        )
     return StreamingResponse(stream_body, media_type="text/event-stream", headers=headers)
 
 
@@ -405,6 +428,54 @@ def _upstream_stream_response(
     started: float,
     payload: dict[str, Any],
 ) -> AsyncIterator[bytes]:
+    return _relay_stream_lines(
+        factory,
+        settings,
+        provider,
+        upstream.aiter_lines(),
+        status_code=upstream.status_code,
+        close_callback=upstream.aclose,
+        trace_id=trace_id,
+        started=started,
+        payload=payload,
+    )
+
+
+def _anthropic_stream_response(
+    factory,
+    settings: Settings,
+    provider: ProviderView,
+    upstream: httpx.Response,
+    trace_id: str,
+    started: float,
+    payload: dict[str, Any],
+    model: str,
+) -> AsyncIterator[bytes]:
+    return _relay_stream_lines(
+        factory,
+        settings,
+        provider,
+        anthropic_stream_lines(upstream.aiter_lines(), model_fallback=model),
+        status_code=upstream.status_code,
+        close_callback=upstream.aclose,
+        trace_id=trace_id,
+        started=started,
+        payload=payload,
+    )
+
+
+def _relay_stream_lines(
+    factory,
+    settings: Settings,
+    provider: ProviderView,
+    lines: AsyncIterator[str],
+    *,
+    status_code: int,
+    close_callback: Callable[[], Awaitable[Any]] | None,
+    trace_id: str,
+    started: float,
+    payload: dict[str, Any],
+) -> AsyncIterator[bytes]:
     async def generator() -> AsyncIterator[bytes]:
         first_token_ms: int | None = None
         text = ""
@@ -413,7 +484,7 @@ def _upstream_stream_response(
         status = "success"
         error: str | None = None
         try:
-            async for line in upstream.aiter_lines():
+            async for line in lines:
                 if not line:
                     continue
                 outgoing_line = line
@@ -445,11 +516,12 @@ def _upstream_stream_response(
         except asyncio.CancelledError:
             status = "cancelled"
             raise
-        except httpx.HTTPError as exc:
+        except Exception as exc:
             status = "error"
             error = f"Upstream stream failed: {exc}"
         finally:
-            await upstream.aclose()
+            if close_callback is not None:
+                await close_callback()
             if not usage.get("total_tokens"):
                 prompt = mock_model.estimate_tokens(json.dumps(payload.get("messages") or []))
                 completion = mock_model.estimate_tokens(text + json.dumps(tool_calls))
@@ -463,7 +535,7 @@ def _upstream_stream_response(
                 factory,
                 trace_id,
                 status=status,
-                http_status=upstream.status_code,
+                http_status=status_code,
                 latency_ms=int((time.perf_counter() - started) * 1000),
                 first_token_ms=first_token_ms,
                 text=text,
