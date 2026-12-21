@@ -1304,6 +1304,23 @@ const ZH: Record<string, string> = {
     "gen_ai.* / llm.* 属性转为包含模型、Token、延迟和状态的调用记录。",
   "session.id or gen_ai.conversation.id groups spans into one session.":
     "session.id 或 gen_ai.conversation.id 会把 Span 归入同一会话。",
+  "OTLP trace, log and metric ingestion": "OTLP 调用、日志与指标入站",
+  "Point any OpenTelemetry exporter at these endpoints; LLM spans become traces, tool spans and logs become audit events, and metrics are stored as time series.":
+    "将任意 OpenTelemetry exporter 指向这些地址：LLM Span 转为调用记录，工具 Span 和日志转为审计事件，指标按时间序列存储。",
+  "OTLP logs endpoint": "OTLP 日志接收地址",
+  "OTLP metrics endpoint": "OTLP 指标接收地址",
+  "OTLP/gRPC endpoint": "OTLP/gRPC 接收地址",
+  "gRPC enabled": "gRPC 已启用",
+  "gRPC disabled": "gRPC 已停用",
+  "OTLP log records": "OTLP 日志记录",
+  "OTLP metric points": "OTLP 指标点",
+  "Log mapping": "日志映射",
+  "Tool logs become tool.executed / tool.failed audit events; other records are stored as log.record with their severity.":
+    "工具日志转为 tool.executed / tool.failed 审计事件，其余日志按原始严重级保存为 log.record。",
+  "Metric mapping": "指标映射",
+  "Gauge, sum, histogram, exponential histogram and summary points are stored with resource and attributes.":
+    "Gauge、Sum、Histogram、ExponentialHistogram 与 Summary 数据点连同资源和属性一并存储。",
+  Transport: "传输协议",
 };
 
 export const MESSAGES: Record<Language, Record<string, string>> = {

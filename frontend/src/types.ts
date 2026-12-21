@@ -1094,10 +1094,25 @@ export interface IntegrationStatus {
   otlp_ingest: {
     enabled: boolean;
     ingest_path: string;
+    traces_path: string;
+    logs_path: string;
+    metrics_path: string;
     require_auth: boolean;
     max_spans: number;
+    max_logs: number;
+    max_metric_points: number;
     traces: number;
     last_ingested_at: string | null;
+    logs: number;
+    last_log_at: string | null;
+    metrics: number;
+    last_metric_at: string | null;
+    grpc: {
+      enabled: boolean;
+      host: string;
+      port: number;
+      endpoint: string;
+    };
   };
   garak: {
     enabled: boolean;

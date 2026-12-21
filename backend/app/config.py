@@ -98,8 +98,14 @@ class Settings(BaseSettings):
     otlp_ingest_enabled: bool = True
     otlp_ingest_require_auth: bool = True
     otlp_ingest_max_spans: int = 5000
+    otlp_ingest_max_logs: int = 5000
+    otlp_ingest_max_metric_points: int = 10000
     otlp_ingest_max_body_bytes: int = 20_000_000
     otlp_ingest_workspace_id: str = "ws_default"
+    # OTLP/gRPC receiver for traces, logs and metrics (default port 4317).
+    otlp_grpc_enabled: bool = True
+    otlp_grpc_host: str = "0.0.0.0"
+    otlp_grpc_port: int = 4317
     # Langfuse shortcuts: langfuse_host derives the endpoint and the key pair adds Basic auth.
     langfuse_host: str = ""
     langfuse_public_key: str = ""

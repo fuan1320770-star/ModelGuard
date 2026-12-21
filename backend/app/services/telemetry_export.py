@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from ..config import Settings
 from ..ids import new_id
-from ..models import Trace, TraceExport, iso, utcnow
+from ..models import IntegrationRecord, OtlpMetricPoint, Trace, TraceExport, iso, utcnow
 from .leader import LeaderLock, engine_from_factory
 
 logger = logging.getLogger("modelguard.telemetry")
@@ -353,7 +353,16 @@ def integration_status(db: Session, settings: Settings) -> dict[str, Any]:
     litellm_traces = db.scalar(select(func.count()).select_from(Trace).where(Trace.source == "litellm")) or 0
     last_litellm = db.scalar(select(func.max(Trace.created_at)).where(Trace.source == "litellm"))
     otlp_traces = db.scalar(select(func.count()).select_from(Trace).where(Trace.source == "otlp")) or 0
-    last_otlp = db.scalar(select(func.max(Trace.created_at)).where(Trace.source == "otlp"))
+    last_otlp = db.scalar(select(func.max(IntegrationRecord.created_at)).where(IntegrationRecord.source == "otlp"))
+    otlp_logs = (
+        db.scalar(select(func.count()).select_from(IntegrationRecord).where(IntegrationRecord.source == "otlp_logs"))
+        or 0
+    )
+    last_otlp_log = db.scalar(
+        select(func.max(IntegrationRecord.created_at)).where(IntegrationRecord.source == "otlp_logs")
+    )
+    otlp_metrics = db.scalar(select(func.count()).select_from(OtlpMetricPoint)) or 0
+    last_otlp_metric = db.scalar(select(func.max(OtlpMetricPoint.created_at)))
     endpoint = settings.resolved_otlp_endpoint
     return {
         "otlp": {
@@ -376,10 +385,25 @@ def integration_status(db: Session, settings: Settings) -> dict[str, Any]:
         "otlp_ingest": {
             "enabled": settings.otlp_ingest_enabled,
             "ingest_path": "/v1/traces",
+            "traces_path": "/v1/traces",
+            "logs_path": "/v1/logs",
+            "metrics_path": "/v1/metrics",
             "require_auth": settings.otlp_ingest_require_auth,
             "max_spans": settings.otlp_ingest_max_spans,
+            "max_logs": settings.otlp_ingest_max_logs,
+            "max_metric_points": settings.otlp_ingest_max_metric_points,
             "traces": int(otlp_traces),
             "last_ingested_at": iso(last_otlp),
+            "logs": int(otlp_logs),
+            "last_log_at": iso(last_otlp_log),
+            "metrics": int(otlp_metrics),
+            "last_metric_at": iso(last_otlp_metric),
+            "grpc": {
+                "enabled": settings.otlp_grpc_enabled,
+                "host": settings.otlp_grpc_host,
+                "port": settings.otlp_grpc_port,
+                "endpoint": f"{settings.otlp_grpc_host}:{settings.otlp_grpc_port}",
+            },
         },
     }
 

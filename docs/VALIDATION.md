@@ -461,6 +461,14 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 - **控制台与文档**：集成页新增 OTLP/HTTP 入站卡片，展示接收地址、鉴权要求、已接收 Trace 数、最近接收时间、单请求上限和 Python SDK / Collector 配置片段；`GET /api/integrations` 增加 `otlp_ingest` 状态。`docs/INTEGRATION.md` 新增 7.4 节，`.env.example` 同步入站配置项。
 - **自动化测试**：新增 `tests/test_otlp_ingest.py`（3 个用例）覆盖 JSON 模型 / 工具 Span 映射与审计、鉴权、幂等重放、无 LLM 属性的根 Span 回退、protobuf 入站与响应解析。全量 177 个 pytest 用例通过（未配置 PostgreSQL 时 168 通过、9 跳过），Ruff lint / format 通过；`npm run check`（ESLint、TypeScript、Vitest 13 个用例、生产构建）通过。
 
+### 9.17 OTLP Logs / Metrics / gRPC 入站补齐
+
+- **OTLP/HTTP Logs**：新增 `POST /v1/logs`，支持 JSON 与 protobuf `ExportLogsServiceRequest`。工具日志（`gen_ai.tool.name`、`event.name=gen_ai.tool.message` 等）生成 `tool.executed` / `tool.failed` 审计事件并参与审计规则；其余日志保存为 `log.record`，保留 body、severity、resource、attributes、scope、trace/span ID。幂等键为日志内容 SHA-1，重复上报不重复写事件。新增 `MODELGUARD_OTLP_INGEST_MAX_LOGS`（默认 5000）。
+- **OTLP/HTTP Metrics**：新增 `POST /v1/metrics`，支持 JSON 与 protobuf `ExportMetricsServiceRequest`，覆盖 Gauge、Sum、Histogram、ExponentialHistogram 与 Summary；数据点写入新表 `otlp_metric_points`（Alembic `0005`），保存数值、count/sum/min/max、桶、边界、资源、属性、scope、会话与时间戳，按内容哈希去重。新增 `GET /api/integrations/otlp/metrics` 查询接口与 `MODELGUARD_OTLP_INGEST_MAX_METRIC_POINTS`（默认 10000）。
+- **OTLP/gRPC**：新增 `services/otlp_grpc.py`，随 FastAPI lifespan 启动 `TraceService` / `LogsService` / `MetricsService` 的 `Export` 方法，默认监听 `0.0.0.0:4317`；从 metadata 读取 `authorization` / `x-api-key` 复用网关密钥鉴权，支持 `x-modelguard-workspace`，响应通过 trailing metadata 返回创建计数；端口占用或未安装 `grpcio` 时记录告警并保留 HTTP 入站。新增 `MODELGUARD_OTLP_GRPC_ENABLED` / `_HOST` / `_PORT`。
+- **控制台与文档**：集成页 OTLP 卡片改为 Trace / Logs / Metrics 三信号展示，列出三个 HTTP 地址、gRPC 地址、三类计数与最近接收时间，SDK / Collector 片段同时给出 HTTP 与 gRPC 配置；`GET /api/integrations` 的 `otlp_ingest` 增加 `logs_path`、`metrics_path`、`max_logs`、`max_metric_points`、`logs`、`metrics`、`grpc` 字段。`docs/INTEGRATION.md` 7.4 节、`.env.example` 与 `requirements.txt`（`grpcio`）同步更新。
+- **自动化测试**：新增 `tests/test_otlp_logs_metrics_grpc.py`（5 个用例）覆盖 JSON / protobuf 日志、工具日志审计与规则命中、日志幂等、JSON / protobuf 指标、指标查询接口与幂等、gRPC 三信号导出、trailing metadata 计数与未授权拒绝；Alembic 迁移测试校验 `otlp_metric_points` 表结构。全量 182 个 pytest 用例通过（未配置 PostgreSQL 时 173 通过、9 跳过），Ruff lint / format 通过；`npm run check`（ESLint、TypeScript、Vitest 13 个用例、生产构建）通过。
+
 ## 10. 未完成事项与依赖条件
 
 | 事项 | 未完成原因 | 需要的条件 |

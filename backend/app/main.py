@@ -15,6 +15,7 @@ from .config import Settings, get_settings
 from .db import make_engine, make_session_factory
 from .gateway import router as gateway_router
 from .services.notifications import NotificationDispatcher
+from .services.otlp_grpc import OtlpGrpcServer
 from .services.telemetry_export import OtlpExporter
 from .services.upstream_http import close_upstream_clients
 
@@ -40,9 +41,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     dispatcher = NotificationDispatcher(factory, settings)
     exporter = OtlpExporter(factory, settings)
+    grpc_receiver = OtlpGrpcServer(factory, settings)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        await grpc_receiver.start()
         if settings.embedded_worker_enabled:
             dispatcher.start()
             exporter.start()
@@ -52,6 +55,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if settings.embedded_worker_enabled:
                 await exporter.stop()
                 await dispatcher.stop()
+            await grpc_receiver.stop()
             await close_upstream_clients()
 
     app = FastAPI(
@@ -65,6 +69,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.session_factory = factory
     app.state.notification_dispatcher = dispatcher
     app.state.otlp_exporter = exporter
+    app.state.otlp_grpc_server = grpc_receiver
 
     app.add_middleware(
         CORSMiddleware,

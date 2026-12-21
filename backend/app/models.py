@@ -5,6 +5,7 @@ from typing import Any
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     DateTime,
     Float,
@@ -654,6 +655,44 @@ class IntegrationRecord(Base):
     external_id: Mapped[str] = mapped_column(String(160))
     trace_id: Mapped[str | None] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class OtlpMetricPoint(Base):
+    """One normalized OTLP metric data point ingested over HTTP or gRPC."""
+
+    __tablename__ = "otlp_metric_points"
+    __table_args__ = (
+        UniqueConstraint("source_key", name="uq_otlp_metric_point_source_key"),
+        Index("ix_otlp_metric_points_name_time", "name", "time_unix_nano"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    name: Mapped[str] = mapped_column(String(200), index=True)
+    description: Mapped[str] = mapped_column(Text, default="")
+    unit: Mapped[str] = mapped_column(String(80), default="")
+    metric_type: Mapped[str] = mapped_column(String(30), default="gauge")
+    aggregation_temporality: Mapped[int] = mapped_column(Integer, default=0)
+    is_monotonic: Mapped[bool] = mapped_column(Boolean, default=False)
+    value: Mapped[float | None] = mapped_column(Float)
+    count: Mapped[int | None] = mapped_column(Integer)
+    sum_value: Mapped[float | None] = mapped_column(Float)
+    min_value: Mapped[float | None] = mapped_column(Float)
+    max_value: Mapped[float | None] = mapped_column(Float)
+    bucket_counts: Mapped[list[int] | None] = mapped_column(JSON)
+    explicit_bounds: Mapped[list[float] | None] = mapped_column(JSON)
+    extra_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    attributes: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    resource: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    scope: Mapped[str] = mapped_column(String(200), default="")
+    service_name: Mapped[str | None] = mapped_column(String(200), index=True)
+    session_id: Mapped[str | None] = mapped_column(String(120), index=True)
+    trace_id: Mapped[str | None] = mapped_column(String(32))
+    span_id: Mapped[str | None] = mapped_column(String(16))
+    start_time_unix_nano: Mapped[int] = mapped_column(BigInteger, default=0)
+    time_unix_nano: Mapped[int] = mapped_column(BigInteger, default=0)
+    source_key: Mapped[str] = mapped_column(String(80))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
 
 
 class PromptAsset(Base):

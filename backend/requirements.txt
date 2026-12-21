@@ -10,3 +10,4 @@ alembic>=1.16,<2.0
 psycopg[binary]>=3.2,<4.0
 reportlab>=4.2,<5.0
 opentelemetry-proto>=1.27,<2.0
+grpcio>=1.66,<2.0

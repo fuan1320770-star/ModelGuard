@@ -169,18 +169,37 @@ export function IntegrationsPage() {
   const origin = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:8000";
   const ingestUrl = `${origin}${status?.litellm.ingest_path ?? "/api/integrations/litellm/logs"}`;
   const otlpIngestUrl = `${origin}${status?.otlp_ingest.ingest_path ?? "/v1/traces"}`;
-  const otlpIngestSnippet = `# OpenTelemetry Python SDK
+  const otlpLogsUrl = `${origin}${status?.otlp_ingest.logs_path ?? "/v1/logs"}`;
+  const otlpMetricsUrl = `${origin}${status?.otlp_ingest.metrics_path ?? "/v1/metrics"}`;
+  const grpcHost = status?.otlp_ingest.grpc.host ?? "127.0.0.1";
+  const grpcPort = status?.otlp_ingest.grpc.port ?? 4317;
+  const grpcDisplayHost =
+    grpcHost === "0.0.0.0" || grpcHost === "::"
+      ? typeof window !== "undefined"
+        ? window.location.hostname
+        : "127.0.0.1"
+      : grpcHost;
+  const otlpGrpcEndpoint = `${grpcDisplayHost}:${grpcPort}`;
+  const otlpIngestSnippet = `# OpenTelemetry Python SDK (OTLP/HTTP)
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
+from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
 
-exporter = OTLPSpanExporter(
-    endpoint="${otlpIngestUrl}",
-    headers={"Authorization": "Bearer mg_your_key"},
-)
+headers = {"Authorization": "Bearer mg_your_key"}
+OTLPSpanExporter(endpoint="${otlpIngestUrl}", headers=headers)
+OTLPLogExporter(endpoint="${otlpLogsUrl}", headers=headers)
+OTLPMetricExporter(endpoint="${otlpMetricsUrl}", headers=headers)
 
-# OpenTelemetry Collector
+# OpenTelemetry Collector (gRPC or HTTP)
 exporters:
+  otlp/modelguard:
+    endpoint: ${otlpGrpcEndpoint}
+    headers:
+      authorization: "Bearer mg_your_key"
   otlphttp/modelguard:
     traces_endpoint: ${otlpIngestUrl}
+    logs_endpoint: ${otlpLogsUrl}
+    metrics_endpoint: ${otlpMetricsUrl}
     headers:
       Authorization: "Bearer mg_your_key"`;
 
@@ -379,10 +398,10 @@ python backend/scripts/import_falco_alerts.py falco_alerts.jsonl \\
             <div className="card integration-panel">
               <div className="card-head">
                 <div>
-                  <h2>{t("OTLP/HTTP trace ingestion")}</h2>
+                  <h2>{t("OTLP trace, log and metric ingestion")}</h2>
                   <p className="card-sub">
                     {t(
-                      "Point any OpenTelemetry exporter at this endpoint; LLM spans become traces and tool spans become audit events.",
+                      "Point any OpenTelemetry exporter at these endpoints; LLM spans become traces, tool spans and logs become audit events, and metrics are stored as time series.",
                     )}
                   </p>
                 </div>
@@ -404,10 +423,34 @@ python backend/scripts/import_falco_alerts.py falco_alerts.jsonl \\
                 </button>
               </div>
 
+              <div className="detail-row">
+                <span className="muted">{t("OTLP logs endpoint")}</span>
+                <span className="mono">{otlpLogsUrl}</span>
+              </div>
+              <div className="detail-row">
+                <span className="muted">{t("OTLP metrics endpoint")}</span>
+                <span className="mono">{otlpMetricsUrl}</span>
+              </div>
+              <div className="detail-row">
+                <span className="muted">{t("OTLP/gRPC endpoint")}</span>
+                <span className="mono">{otlpGrpcEndpoint}</span>
+                <Badge tone={status.otlp_ingest.grpc.enabled ? "success" : "muted"}>
+                  {status.otlp_ingest.grpc.enabled ? t("gRPC enabled") : t("gRPC disabled")}
+                </Badge>
+              </div>
+
               <div className="mini-stats">
                 <div className="mini-stat">
                   <span className="mini-stat-value">{status.otlp_ingest.traces}</span>
                   <span className="mini-stat-label">{t("OTLP traces")}</span>
+                </div>
+                <div className="mini-stat">
+                  <span className="mini-stat-value">{status.otlp_ingest.logs}</span>
+                  <span className="mini-stat-label">{t("OTLP log records")}</span>
+                </div>
+                <div className="mini-stat">
+                  <span className="mini-stat-value">{status.otlp_ingest.metrics}</span>
+                  <span className="mini-stat-label">{t("OTLP metric points")}</span>
                 </div>
                 <div className="mini-stat">
                   <span className="mini-stat-value">
@@ -430,7 +473,7 @@ python backend/scripts/import_falco_alerts.py falco_alerts.jsonl \\
                 </Badge>
               </div>
 
-              <CodeBlock code={otlpIngestSnippet} language="bash" maxHeight={280} />
+              <CodeBlock code={otlpIngestSnippet} language="bash" maxHeight={360} />
               <Link to="/traces?source=otlp" className="back-link">
                 {t("View OTLP traces")} <ArrowRight size={13} />
               </Link>
@@ -457,6 +500,26 @@ python backend/scripts/import_falco_alerts.py falco_alerts.jsonl \\
                 <div className="detail-row">
                   <span className="muted">{t("Session correlation")}</span>
                   <span>{t("session.id or gen_ai.conversation.id groups spans into one session.")}</span>
+                </div>
+                <div className="detail-row">
+                  <span className="muted">{t("Log mapping")}</span>
+                  <span>
+                    {t(
+                      "Tool logs become tool.executed / tool.failed audit events; other records are stored as log.record with their severity.",
+                    )}
+                  </span>
+                </div>
+                <div className="detail-row">
+                  <span className="muted">{t("Metric mapping")}</span>
+                  <span>
+                    {t(
+                      "Gauge, sum, histogram, exponential histogram and summary points are stored with resource and attributes.",
+                    )}
+                  </span>
+                </div>
+                <div className="detail-row">
+                  <span className="muted">{t("Transport")}</span>
+                  <span className="mono">HTTP/JSON · HTTP/protobuf · gRPC</span>
                 </div>
                 <div className="detail-row">
                   <span className="muted">{t("Payload formats")}</span>
