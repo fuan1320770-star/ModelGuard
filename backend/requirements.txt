@@ -9,3 +9,4 @@ python-dotenv>=1.0,<2.0
 alembic>=1.16,<2.0
 psycopg[binary]>=3.2,<4.0
 reportlab>=4.2,<5.0
+opentelemetry-proto>=1.27,<2.0

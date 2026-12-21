@@ -12,6 +12,7 @@ from . import (
     jobs,
     keys,
     notifications,
+    otlp,
     overview,
     probe_runs,
     prompt_experiments,
@@ -44,4 +45,5 @@ api_router.include_router(prompt_experiments.router)
 api_router.include_router(skill_events.router)
 api_router.include_router(notifications.router)
 api_router.include_router(integrations.router)
+api_router.include_router(otlp.router)
 api_router.include_router(demo.router)

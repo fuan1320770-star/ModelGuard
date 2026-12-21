@@ -10,6 +10,7 @@
 | vLLM / 其他模型服务 | 在 **Model gateway** 注册为 `OpenAI-compatible` Provider | 不需要 |
 | LiteLLM | LiteLLM 的 `api_base` 指向 ModelGuard，或把 LiteLLM 配成上游 Provider；或配置回调把 LiteLLM 直连调用上报 ModelGuard（见第 8 节） | 只改配置 / 挂一个回调 |
 | Langfuse / OpenTelemetry | 设置 `MODELGUARD_LANGFUSE_HOST` 或 `MODELGUARD_OTLP_ENDPOINT`，Trace 自动以 OTLP 导出（见第 7 节） | 只改环境变量 |
+| 任意 OpenTelemetry 平台 / Collector | 将 traces exporter 指向 `http://<modelguard>:8000/v1/traces`，携带 `mg_` 网关密钥（见 7.4） | 只改 exporter 配置 |
 | Garak | 扫描完成后导入 `report.jsonl`（API / CLI / 控制台上传，见第 9 节） | 不需要改业务代码 |
 | DeepEval | 评估完成后导入 EvaluationResult JSON（API / CLI / 控制台上传，见第 10 节） | 不需要改业务代码 |
 | Falco | Falco 告警 JSON / JSONL POST 到 `/api/integrations/falco/alerts`，或通过 `import_falco_alerts.py` CLI / 控制台上传（见第 11 节） | 不需要改业务代码（Falco 侧配置 `program_output` Webhook） |
@@ -280,6 +281,58 @@ MODELGUARD_OTLP_ENDPOINT=http://127.0.0.1:4318/v1/traces uvicorn app.main:app
 ```
 
 自动化测试 `backend/tests/test_integrations.py` 使用 `httpx.MockTransport` 覆盖了成功、503 重试、永久失败与重新入队。
+
+### 7.4 OTLP/HTTP 入站接收（其他平台接入）
+
+适用于 Dify、Coze、n8n、LangGraph、AutoGen、自研 Agent 或任何已经接入 OpenTelemetry 的平台。平台只需把 OTLP traces exporter 指向 ModelGuard，不需要改业务代码或写 ModelGuard 专用适配器。
+
+```http
+POST /v1/traces
+Authorization: Bearer mg_xxx        # 默认必需；也支持 X-API-Key
+Content-Type: application/json     # 或 application/x-protobuf
+```
+
+Python OpenTelemetry SDK 示例：
+
+```python
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+
+exporter = OTLPSpanExporter(
+    endpoint="http://modelguard:8000/v1/traces",
+    headers={"Authorization": "Bearer mg_your_key"},
+)
+```
+
+OpenTelemetry Collector 示例：
+
+```yaml
+exporters:
+  otlphttp/modelguard:
+    traces_endpoint: http://modelguard:8000/v1/traces
+    headers:
+      Authorization: "Bearer mg_your_key"
+```
+
+映射规则：
+
+- `gen_ai.*` / `llm.*` 模型 Span 生成 `source="otlp"` 的 Trace，映射模型、Provider、Token、延迟、状态、输入输出和成本；`gen_ai.request.model` 与 `gen_ai.response.model` 分别写入 requested/model。
+- `gen_ai.operation.name=execute_tool` 或带 `gen_ai.tool.name` / `tool.name` 的 Span 生成 `tool.executed` / `tool.failed` 审计事件，参数与结果进入事件 detail，并参与审计规则与发现生成。
+- `session.id`、`gen_ai.conversation.id`、`langfuse.session.id` 用于会话归并；缺失时使用 `otlp-<traceId 前 16 位>`。
+- 不含任何 LLM 属性的 Trace 组会回退到根 Span 生成一条调用记录，并把 Span 名作为模型/操作名，避免通用 Agent Span 被丢弃。
+- 幂等键为 `<traceId>:<spanId>`，重复上报不会生成重复 Trace 或审计事件；工具 Span 同时按 OTLP Span 幂等键去重。
+- 支持 JSON 与 protobuf 两种 OTLP/HTTP 编码；暂不支持 OTLP/gRPC 与 Logs/Metrics 入站。
+
+配置项：
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `MODELGUARD_OTLP_INGEST_ENABLED` | `true` | 是否开放 `/v1/traces` |
+| `MODELGUARD_OTLP_INGEST_REQUIRE_AUTH` | `true` | 是否要求 `mg_` 网关密钥；本地调试可关闭 |
+| `MODELGUARD_OTLP_INGEST_MAX_SPANS` | `5000` | 单请求最大 Span 数 |
+| `MODELGUARD_OTLP_INGEST_MAX_BODY_BYTES` | `20000000` | 单请求最大字节数 |
+| `MODELGUARD_OTLP_INGEST_WORKSPACE_ID` | `ws_default` | 未带 `X-ModelGuard-Workspace` 时的默认工作空间 |
+
+控制台「集成」页新增 OTLP/HTTP 入站卡片，可直接复制 exporter 地址和鉴权示例；`GET /api/integrations` 的 `otlp_ingest` 字段返回启用状态、鉴权要求、已接收 Trace 数与最近接收时间。
 
 ## 8. LiteLLM 日志回调采集
 

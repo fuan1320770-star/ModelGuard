@@ -454,6 +454,13 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 - **中英文一致性**：补齐探针详情页与 Prompt / Skill 页面主要文案、状态、四层门禁名称、报告字段与上传提示的中文翻译；资产类型、状态、门禁层名称不再直接显示英文枚举。模型名、Provider 名、策略键等业务数据仍按原值展示。
 - **验证**：全量 174 个 pytest 用例通过（未配置 PostgreSQL 时 165 通过、9 跳过），Ruff lint / format 通过；`npm run check`（ESLint、TypeScript、Vitest 13 个用例、生产构建）通过；在运行中的 8000 服务实测 PDF 接口返回 `%PDF-1.4` 文件，控制台文件选择器可识别多文件并显示文件清单。
 
+### 9.16 OTLP/HTTP 入站接收
+
+- **协议入口**：新增 `POST /v1/traces`，同时支持 OTLP/HTTP JSON 与 protobuf `ExportTraceServiceRequest`；使用 `mg_` 网关密钥鉴权，默认单请求最多 5000 Span、20 MB，可通过 `MODELGUARD_OTLP_INGEST_*` 调整。响应遵循 OTLP `partialSuccess` 结构，并附带 `X-ModelGuard-Traces-Created` / `X-ModelGuard-Events-Created` 计数。
+- **Span 映射**：`gen_ai.*` / `llm.*` 模型 Span 生成 `source="otlp"` 的 Trace，映射 requested/response model、Provider、Token、延迟、状态、输入输出与成本；`execute_tool` 或带工具属性的 Span 生成 `tool.executed` / `tool.failed` 审计事件，参数与结果进入 detail 并参与审计规则；`session.id` / `gen_ai.conversation.id` 合并会话。没有 LLM 属性的 Trace 组回退到根 Span，避免通用 Agent Span 被丢弃。幂等键为 `<traceId>:<spanId>`，重复上报不产生重复 Trace / 审计事件。
+- **控制台与文档**：集成页新增 OTLP/HTTP 入站卡片，展示接收地址、鉴权要求、已接收 Trace 数、最近接收时间、单请求上限和 Python SDK / Collector 配置片段；`GET /api/integrations` 增加 `otlp_ingest` 状态。`docs/INTEGRATION.md` 新增 7.4 节，`.env.example` 同步入站配置项。
+- **自动化测试**：新增 `tests/test_otlp_ingest.py`（3 个用例）覆盖 JSON 模型 / 工具 Span 映射与审计、鉴权、幂等重放、无 LLM 属性的根 Span 回退、protobuf 入站与响应解析。全量 177 个 pytest 用例通过（未配置 PostgreSQL 时 168 通过、9 跳过），Ruff lint / format 通过；`npm run check`（ESLint、TypeScript、Vitest 13 个用例、生产构建）通过。
+
 ## 10. 未完成事项与依赖条件
 
 | 事项 | 未完成原因 | 需要的条件 |

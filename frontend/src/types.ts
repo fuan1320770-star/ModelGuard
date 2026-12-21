@@ -1091,6 +1091,14 @@ export interface IntegrationStatus {
     traces: number;
     last_ingested_at: string | null;
   };
+  otlp_ingest: {
+    enabled: boolean;
+    ingest_path: string;
+    require_auth: boolean;
+    max_spans: number;
+    traces: number;
+    last_ingested_at: string | null;
+  };
   garak: {
     enabled: boolean;
     import_path: string;

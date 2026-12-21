@@ -168,6 +168,21 @@ export function IntegrationsPage() {
 
   const origin = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:8000";
   const ingestUrl = `${origin}${status?.litellm.ingest_path ?? "/api/integrations/litellm/logs"}`;
+  const otlpIngestUrl = `${origin}${status?.otlp_ingest.ingest_path ?? "/v1/traces"}`;
+  const otlpIngestSnippet = `# OpenTelemetry Python SDK
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+
+exporter = OTLPSpanExporter(
+    endpoint="${otlpIngestUrl}",
+    headers={"Authorization": "Bearer mg_your_key"},
+)
+
+# OpenTelemetry Collector
+exporters:
+  otlphttp/modelguard:
+    traces_endpoint: ${otlpIngestUrl}
+    headers:
+      Authorization: "Bearer mg_your_key"`;
 
   const otlpSnippet = `# Langfuse (Cloud or self-hosted) — OTLP/HTTP JSON export
 MODELGUARD_LANGFUSE_HOST=https://cloud.langfuse.com
@@ -357,6 +372,101 @@ python backend/scripts/import_falco_alerts.py falco_alerts.jsonl \\
               <Link to="/traces?source=litellm" className="back-link">
                 {t("View LiteLLM traces")} <ArrowRight size={13} />
               </Link>
+            </div>
+          </div>
+
+          <div className="integration-grid">
+            <div className="card integration-panel">
+              <div className="card-head">
+                <div>
+                  <h2>{t("OTLP/HTTP trace ingestion")}</h2>
+                  <p className="card-sub">
+                    {t(
+                      "Point any OpenTelemetry exporter at this endpoint; LLM spans become traces and tool spans become audit events.",
+                    )}
+                  </p>
+                </div>
+                <Badge tone={status.otlp_ingest.enabled ? "success" : "muted"} dot>
+                  {status.otlp_ingest.enabled ? t("Enabled") : t("Disabled")}
+                </Badge>
+              </div>
+
+              <div className="gateway-banner">
+                <div className="gateway-banner-icon">
+                  <Plug size={18} />
+                </div>
+                <div>
+                  <strong>{t("OTLP traces endpoint")}</strong>
+                  <span className="mono">{otlpIngestUrl}</span>
+                </div>
+                <button className="btn btn-ghost btn-sm" onClick={() => copy(otlpIngestUrl)}>
+                  <Copy size={13} /> {t("Copy")}
+                </button>
+              </div>
+
+              <div className="mini-stats">
+                <div className="mini-stat">
+                  <span className="mini-stat-value">{status.otlp_ingest.traces}</span>
+                  <span className="mini-stat-label">{t("OTLP traces")}</span>
+                </div>
+                <div className="mini-stat">
+                  <span className="mini-stat-value">
+                    {status.otlp_ingest.last_ingested_at
+                      ? relativeTime(status.otlp_ingest.last_ingested_at)
+                      : t("Never")}
+                  </span>
+                  <span className="mini-stat-label">{t("Last ingested")}</span>
+                </div>
+                <div className="mini-stat">
+                  <span className="mini-stat-value">{status.otlp_ingest.max_spans}</span>
+                  <span className="mini-stat-label">{t("Max spans / request")}</span>
+                </div>
+              </div>
+
+              <div className="detail-row">
+                <span className="muted">{t("Authentication")}</span>
+                <Badge tone={status.otlp_ingest.require_auth ? "warning" : "muted"}>
+                  {status.otlp_ingest.require_auth ? t("Gateway key required") : t("Optional")}
+                </Badge>
+              </div>
+
+              <CodeBlock code={otlpIngestSnippet} language="bash" maxHeight={280} />
+              <Link to="/traces?source=otlp" className="back-link">
+                {t("View OTLP traces")} <ArrowRight size={13} />
+              </Link>
+            </div>
+            <div className="card integration-panel">
+              <div className="card-head">
+                <div>
+                  <h2>{t("OTLP span mapping")}</h2>
+                  <p className="card-sub">
+                    {t("No platform-specific code is required for standard OpenTelemetry spans.")}
+                  </p>
+                </div>
+                <Badge tone="info">OTLP</Badge>
+              </div>
+              <div className="integration-detail">
+                <div className="detail-row">
+                  <span className="muted">{t("Model spans")}</span>
+                  <span>{t("gen_ai.* / llm.* attributes become traces with model, tokens, latency and status.")}</span>
+                </div>
+                <div className="detail-row">
+                  <span className="muted">{t("Tool spans")}</span>
+                  <span>{t("execute_tool spans become tool.executed / tool.failed audit events.")}</span>
+                </div>
+                <div className="detail-row">
+                  <span className="muted">{t("Session correlation")}</span>
+                  <span>{t("session.id or gen_ai.conversation.id groups spans into one session.")}</span>
+                </div>
+                <div className="detail-row">
+                  <span className="muted">{t("Payload formats")}</span>
+                  <span className="mono">application/json · application/x-protobuf</span>
+                </div>
+                <div className="detail-row">
+                  <span className="muted">{t("Authentication header")}</span>
+                  <span className="mono">Authorization: Bearer mg_…</span>
+                </div>
+              </div>
             </div>
           </div>
 

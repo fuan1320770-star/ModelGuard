@@ -93,6 +93,13 @@ class Settings(BaseSettings):
     otlp_export_batch_size: int = 50
     otlp_max_attempts: int = 5
     otlp_retry_seconds: float = 10.0
+    # Inbound OTLP/HTTP ingestion: any platform with an OpenTelemetry exporter can
+    # point its traces endpoint at http://modelguard:8000/v1/traces.
+    otlp_ingest_enabled: bool = True
+    otlp_ingest_require_auth: bool = True
+    otlp_ingest_max_spans: int = 5000
+    otlp_ingest_max_body_bytes: int = 20_000_000
+    otlp_ingest_workspace_id: str = "ws_default"
     # Langfuse shortcuts: langfuse_host derives the endpoint and the key pair adds Basic auth.
     langfuse_host: str = ""
     langfuse_public_key: str = ""

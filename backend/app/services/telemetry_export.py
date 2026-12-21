@@ -352,6 +352,8 @@ def integration_status(db: Session, settings: Settings) -> dict[str, Any]:
     )
     litellm_traces = db.scalar(select(func.count()).select_from(Trace).where(Trace.source == "litellm")) or 0
     last_litellm = db.scalar(select(func.max(Trace.created_at)).where(Trace.source == "litellm"))
+    otlp_traces = db.scalar(select(func.count()).select_from(Trace).where(Trace.source == "otlp")) or 0
+    last_otlp = db.scalar(select(func.max(Trace.created_at)).where(Trace.source == "otlp"))
     endpoint = settings.resolved_otlp_endpoint
     return {
         "otlp": {
@@ -370,6 +372,14 @@ def integration_status(db: Session, settings: Settings) -> dict[str, Any]:
             "ingest_path": "/api/integrations/litellm/logs",
             "traces": int(litellm_traces),
             "last_ingested_at": iso(last_litellm),
+        },
+        "otlp_ingest": {
+            "enabled": settings.otlp_ingest_enabled,
+            "ingest_path": "/v1/traces",
+            "require_auth": settings.otlp_ingest_require_auth,
+            "max_spans": settings.otlp_ingest_max_spans,
+            "traces": int(otlp_traces),
+            "last_ingested_at": iso(last_otlp),
         },
     }
 

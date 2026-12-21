@@ -1282,6 +1282,28 @@ const ZH: Record<string, string> = {
   "{total}/{total} safe": "{total}/{total} 安全",
   "{vulnerable} of {total} attacks met their objective": "{vulnerable}/{total} 个攻击达成目标",
   "{vulnerable}/{total} vulnerable": "{vulnerable}/{total} 存在漏洞",
+  "Authentication header": "鉴权请求头",
+  "Gateway key required": "需要网关密钥",
+  "Max spans / request": "单请求最大 Span 数",
+  "Model spans": "模型 Span",
+  "No platform-specific code is required for standard OpenTelemetry spans.":
+    "标准 OpenTelemetry Span 无需任何平台专用代码。",
+  "OTLP span mapping": "OTLP Span 映射",
+  "OTLP traces": "OTLP 调用",
+  "OTLP traces endpoint": "OTLP 调用接收地址",
+  "OTLP/HTTP trace ingestion": "OTLP/HTTP 调用入站",
+  Optional: "可选",
+  "Payload formats": "请求格式",
+  "Point any OpenTelemetry exporter at this endpoint; LLM spans become traces and tool spans become audit events.":
+    "将任意 OpenTelemetry exporter 指向该地址：LLM Span 转为调用记录，工具 Span 转为审计事件。",
+  "Tool spans": "工具 Span",
+  "View OTLP traces": "查看 OTLP 调用",
+  "execute_tool spans become tool.executed / tool.failed audit events.":
+    "execute_tool Span 转为 tool.executed / tool.failed 审计事件。",
+  "gen_ai.* / llm.* attributes become traces with model, tokens, latency and status.":
+    "gen_ai.* / llm.* 属性转为包含模型、Token、延迟和状态的调用记录。",
+  "session.id or gen_ai.conversation.id groups spans into one session.":
+    "session.id 或 gen_ai.conversation.id 会把 Span 归入同一会话。",
 };
 
 export const MESSAGES: Record<Language, Record<string, string>> = {
