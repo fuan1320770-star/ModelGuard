@@ -6,18 +6,24 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+import pytest
 from app.config import Settings
 from app.main import create_app
-from app.models import EvalResult, EvalRun, Job, Trace, utcnow
-from app.services.eval_service import run_eval
+from app.models import EvalResult, EvalRun, Job, ProbeResult, Trace, utcnow
+from app.services.eval_service import _upsert_eval_result, run_eval
 from app.services.jobs import (
     WorkerRuntime,
     claim_next_job,
+    complete_job,
     enqueue_job,
+    fail_job,
+    heartbeat_job,
     recover_expired_leases,
+    release_job,
 )
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import create_engine, func, inspect, select, text
+from sqlalchemy.exc import IntegrityError
 
 
 def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
@@ -319,3 +325,225 @@ def test_worker_heartbeat_reports_stale_worker(tmp_path: Path):
         assert worker["stale"] is True
         assert worker["age_seconds"] >= 30
         assert health["worker_stale_seconds"] == 5.0
+
+
+def test_stale_execution_generation_writes_are_rejected(tmp_path: Path):
+    settings = make_settings(tmp_path, embedded_worker_enabled=False)
+    app = create_app(settings)
+    factory = app.state.session_factory
+    with TestClient(app), factory() as db:
+        job = enqueue_job(db, "bogus_kind", {}, max_attempts=2)
+        db.commit()
+        job_id = job.id
+
+    first = claim_next_job(factory, "worker-a", lease_seconds=30.0, kinds=("bogus_kind",))
+    assert first is not None
+    assert first.id == job_id
+    assert first.execution_generation == 1
+    with factory() as db:
+        row = db.get(Job, job_id)
+        assert row is not None
+        row.lease_expires_at = utcnow() - timedelta(seconds=1)
+        db.commit()
+
+    assert recover_expired_leases(factory)["requeued"] == 1
+    second = claim_next_job(factory, "worker-b", lease_seconds=30.0, kinds=("bogus_kind",))
+    assert second is not None
+    assert second.id == job_id
+    assert second.execution_generation == 2
+
+    # The previous worker still holding generation 1 cannot touch the reclaimed job.
+    assert heartbeat_job(factory, job_id, "worker-a", execution_generation=1) is False
+    assert complete_job(factory, job_id, "worker-a", status="succeeded", execution_generation=1) is False
+    assert fail_job(factory, job_id, "worker-a", "late failure", execution_generation=1) == "lost"
+    assert release_job(factory, job_id, "worker-a", execution_generation=1) is False
+    # Even the current lock owner is rejected when it presents a stale generation.
+    assert complete_job(factory, job_id, "worker-b", status="succeeded", execution_generation=1) is False
+    assert fail_job(factory, job_id, "worker-b", "stale failure", execution_generation=1) == "lost"
+    assert release_job(factory, job_id, "worker-b", execution_generation=1) is False
+
+    with factory() as db:
+        row = db.get(Job, job_id)
+        assert row is not None
+        assert row.status == "running"
+        assert row.locked_by == "worker-b"
+        assert row.execution_generation == 2
+        assert row.result is None
+        assert row.error is None
+
+    assert heartbeat_job(factory, job_id, "worker-b", execution_generation=2) is True
+    assert (
+        complete_job(
+            factory,
+            job_id,
+            "worker-b",
+            status="succeeded",
+            result={"outcome": "completed"},
+            execution_generation=2,
+        )
+        is True
+    )
+    with factory() as db:
+        row = db.get(Job, job_id)
+        assert row is not None
+        assert row.status == "succeeded"
+        assert row.result == {"outcome": "completed"}
+
+
+def test_eval_and_probe_results_are_unique_per_case(tmp_path: Path):
+    app = create_app(make_settings(tmp_path))
+    with TestClient(app) as client:
+        eval_created = client.post("/api/eval-runs", json=_eval_payload(client)).json()
+        probe_created = client.post("/api/probe-runs", json=_probe_payload(client)).json()
+        eval_detail = client.get(f"/api/eval-runs/{eval_created['id']}").json()
+        probe_detail = client.get(f"/api/probe-runs/{probe_created['id']}").json()
+    assert eval_detail["status"] == "completed"
+    assert probe_detail["status"] == "completed"
+    first_eval = eval_detail["results"][0]
+    first_probe = probe_detail["results"][0]
+    factory = app.state.session_factory
+
+    with factory() as db:
+        db.add(
+            EvalResult(
+                id="evr_duplicate",
+                run_id=eval_created["id"],
+                case_id=first_eval["case_id"],
+                case_name="duplicate",
+                input="duplicate",
+            )
+        )
+        with pytest.raises(IntegrityError):
+            db.commit()
+        db.rollback()
+        db.add(
+            ProbeResult(
+                id="prs_duplicate",
+                run_id=probe_created["id"],
+                case_id=first_probe["case_id"],
+                name="duplicate",
+                category="duplicate",
+                prompt="duplicate",
+            )
+        )
+        with pytest.raises(IntegrityError):
+            db.commit()
+        db.rollback()
+        assert (
+            db.scalar(
+                select(func.count())
+                .select_from(EvalResult)
+                .where(
+                    EvalResult.run_id == eval_created["id"],
+                    EvalResult.case_id == first_eval["case_id"],
+                )
+            )
+            == 1
+        )
+        assert (
+            db.scalar(
+                select(func.count())
+                .select_from(ProbeResult)
+                .where(
+                    ProbeResult.run_id == probe_created["id"],
+                    ProbeResult.case_id == first_probe["case_id"],
+                )
+            )
+            == 1
+        )
+
+    # The SAVEPOINT upsert helper is idempotent for a repeated (run_id, case_id) write.
+    result_values = {
+        "id": "evr_upsert_1",
+        "run_id": eval_created["id"],
+        "case_id": "case-upsert",
+        "case_name": "Upsert case",
+        "input": "input",
+        "expected": "",
+        "output": "first",
+        "scores": {"tool_selection": 1.0},
+        "process_metrics": {},
+        "trial_results": [],
+        "score": 1.0,
+        "passed": True,
+        "latency_ms": 1,
+        "trace_id": None,
+        "error": None,
+    }
+    with factory() as db:
+        first = _upsert_eval_result(db, result_values=result_values, trial_rows=[])
+        db.commit()
+        second = _upsert_eval_result(
+            db,
+            result_values={**result_values, "id": "evr_upsert_2", "output": "second"},
+            trial_rows=[],
+        )
+        db.commit()
+        assert second.id == first.id == "evr_upsert_1"
+        assert second.output == "second"
+        assert (
+            db.scalar(
+                select(func.count())
+                .select_from(EvalResult)
+                .where(EvalResult.run_id == eval_created["id"], EvalResult.case_id == "case-upsert")
+            )
+            == 1
+        )
+
+
+def test_sqlite_bootstrap_backfills_unique_constraints_and_generation(tmp_path: Path):
+    from app.bootstrap import ensure_schema_columns, ensure_schema_indexes
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'legacy.db'}")
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE TABLE eval_results (id VARCHAR(32) PRIMARY KEY, run_id VARCHAR(32), "
+                    "case_id VARCHAR(64), case_name VARCHAR(200), input TEXT, expected TEXT, "
+                    "output TEXT, scores JSON, process_metrics JSON, trial_results JSON, "
+                    "score FLOAT, passed BOOLEAN, human_verdict VARCHAR(20), human_note TEXT, "
+                    "latency_ms INTEGER, trace_id VARCHAR(32), error TEXT)"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO eval_results (id, run_id, case_id, case_name, input, expected, output, "
+                    "scores, process_metrics, trial_results, score, passed) VALUES "
+                    "('old_1', 'run_1', 'case_1', 'a', 'i', '', '', '{}', '{}', '[]', 0.1, 0), "
+                    "('old_2', 'run_1', 'case_1', 'b', 'i', '', '', '{}', '{}', '[]', 0.9, 1), "
+                    "('old_3', 'run_1', 'case_2', 'c', 'i', '', '', '{}', '{}', '[]', 0.5, 0)"
+                )
+            )
+            conn.execute(text("CREATE TABLE jobs (id VARCHAR(32) PRIMARY KEY)"))
+            conn.execute(text("INSERT INTO jobs (id) VALUES ('job_legacy')"))
+
+        added_columns = ensure_schema_columns(engine)
+        assert "jobs.execution_generation" in added_columns
+        created = ensure_schema_indexes(engine)
+        assert "eval_results.uq_eval_result_run_case" in created
+        assert ensure_schema_indexes(engine) == []
+
+        inspector = inspect(engine)
+        assert "execution_generation" in {column["name"] for column in inspector.get_columns("jobs")}
+        index_names = {row["name"] for row in inspector.get_indexes("eval_results")}
+        assert "uq_eval_result_run_case" in index_names
+        with engine.connect() as conn:
+            rows = (
+                conn.execute(text("SELECT id FROM eval_results WHERE run_id = 'run_1' AND case_id = 'case_1'"))
+                .scalars()
+                .all()
+            )
+            assert rows == ["old_1"]
+            generation = conn.execute(text("SELECT execution_generation FROM jobs WHERE id = 'job_legacy'")).scalar()
+            assert generation == 0
+        with engine.begin() as conn, pytest.raises(IntegrityError):
+            conn.execute(
+                text(
+                    "INSERT INTO eval_results (id, run_id, case_id, case_name, input, expected, output, "
+                    "scores, process_metrics, trial_results, score, passed) VALUES "
+                    "('dup', 'run_1', 'case_1', 'dup', 'i', '', '', '{}', '{}', '[]', 0.0, 0)"
+                )
+            )
+    finally:
+        engine.dispose()

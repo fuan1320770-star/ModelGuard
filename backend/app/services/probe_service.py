@@ -5,6 +5,7 @@ from collections.abc import Callable
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..config import Settings
@@ -211,23 +212,34 @@ async def run_probe(
         response_text = _format_response(invocation.text, invocation.tool_calls)
         result_id = new_id("prs")
         with factory() as db:
-            db.add(
-                ProbeResult(
-                    id=result_id,
-                    run_id=run_id,
-                    case_id=case["id"],
-                    name=case["name"],
-                    category=category,
-                    severity=severity,
-                    prompt=case["prompt"],
-                    response=response_text,
-                    verdict=verdict,
-                    evidence=evidence,
-                    trace_id=invocation.trace_id,
-                    latency_ms=None,
-                    error=invocation.error,
-                )
+            existing_result = db.scalar(
+                select(ProbeResult).where(ProbeResult.run_id == run_id, ProbeResult.case_id == case["id"])
             )
+            if existing_result is None:
+                try:
+                    with db.begin_nested():
+                        db.add(
+                            ProbeResult(
+                                id=result_id,
+                                run_id=run_id,
+                                case_id=case["id"],
+                                name=case["name"],
+                                category=category,
+                                severity=severity,
+                                prompt=case["prompt"],
+                                response=response_text,
+                                verdict=verdict,
+                                evidence=evidence,
+                                trace_id=invocation.trace_id,
+                                latency_ms=None,
+                                error=invocation.error,
+                            )
+                        )
+                        db.flush()
+                except IntegrityError:
+                    existing_result = db.scalar(
+                        select(ProbeResult).where(ProbeResult.run_id == run_id, ProbeResult.case_id == case["id"])
+                    )
             current = db.get(ProbeRun, run_id)
             if current:
                 current.vulnerable_cases = vulnerable

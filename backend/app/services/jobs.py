@@ -61,6 +61,7 @@ def _claim(db: Session, job: Job, worker_id: str, lease_seconds: float, now: dat
     job.status = "running"
     job.locked_by = worker_id
     job.attempts = int(job.attempts or 0) + 1
+    job.execution_generation = int(job.execution_generation or 0) + 1
     job.started_at = job.started_at or now
     job.lease_expires_at = now + timedelta(seconds=lease_seconds)
 
@@ -119,19 +120,28 @@ def claim_job_by_id(
         return job
 
 
+def _claim_conditions(job_id: str, worker_id: str, execution_generation: int | None) -> list[Any]:
+    conditions: list[Any] = [Job.id == job_id, Job.status == "running", Job.locked_by == worker_id]
+    if execution_generation is not None:
+        conditions.append(Job.execution_generation == execution_generation)
+    return conditions
+
+
 def heartbeat_job(
     factory: sessionmaker[Session],
     job_id: str,
     worker_id: str,
     *,
     lease_seconds: float = 120.0,
+    execution_generation: int | None = None,
 ) -> bool:
     now = utcnow()
     with factory() as db:
         result = db.execute(
             update(Job)
-            .where(Job.id == job_id, Job.status == "running", Job.locked_by == worker_id)
+            .where(*_claim_conditions(job_id, worker_id, execution_generation))
             .values(lease_expires_at=now + timedelta(seconds=lease_seconds))
+            .execution_options(synchronize_session=False)
         )
         db.commit()
         return bool(result.rowcount)
@@ -144,72 +154,107 @@ def complete_job(
     *,
     status: str = "succeeded",
     result: dict[str, Any] | None = None,
+    execution_generation: int | None = None,
 ) -> bool:
     now = utcnow()
     with factory() as db:
-        job = db.get(Job, job_id)
-        if job is None or job.status != "running" or job.locked_by != worker_id:
+        conditions = _claim_conditions(job_id, worker_id, execution_generation)
+        job = db.scalar(select(Job).where(*conditions))
+        if job is None:
             return False
-        job.status = status
-        job.result = result
-        job.finished_at = now
-        job.lease_expires_at = None
+        updated = db.execute(
+            update(Job)
+            .where(*conditions)
+            .values(status=status, result=result, finished_at=now, lease_expires_at=None)
+            .execution_options(synchronize_session=False)
+        )
+        if not updated.rowcount:
+            db.rollback()
+            return False
         if status == "cancelled":
             _mark_run_cancelled(db, job, now)
         db.commit()
         return True
 
 
-def fail_job(factory: sessionmaker[Session], job_id: str, worker_id: str, error: str) -> str:
+def fail_job(
+    factory: sessionmaker[Session],
+    job_id: str,
+    worker_id: str,
+    error: str,
+    *,
+    execution_generation: int | None = None,
+) -> str:
     now = utcnow()
     with factory() as db:
-        job = db.get(Job, job_id)
-        if job is None or job.status != "running" or job.locked_by != worker_id:
+        conditions = _claim_conditions(job_id, worker_id, execution_generation)
+        job = db.scalar(select(Job).where(*conditions))
+        if job is None:
             return "lost"
-        job.error = error[:4000]
+        values: dict[str, Any] = {"error": error[:4000]}
         if job.cancel_requested:
-            job.status = "cancelled"
-            job.finished_at = now
-            job.lease_expires_at = None
+            outcome = "cancelled"
+            values.update(status="cancelled", finished_at=now, lease_expires_at=None)
+        elif int(job.attempts or 0) < int(job.max_attempts or 1):
+            outcome = "retrying"
+            values.update(
+                status="pending",
+                locked_by=None,
+                lease_expires_at=None,
+                available_at=now + timedelta(seconds=min(60.0, 2.0 ** max(0, int(job.attempts or 1) - 1))),
+            )
+        else:
+            outcome = "failed"
+            values.update(status="failed", finished_at=now, lease_expires_at=None)
+        updated = db.execute(
+            update(Job).where(*conditions).values(**values).execution_options(synchronize_session=False)
+        )
+        if not updated.rowcount:
+            db.rollback()
+            return "lost"
+        if outcome == "cancelled":
             _mark_run_cancelled(db, job, now)
-            db.commit()
-            return "cancelled"
-        if int(job.attempts or 0) < int(job.max_attempts or 1):
-            job.status = "pending"
-            job.locked_by = None
-            job.lease_expires_at = None
-            job.available_at = now + timedelta(seconds=min(60.0, 2.0 ** max(0, int(job.attempts or 1) - 1)))
-            db.commit()
-            return "retrying"
-        job.status = "failed"
-        job.finished_at = now
-        job.lease_expires_at = None
-        _mark_run_failed(db, job, job.error, now)
+        elif outcome == "failed":
+            _mark_run_failed(db, job, values["error"], now)
         db.commit()
-        return "failed"
+        return outcome
 
 
-def release_job(factory: sessionmaker[Session], job_id: str, worker_id: str) -> bool:
+def release_job(
+    factory: sessionmaker[Session],
+    job_id: str,
+    worker_id: str,
+    *,
+    execution_generation: int | None = None,
+) -> bool:
     """Hand a claimed job back without finalizing it (graceful shutdown / lease loss)."""
     now = utcnow()
     with factory() as db:
-        job = db.get(Job, job_id)
-        if job is None or job.status != "running" or job.locked_by != worker_id:
+        conditions = _claim_conditions(job_id, worker_id, execution_generation)
+        job = db.scalar(select(Job).where(*conditions))
+        if job is None:
             return False
-        job.locked_by = None
-        job.lease_expires_at = None
+        values: dict[str, Any] = {"locked_by": None, "lease_expires_at": None}
+        outcome = "requeued"
         if job.cancel_requested:
-            job.status = "cancelled"
-            job.finished_at = now
-            _mark_run_cancelled(db, job, now)
+            outcome = "cancelled"
+            values.update(status="cancelled", finished_at=now)
         elif int(job.attempts or 0) < int(job.max_attempts or 1):
-            job.status = "pending"
-            job.available_at = now
+            values.update(status="pending", available_at=now)
         else:
-            job.status = "failed"
-            job.finished_at = now
-            job.error = job.error or "Job released after reaching max attempts"
-            _mark_run_failed(db, job, job.error, now)
+            outcome = "failed"
+            values.update(status="failed", finished_at=now)
+            values["error"] = job.error or "Job released after reaching max attempts"
+        updated = db.execute(
+            update(Job).where(*conditions).values(**values).execution_options(synchronize_session=False)
+        )
+        if not updated.rowcount:
+            db.rollback()
+            return False
+        if outcome == "cancelled":
+            _mark_run_cancelled(db, job, now)
+        elif outcome == "failed":
+            _mark_run_failed(db, job, values["error"], now)
         db.commit()
         return True
 
@@ -434,6 +479,7 @@ async def execute_claimed_job(
 ) -> str:
     """Run one claimed job with lease heartbeats, cancellation and crash-safe release."""
     lease_seconds = max(1.0, float(settings.worker_job_lease_seconds))
+    claimed_generation = int(job.execution_generation or 0)
     heartbeat_interval = max(0.2, min(lease_seconds / 3.0, float(settings.worker_heartbeat_interval_seconds)))
     lease_lost = False
     stop_heartbeat = asyncio.Event()
@@ -446,7 +492,14 @@ async def execute_claimed_job(
                 return
             except TimeoutError:
                 pass
-            ok = await asyncio.to_thread(heartbeat_job, factory, job.id, worker_id, lease_seconds=lease_seconds)
+            ok = await asyncio.to_thread(
+                heartbeat_job,
+                factory,
+                job.id,
+                worker_id,
+                lease_seconds=lease_seconds,
+                execution_generation=claimed_generation,
+            )
             if not ok:
                 lease_lost = True
                 return
@@ -476,11 +529,18 @@ async def execute_claimed_job(
         outcome = await handler(job, factory, settings, stop_reason)
     except asyncio.CancelledError:
         with suppress(Exception):
-            await asyncio.to_thread(release_job, factory, job.id, worker_id)
+            await asyncio.to_thread(release_job, factory, job.id, worker_id, execution_generation=claimed_generation)
         raise
     except Exception as exc:  # noqa: BLE001 - failed jobs are recorded and retried
         logger.exception("Job %s (%s) failed", job.id, job.kind)
-        return await asyncio.to_thread(fail_job, factory, job.id, worker_id, f"{type(exc).__name__}: {exc}")
+        return await asyncio.to_thread(
+            fail_job,
+            factory,
+            job.id,
+            worker_id,
+            f"{type(exc).__name__}: {exc}",
+            execution_generation=claimed_generation,
+        )
     else:
         status = _OUTCOME_STATUS.get(outcome)
         if status is not None:
@@ -491,10 +551,11 @@ async def execute_claimed_job(
                 worker_id,
                 status=status,
                 result={"outcome": outcome},
+                execution_generation=claimed_generation,
             )
             return status
         # "aborted" / lease lost / shutdown: hand the job back without finalizing it
-        await asyncio.to_thread(release_job, factory, job.id, worker_id)
+        await asyncio.to_thread(release_job, factory, job.id, worker_id, execution_generation=claimed_generation)
         return "released"
     finally:
         stop_heartbeat.set()

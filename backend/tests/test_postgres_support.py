@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-import psycopg
 import pytest
 from app.bootstrap import run_migrations
 from app.config import Settings
@@ -26,6 +25,8 @@ from app.services.leader import LeaderLock
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, func, inspect, select, text
 from sqlalchemy.engine import make_url
+
+psycopg = pytest.importorskip("psycopg")
 
 POSTGRES_URL = os.environ.get("MODELGUARD_TEST_POSTGRES_URL", "").strip()
 pytestmark = pytest.mark.skipif(not POSTGRES_URL, reason="MODELGUARD_TEST_POSTGRES_URL is not set")

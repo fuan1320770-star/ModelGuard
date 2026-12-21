@@ -428,6 +428,14 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 - **冒烟**：`smoke_test.py` 第 16 步更新发布流程并新增 7 项净检查（无门禁报告灰度阻断、四层门禁报告通过、报告不可变复用、带门禁灰度并冻结线上观察策略、金丝雀网关流量与 A/B 统计分母 / `N/A`、通过线上门禁 Promote、普通回滚后既有会话绑定保持与发布历史门禁证据），合并 `main` 的队列与 worker 检查后共 172 项检查；SQLite 全新数据目录与 PostgreSQL 16 + 2 个 API worker + 独立 worker 进程两种环境实跑全部通过。
 - **边界**：门禁与线上看板均在确定性 Mock 模型与本地构造流量上验证；真实模型行为、生产流量分布与人工 / 评测质量标签回流尚未接入，任务级线上指标在无标签时保持 `N/A`，不代表生产统计结论。
 
+### 9.14 Agent 过程评测升级与任务幂等加固（E1–E4）
+
+- **E1 底座加固（任务幂等与执行代数）**：`EvalResult` 与 `ProbeResult` 增加 `(run_id, case_id)` 唯一约束（`uq_eval_result_run_case` / `uq_probe_result_run_case`）；`jobs` 增加 `execution_generation`（非空、默认 0）。由于 0003 已被 Prompt/Skill 治理迁移占用，本阶段迁移为 `backend/alembic/versions/0004_eval_probe_uniqueness_and_job_generation.py`（`down_revision=0003`）：创建唯一约束前按 `(run_id, case_id)` 保留最早一行清理历史重复数据，并对 SQLite 使用 batch 模式。SQLite 启动路径由 `ensure_schema_columns` 补 `execution_generation` 默认值，`ensure_schema_indexes` 将旧库缺失的命名唯一约束落成同名唯一索引并先清理重复行。
+- **执行代数 fencing**：每次认领递增 `execution_generation`；`heartbeat_job` / `complete_job` / `fail_job` / `release_job` 接受认领时的代数，并以 `id + status=running + locked_by + execution_generation` 条件写入，旧 Worker 或过期代数的心跳、完成、失败与释放均被拒绝（`False` / `"lost"`），任务保持当前持有者状态；Worker 执行链路与 `job_public` 均透传代数。
+- **并发幂等落库**：`_upsert_eval_result` 与探针结果写入使用存在性检查 + `begin_nested()` SAVEPOINT 捕获 `IntegrityError`，租约接管竞态下重复写 `(run_id, case_id)` 或 `(run_id, case_id, trial_index)` 不再产生重复结果行，也不会污染 PostgreSQL 外层事务。
+- **无 psycopg 环境兼容**：`tests/test_postgres_support.py` 改为 `psycopg = pytest.importorskip("psycopg")`，未安装 `psycopg` 时该模块整体跳过而不是收集失败。
+- **E1 自动化测试**：`tests/test_jobs.py` 新增旧代数回写拒绝、`eval_results` / `probe_results` 唯一约束与 `_upsert_eval_result` 幂等、SQLite 旧库回填唯一约束 / 清理重复行 / 补执行代数默认值 3 个用例；全量 163 个 pytest 用例通过（未配置 PostgreSQL 时 154 通过、9 跳过），Ruff lint 与 format 检查通过。临时 PostgreSQL 16 验证 `0001→0004` 迁移升级成功，9 个 Postgres 集成用例中 8 个通过；既有 `test_gateway_40_concurrent_requests_on_postgres` 在本机当前负载下 p99 为 2.29–2.75s（阈值 2.0s，与 E1 改动无关的网关时延断言）未通过。
+
 真实 Langfuse / LiteLLM / MCP 运行时 / Falco / OpenHands 实例未在本机部署，因此上述相关验证使用 MockTransport、模拟告警、模拟容器配置与本地上报完成；真实部署步骤见 `docs/INTEGRATION.md` 第 7、8、12 节、`docs/TOOL_GOVERNANCE.md`、`docs/FALCO_INGESTION.md` 与 `docs/SANDBOX_CONSISTENCY.md`。
 
 ## 10. 未完成事项与依赖条件

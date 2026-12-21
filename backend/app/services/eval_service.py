@@ -9,6 +9,7 @@ from collections.abc import Callable
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..config import Settings
@@ -987,6 +988,65 @@ def _restored_trial_record(row: EvalTrialResult, trial_idx: int) -> dict[str, An
     }
 
 
+def _upsert_eval_result(
+    db: Session,
+    *,
+    result_values: dict[str, Any],
+    trial_rows: list[EvalTrialResult],
+) -> EvalResult:
+    """Idempotently persist one case result under concurrent lease takeover.
+
+    Existence checks cover the common path; a SAVEPOINT catches the unique constraint race
+    without poisoning the outer PostgreSQL transaction, and ``(run_id, case_id,
+    trial_index)`` trial rows are inserted the same way.
+    """
+    run_id = str(result_values["run_id"])
+    case_id = str(result_values["case_id"])
+    existing = db.scalar(
+        select(EvalResult)
+        .where(EvalResult.run_id == run_id, EvalResult.case_id == case_id)
+        .order_by(EvalResult.id)
+        .limit(1)
+    )
+    if existing is None:
+        try:
+            with db.begin_nested():
+                existing = EvalResult(**result_values)
+                db.add(existing)
+                db.flush()
+        except IntegrityError:
+            existing = db.scalar(
+                select(EvalResult)
+                .where(EvalResult.run_id == run_id, EvalResult.case_id == case_id)
+                .order_by(EvalResult.id)
+                .limit(1)
+            )
+    if existing is not None:
+        for key, value in result_values.items():
+            if key in ("id", "run_id", "case_id"):
+                continue
+            setattr(existing, key, value)
+    for row in trial_rows:
+        existing_trial = db.scalar(
+            select(EvalTrialResult).where(
+                EvalTrialResult.run_id == run_id,
+                EvalTrialResult.case_id == case_id,
+                EvalTrialResult.trial_index == row.trial_index,
+            )
+        )
+        if existing_trial is not None:
+            continue
+        try:
+            with db.begin_nested():
+                db.add(row)
+                db.flush()
+        except IntegrityError:
+            continue
+    db.flush()
+    assert existing is not None
+    return existing
+
+
 async def run_eval(
     run_id: str,
     factory: sessionmaker[Session],
@@ -1592,46 +1652,27 @@ async def run_eval(
                 metric_totals.setdefault(key, []).append(float(value))
 
             with factory() as db:
-                existing_result = db.scalar(
-                    select(EvalResult)
-                    .where(EvalResult.run_id == run_id, EvalResult.case_id == case_id)
-                    .order_by(EvalResult.id)
-                    .limit(1)
+                _upsert_eval_result(
+                    db,
+                    result_values={
+                        "id": new_id("evr"),
+                        "run_id": run_id,
+                        "case_id": case_id,
+                        "case_name": str(case.get("name") or case_id),
+                        "input": str(case.get("input", "")),
+                        "expected": str(case.get("expected", "")),
+                        "output": last_output,
+                        "scores": last_scores,
+                        "process_metrics": case_process,
+                        "trial_results": trial_records,
+                        "score": avg_case_score,
+                        "passed": passed_case,
+                        "latency_ms": last_latency,
+                        "trace_id": last_trace_id,
+                        "error": last_error,
+                    },
+                    trial_rows=new_trial_rows,
                 )
-                if existing_result is None:
-                    db.add(
-                        EvalResult(
-                            id=new_id("evr"),
-                            run_id=run_id,
-                            case_id=case_id,
-                            case_name=str(case.get("name") or case_id),
-                            input=str(case.get("input", "")),
-                            expected=str(case.get("expected", "")),
-                            output=last_output,
-                            scores=last_scores,
-                            process_metrics=case_process,
-                            trial_results=trial_records,
-                            score=avg_case_score,
-                            passed=passed_case,
-                            latency_ms=last_latency,
-                            trace_id=last_trace_id,
-                            error=last_error,
-                        )
-                    )
-                else:
-                    existing_result.case_name = str(case.get("name") or case_id)
-                    existing_result.input = str(case.get("input", ""))
-                    existing_result.expected = str(case.get("expected", ""))
-                    existing_result.output = last_output
-                    existing_result.scores = last_scores
-                    existing_result.process_metrics = case_process
-                    existing_result.trial_results = trial_records
-                    existing_result.score = avg_case_score
-                    existing_result.passed = passed_case
-                    existing_result.latency_ms = last_latency
-                    existing_result.trace_id = last_trace_id
-                    existing_result.error = last_error
-                db.add_all(new_trial_rows)
                 current = db.get(EvalRun, run_id)
                 if current:
                     current.passed_cases = passed

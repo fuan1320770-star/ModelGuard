@@ -711,6 +711,7 @@ def job_public(job: Job) -> dict[str, Any]:
         "payload": job.payload or {},
         "priority": job.priority,
         "attempts": job.attempts,
+        "execution_generation": int(job.execution_generation or 0),
         "max_attempts": job.max_attempts,
         "cancel_requested": bool(job.cancel_requested),
         "locked_by": job.locked_by,

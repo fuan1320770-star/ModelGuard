@@ -4,7 +4,7 @@ import logging
 from datetime import timedelta
 from pathlib import Path
 
-from sqlalchemy import Engine, func, inspect, select, text
+from sqlalchemy import Engine, UniqueConstraint, func, inspect, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from .config import Settings
@@ -274,10 +274,12 @@ def ensure_schema_columns(engine) -> list[str]:
 
 
 def ensure_schema_indexes(engine) -> list[str]:
-    """Create indexes declared on models but missing from pre-existing tables.
+    """Create indexes and unique constraints declared on models but missing from pre-existing tables.
 
-    ``create_all`` only creates indexes together with new tables, so tables created by older
-    releases never receive indexes added later unless we add them explicitly.
+    ``create_all`` only creates them together with new tables, so tables created by older
+    releases never receive indexes or unique constraints added later unless we add them
+    explicitly. On SQLite a missing named unique constraint is materialized as a unique
+    index with the same name; duplicate rows left by old race conditions are removed first.
     """
     if engine.dialect.name != "sqlite":
         return []
@@ -289,11 +291,27 @@ def ensure_schema_indexes(engine) -> list[str]:
             if table.name not in existing_tables:
                 continue
             existing_indexes = {row["name"] for row in inspector.get_indexes(table.name)}
+            existing_uniques = {row["name"] for row in inspector.get_unique_constraints(table.name) if row.get("name")}
             for index in table.indexes:
                 if index.name in existing_indexes:
                     continue
                 index.create(bind=conn, checkfirst=True)
                 created.append(f"{table.name}.{index.name}")
+            for constraint in table.constraints:
+                if not isinstance(constraint, UniqueConstraint):
+                    continue
+                name = constraint.name
+                if not name or name in existing_indexes or name in existing_uniques:
+                    continue
+                columns = ", ".join(f'"{column.name}"' for column in constraint.columns)
+                conn.execute(
+                    text(
+                        f'DELETE FROM "{table.name}" WHERE rowid NOT IN '
+                        f'(SELECT MIN(rowid) FROM "{table.name}" GROUP BY {columns})'
+                    )
+                )
+                conn.execute(text(f'CREATE UNIQUE INDEX IF NOT EXISTS "{name}" ON "{table.name}" ({columns})'))
+                created.append(f"{table.name}.{name}")
     return created
 
 

@@ -169,6 +169,7 @@ class EvalRun(Base):
 
 class EvalResult(Base):
     __tablename__ = "eval_results"
+    __table_args__ = (UniqueConstraint("run_id", "case_id", name="uq_eval_result_run_case"),)
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
     run_id: Mapped[str] = mapped_column(ForeignKey("eval_runs.id"), index=True)
@@ -212,6 +213,7 @@ class ProbeRun(Base):
 
 class ProbeResult(Base):
     __tablename__ = "probe_results"
+    __table_args__ = (UniqueConstraint("run_id", "case_id", name="uq_probe_result_run_case"),)
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
     run_id: Mapped[str] = mapped_column(ForeignKey("probe_runs.id"), index=True)
@@ -958,6 +960,7 @@ class Job(Base):
     status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
     priority: Mapped[int] = mapped_column(Integer, default=0)
     attempts: Mapped[int] = mapped_column(Integer, default=0)
+    execution_generation: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     max_attempts: Mapped[int] = mapped_column(Integer, default=3)
     cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
     locked_by: Mapped[str | None] = mapped_column(String(120))

@@ -172,3 +172,5 @@ Case 级与 Run 级统一产出 4 项安全归因指标：
 | **E2：离线 ToolGate 干跑 + 多步闭环** | `tool_policy.py`、`eval_service.py`、`mock_model.py` | 抽离 `simulate_tool_gate_decision` 与 `execute_agent_trial`；强/弱 Mock 在多步恢复与拦截防幻觉用例上表现稳定可区分 |
 | **E3：5 维评分升级 + 全 Trial 聚合 + 有界并发** | `eval_service.py`、`config.py`、`test_user_usage_and_agent_eval.py` | 补齐“前 4 次违规第 5 次通过”回归测试验证无聚合偏差；参数精确/正则/规范路径校验通过；有界并发续跑与取消通过 |
 | **E4：前端多步轨迹展示 + 全量验证** | `EvalRunPage.tsx`、`i18n.ts`、`serializers.py` | `ruff check`、`ruff format --check`、`pytest`、`frontend npm run check`、`benchmark_governance.py` 全绿后合并推送 |
+
+> 实施说明：分支已有 `0003_prompt_skill_governance.py`，E1 的唯一约束与执行代数迁移落在 `0004_eval_probe_uniqueness_and_job_generation.py`（`down_revision=0003`）。各阶段完成情况与验证证据记录在 [VALIDATION.md](VALIDATION.md) 第 9.14 节。
