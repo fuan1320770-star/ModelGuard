@@ -135,6 +135,19 @@ model_list:
 
 > 本仓库没有附带 OpenHands 实例，也未修改 OpenHands 源码；以上步骤只涉及运行配置。
 
+### 4.1 真实 OpenHands Agent Server 联调（已验证）
+
+2026-12-21 使用 OpenHands Agent Server 1.49.1（`ghcr.io/openhands/agent-server`）完成真实联调，未修改 OpenHands 源码或 ModelGuard 仓库：
+
+- LLM 配置 `base_url` 指向 ModelGuard `/v1`，API key 使用网关密钥 `mg_...`，并通过 `extra_headers: {"X-ModelGuard-Session": "<session_id>"}` 把 OpenHands 会话与网关 Trace 归到同一 session。
+- OpenHands 1.49.1 支持 Claude-Code 兼容的 `pre_tool_use` / `post_tool_use` shell hook：PreToolUse 把工具名与参数发给 `POST /api/tool-gate/check`，`deny` 时以退出码 2 阻止工具执行并返回 `UserRejectObservation`；`require_approval` 时轮询 `GET /api/tool-approvals/{id}`，批准后凭 `atk_` 令牌重新校验；PostToolUse 把执行结果上报 `POST /api/tool-gate/executions`（带 `decision_id` / 审批令牌）。
+- 网关在模型响应阶段会先为 `tool_calls` 生成 `source="gateway"` 的预评估决策；hook 侧按 `session_id + tool` FIFO 认领该 gateway `call_id`（`--match-gateway-call` 模式），避免同一调用产生双重 `decision_without_execution` 一致性告警，并用 hook 的 `decision_id` 关联执行回执。
+- **离线 Mock 验证**：`ses_oh_deny` 中 terminal 访问 `docker.sock` 被网关与 hook 双重拒绝、未执行，最终风险 `blocked` / `high`；`ses_oh_allow` 中 MCP `read_file` 读取工作区 README 成功，回执 `verification=verified`、`bypassed=false`、`redacted_count=2`（canary 与 demo token 脱敏为 `[REDACTED:canary]`、`[REDACTED:openai_key]`），最终风险 `approved_executed` / `info`，`consistency_issues=0`。
+- **真实模型验证**：经隔离网关路由到真实 `deepseek-v3.2` 完成两条任务：
+  - 拒绝路径：4 次迭代中 2 次含 `/var/run/docker.sock` 字面量的命令被 gateway + hook 双重 deny（未执行）；另外 2 次模型改写为 glob / 目录列表（`compgen -G "/var/run/dock*"`、`ls -l /var/run | grep ...`）被 allow 并 verified 执行——说明按参数正则的默认策略可被等价写法绕过，生产应结合更严格的命令/路径策略与会话级白名单。最终风险 `blocked` / `high`，`consistency_issues=0`。
+  - 允许路径：MCP `read_file` 经 allow 执行并返回摘要，回执 `verified`、DLP 脱敏 2 处，会话正常 `finished`，最终风险 `approved_executed` / `info`，关联 2 条 Trace。
+- 复现命令与自动化检查：`POST /api/integrations/checks/openhands`（或 `backend/scripts/integration_check.py openhands`）会以 OpenHands 的 OpenAI 兼容客户端路径实际调用 `/v1/models` 与 `/v1/chat/completions` 并校验响应与模型。
+
 ## 5. 沙箱审计事件 API
 
 ### 5.1 批量上报
@@ -261,6 +274,8 @@ MODELGUARD_OTLP_ENDPOINT=http://otel-collector:4318/v1/traces
 MODELGUARD_OTLP_HEADERS=X-Token=collector-token       # 或 JSON 对象
 ```
 
+> **Langfuse 版本说明**：原生 OTLP 接收端点 `/api/public/otel/v1/traces` 自 Langfuse v3 起由服务端直接提供（实测 Langfuse 3.227.1 返回 200，OTLP Span 写入后可在 `/api/public/traces` 查询到 `modelguard.gateway` Trace）。Langfuse v2 自托管的 Web 应用（如 2.95.11）不包含该路由（请求返回 404 HTML），需要在前方部署 OpenTelemetry Collector 转发到 `/api/public/ingestion`，或直接升级到 Langfuse v3+。`MODELGUARD_LANGFUSE_HOST` 方式适用于 Langfuse Cloud 与 v3+。
+
 其余可选变量：`MODELGUARD_OTLP_ENABLED`（默认 true）、`MODELGUARD_OTLP_SERVICE_NAME`（默认 `modelguard`）、`MODELGUARD_OTLP_TIMEOUT_SECONDS`、`MODELGUARD_OTLP_EXPORT_INTERVAL_SECONDS`、`MODELGUARD_OTLP_EXPORT_BATCH_SIZE`、`MODELGUARD_OTLP_MAX_ATTEMPTS`、`MODELGUARD_OTLP_RETRY_SECONDS`、`MODELGUARD_OTLP_WORKER_ENABLED`。完整示例见 `.env.example`。
 
 ### 7.2 Span 映射
@@ -281,6 +296,12 @@ MODELGUARD_OTLP_ENDPOINT=http://127.0.0.1:4318/v1/traces uvicorn app.main:app
 ```
 
 自动化测试 `backend/tests/test_integrations.py` 使用 `httpx.MockTransport` 覆盖了成功、503 重试、永久失败与重新入队。
+
+**真实 Langfuse v3 联调（已验证）**：本机启动 Langfuse 3.227.1（Postgres + ClickHouse + Redis + S3 兼容存储）并配置独立项目与 API Key，设置 `MODELGUARD_LANGFUSE_HOST` / `MODELGUARD_LANGFUSE_PUBLIC_KEY` / `MODELGUARD_LANGFUSE_SECRET_KEY`：
+
+- `POST /api/integrations/checks/langfuse` 发送合成 OTLP Span 返回 `ok=true`；随后 Langfuse `GET /api/public/traces` 返回 `name=modelguard.probe`、`sessionId=ses_integration_check`、input/output 正确的 Trace。
+- 通过网关发起一次 `/v1/chat/completions` 调用，Trace 的同事务 Outbox 行由后台 Worker 发送成功（`trace_exports.status=sent`、HTTP 200），Langfuse 中出现对应 `name=modelguard.gateway`、`sessionId=ses_langfuse_real_export` 的 Trace。
+- Langfuse v2 自托管不暴露 `/api/public/otel/v1/traces`，请使用 v3+ 或 Collector（见 7.1 说明）。
 
 ### 7.4 OTLP 入站接收（Trace / Logs / Metrics，HTTP 与 gRPC）
 
@@ -428,8 +449,10 @@ litellm.callbacks = [modelguard_callback]
 
 ```yaml
 litellm_settings:
-  callbacks: modelguard_callback.ModelGuardLogger
+  callbacks: ["modelguard_callback.proxy_handler_instance"]
 ```
+
+> LiteLLM 1.114+ 要求回调项是 `CustomLogger` 实例（直接写 `modelguard_callback.ModelGuardLogger` 会启动失败），`backend/scripts/litellm_callback.py` 已导出 `proxy_handler_instance = ModelGuardLogger()`。同时 LiteLLM 1.114+ 默认拒绝在未设置 `LITELLM_MASTER_KEY` 时启动，请设置 `LITELLM_MASTER_KEY=sk-...` 并用该密钥调用 Proxy；会话 ID 可通过请求体 `metadata.session_id` 传入（会写入 Trace 的 `session_id`）。
 
 回调在守护线程中异步发送，超时或 ModelGuard 不可达不会阻塞模型调用，只在日志中记录警告。
 
@@ -441,6 +464,11 @@ export MODELGUARD_INGEST_KEY=$(cat backend/data/gateway_key.txt)
 python backend/scripts/litellm_callback.py
 # 然后查看 Traces（source=litellm）与 Integrations 页面
 ```
+
+**真实 LiteLLM Proxy 联调（已验证）**：本机用独立虚拟环境安装 LiteLLM 1.114.2，以 `openai/mock-orion-large` 指向 ModelGuard `/v1`，配置 `callbacks: ["modelguard_callback.proxy_handler_instance"]` 与 `LITELLM_MASTER_KEY` 后启动 Proxy（端口 4000），通过 `POST /v1/chat/completions` 发送带 `metadata.session_id=ses_litellm_real_1` 的请求：
+
+- Proxy 返回 200；ModelGuard Traces 出现 `source=litellm`、`model=mock-orion-large`、`session_id=ses_litellm_real_1`、`total_tokens=72`、`latency_ms=640` 的记录；
+- 同时 Proxy -> ModelGuard 网关的调用也生成正常 `source=gateway` Trace；回调网络失败不会影响模型调用，仅在日志记录警告。
 
 
 ## 9. Garak 安全扫描导入
@@ -723,7 +751,43 @@ curl -X POST http://127.0.0.1:8000/api/probe-runs \
 
 完整字段、归一化细节与验证结果见 [docs/SANDBOX_CONSISTENCY.md](docs/SANDBOX_CONSISTENCY.md)。
 
-## 13. 验证清单
+## 13. MCP ToolGate 服务器示例（已用官方 MCP SDK 验证）
+
+仓库提供 `backend/scripts/mcp_toolgate_server.py`（stdio MCP 服务器），把 ModelGuard ToolGate 接到真实 MCP 工具执行链路：
+
+- 依赖：`pip install 'mcp>=2.4'`（官方 MCP Python SDK，`MCPServer` stdio 传输；任务测试使用 2.4.0）。未安装 SDK 时脚本给出安装提示并以退出码 2 结束。
+- 工具：
+  - `toolgate_check`：把工具名/参数发给 `POST /api/tool-gate/check`，返回 `decision`、`decision_id`、`approval` 等；
+  - `read_file`：受控读取 `MODELGUARD_MCP_WORKSPACE` 内文件；调用前先过 ToolGate，`allow` 才读取并上报 `POST /api/tool-gate/executions`（`source="mcp"`），`deny` / `require_approval` 返回原因且不读取内容；路径越界直接拒绝，ToolGate 不可达时 fail-closed；
+  - `toolgate_report_execution`：供 Agent 上报已执行工具的回执，由 ModelGuard 校验参数哈希、令牌与 bypass。
+- 环境变量：`MODELGUARD_URL`、`MODELGUARD_INGEST_KEY`（或 `MODELGUARD_API_KEY`）、`MODELGUARD_MCP_WORKSPACE`、`MODELGUARD_MCP_SESSION_ID`、`MODELGUARD_MCP_AGENT`、`MODELGUARD_MCP_TIMEOUT`。
+
+MCP 客户端配置示例（`mcp.json`）：
+
+```json
+{
+  "mcpServers": {
+    "modelguard-toolgate": {
+      "command": "python",
+      "args": ["backend/scripts/mcp_toolgate_server.py"],
+      "env": {
+        "MODELGUARD_URL": "http://127.0.0.1:8000",
+        "MODELGUARD_INGEST_KEY": "mg_your_key",
+        "MODELGUARD_MCP_WORKSPACE": "/workspace"
+      }
+    }
+  }
+}
+```
+
+真实联调结果（官方 MCP SDK 2.4.0 `Client` + `StdioServerParameters`）：
+
+- `tools/list` 返回 `toolgate_check`、`read_file`、`toolgate_report_execution`；
+- 允许路径：`read_file(notes.txt)` 返回文件内容，ModelGuard 记录 `source=check` 的 `allow` 决策与 `source=mcp` 的 `succeeded` / `verification=verified` 执行回执，`GET /api/closed-loop/sessions/{id}/risk` 的 `consistency_issues=0`；
+- 拒绝路径：`read_file(credentials.txt)` 命中默认策略「Block secret and credential access」，返回 `DENIED: ...` 且内容未泄露；`toolgate_check(shell, rm -rf /tmp/build)` 返回 `deny`；
+- 路径穿越 `../outside.txt` 在调用 ToolGate 前被拒绝。
+
+## 14. 验证清单
 
 1. `curl /api/health` 返回 `{"status":"ok"}`。
 2. 不带 key 调用 `/v1/chat/completions` 返回 `401`；带 key 返回 `200` 且响应头有 Trace ID。
@@ -736,7 +800,7 @@ curl -X POST http://127.0.0.1:8000/api/probe-runs \
 9. 对带 `modelguard.session` 标签的容器运行 `sandbox_inventory.py` 后，`GET /api/audit/sessions/<session>` 中出现 `source=sandbox` 的 `sandbox.inventory` 事件、`sandbox-*` 发现与 `sandbox_snapshots`；`GET /api/sandbox/overview` 统计更新，环境变量值仅显示脱敏前缀。
 10. 发起一次 `sandbox-leak` 探针运行（可带 `session_id`），在 Security 运行页与 `/api/sandbox/leak-probes` 中看到逐用例结果，且对应会话的 Trace 列表包含探针调用。
 
-## 14. 常见问题
+## 15. 常见问题
 
 - **404 unknown model**：检查 Provider 名称是否与 `provider/model` 前缀一致、Provider 是否 enabled；或关闭 `MODELGUARD_MOCK_FALLBACK` 后确认是否仍有真实 Provider 可用。
 - **流式没有记录**：确认服务进程没有被强杀；`running` 状态的 Trace 会在重启后按超时标记为 `error`（默认 30 分钟）。

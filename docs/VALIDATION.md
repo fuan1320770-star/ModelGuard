@@ -478,27 +478,33 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 - **自动化测试**：新增 `tests/test_rbac_retention.py`（4 个用例）覆盖角色矩阵、过期 / 停用密钥、最后 owner 保护、跨工作空间读写隔离、保留清理 dry-run / 实删 / 依赖清理 / 历史与 API 权限。全量 186 个 pytest 用例通过（未配置 PostgreSQL 时 177 通过、9 跳过），Ruff lint / format 通过；`npm run check`（ESLint、TypeScript、Vitest 13 个用例、生产构建）通过。
 - **文档**：新增 [RBAC_AND_RETENTION.md](RBAC_AND_RETENTION.md)，并同步 `README.md`、`.env.example` 与控制台。
 
+### 9.19 真实平台联调（Langfuse / LiteLLM / MCP / Falco / OpenHands）
+
+- **集成自检**：新增 `backend/app/services/integration_checks.py`、`POST /api/integrations/checks/{kind}`（`langfuse` / `litellm` / `falco` / `mcp` / `openhands` / `all`）与 stdlib CLI `backend/scripts/integration_check.py`；每个检查走真实适配器路径（OTLP Span POST、LiteLLM 采集、Falco 告警导入、ToolGate 评估、OpenAI 兼容网关调用）。新增 `tests/test_integration_checks.py`（2 个用例，含 MockTransport 校验 Langfuse Basic 认证与 OTLP 请求体）。
+- **真实 Langfuse 3.227.1**：本地启动 Postgres + ClickHouse + Redis + SeaweedFS S3 + Langfuse web/worker，配置 `MODELGUARD_LANGFUSE_HOST` / Public / Secret Key。`POST /api/integrations/checks/langfuse` 返回 `ok=true`，Langfuse `GET /api/public/traces` 查到 `name=modelguard.probe`、`sessionId=ses_integration_check`、input/output 正确的 Trace；经网关发起 `/v1/chat/completions` 后 Trace Export Outbox 进入 `sent`（HTTP 200），Langfuse 出现 `name=modelguard.gateway`、`sessionId=ses_langfuse_real_export` 的 Trace。另实测 Langfuse 2.95.11 自托管不提供 `/api/public/otel/v1/traces`（404 HTML），文档已注明需 v3+ 或 Collector。
+- **真实 LiteLLM 1.114.2 Proxy**：独立虚拟环境安装 `litellm[proxy]`，配置 `openai/mock-orion-large -> http://127.0.0.1:8200/v1`、`callbacks: ["modelguard_callback.proxy_handler_instance"]`、`LITELLM_MASTER_KEY` 后启动（端口 4000）。经 Proxy 发起带 `metadata.session_id=ses_litellm_real_1` 的请求返回 200，ModelGuard 生成 `source=litellm`、`session_id=ses_litellm_real_1`、`total_tokens=72`、`latency_ms=640` 的 Trace；联调中发现并修复了 LiteLLM 1.114+ 的两个启动约束（回调必须是 `CustomLogger` 实例而非类名；必须设置 Master Key），已同步更新 `backend/scripts/litellm_callback.py`、文档与单测。
+- **真实 MCP SDK 2.4.0**：新增 `backend/scripts/mcp_toolgate_server.py`（`MCPServer` stdio：`toolgate_check`、受控 `read_file`、`toolgate_report_execution`）。官方 MCP SDK 的 `Client` + `StdioServerParameters` 启动服务器并实测：`tools/list` 返回 3 个工具；`read_file(notes.txt)` 返回文件内容，ModelGuard 记录 `source=check` 的 `allow` 决策与 `source=mcp` 的 `succeeded` / `verification=verified` 回执，会话 `consistency_issues=0`；`read_file(credentials.txt)` 命中秘密访问策略返回 `DENIED` 且内容未泄露；`shell` 的 `rm -rf /tmp/build` 返回 `deny`；`../outside.txt` 在进入 ToolGate 前被拒绝。新增 `tests/test_mcp_toolgate_server.py`（3 个用例：allow + 回执、deny / require_approval 不执行、路径越界与 fail-closed）。
+- **真实 Falco 0.45.2**：本地运行 `falcosecurity/falco:latest`（modern_ebpf，`--privileged`、`-e HOST_ROOT=/`），`json_output: true` + `program_output` 用 `curl` 把 JSON 告警 POST 到 `http://host.docker.internal:8200/api/integrations/falco/alerts?session_id=ses_falco_real_2`。触发自定义 `execve` 探针规则后接口返回 `ingested=1 / findings_created=1`，ModelGuard 会话 `ses_falco_real_2` 中出现 `source=falco`、`type=falco.alert`、`severity=medium` 事件与 `Falco: ModelGuard integration probe` 发现。实测发现宽泛规则会匹配 Webhook 自身的 `sh -c curl` 造成告警循环，文档已注明需收窄规则或在条件中排除 Webhook 进程。
+- **真实 OpenHands Agent Server 1.49.1**：以 Mock 模型与真实 `deepseek-v3.2` 模型分别完成拒绝 / 允许两条任务：PreToolUse hook 调用 ToolGate 并在 deny 时以退出码 2 阻止执行（`UserRejectObservation`），PostToolUse 上报执行回执；允许路径读取 MCP `read_file` 成功，回执 `verified`、DLP 脱敏 2 处，会话最终风险 `approved_executed` / `info`、`consistency_issues=0`；拒绝路径最终风险 `blocked` / `high`、`consistency_issues=0`、`traces` 与会话关联完整。真实模型运行中观察到模型用 glob（`compgen -G "/var/run/dock*"`）或目录列表绕开按参数字符串匹配的默认策略并执行成功，已作为策略加固边界记录在 `docs/INTEGRATION.md` 4.1。
+- **自动化结果**：全量后端 191 个 pytest 用例：182 passed、9 skipped（PostgreSQL 相关，未配置 `MODELGUARD_TEST_POSTGRES_URL`），Ruff lint / format 通过；本阶段未改前端，最终统一复跑 `npm run check`。
+
 ## 10. 未完成事项与依赖条件
 
 | 事项 | 未完成原因 | 需要的条件 |
 | --- | --- | --- |
-| OpenHands 真实任务接入验证 | 本机没有运行中的 OpenHands 实例 | 可用的 OpenHands 部署；按 `docs/INTEGRATION.md` 修改 LLM 配置 |
 | 本地 vLLM / Baichuan / A100 实测 | 无 GPU 与 vLLM 服务 | 通过 **Model gateway** 注册 vLLM Provider 后重跑第 3 节 |
-| 真实 Langfuse / LiteLLM 联通 | OTLP/Langfuse 导出适配器与 LiteLLM 回调采集已实现并通过 MockTransport 与本地上报验证；未在本机部署真实外部组件 | 按 `docs/INTEGRATION.md` 第 7、8 节配置 `MODELGUARD_LANGFUSE_HOST` / `MODELGUARD_OTLP_ENDPOINT` 或启用 LiteLLM 回调后复测 |
 | 真实模型上的 Garak 扫描 | 已在本机安装 Garak 0.18.0（`.venv-garak`），并对内置 Mock 目标完成真实扫描与导入（见 9.3 节）；未对外部真实模型执行 | 配置真实 OpenAI 兼容 Provider 后，沿用 `INTEGRATION.md` 9.0 的命令更换目标模型重跑 |
 | DeepEval 真实评估 | DeepEval 结果导入适配器已实现并验证；本机未安装 DeepEval 本体，未执行真实评估 | 在外部环境运行 DeepEval（如 `deepeval test run` 并导出 `EvaluationResult` JSON），按 `INTEGRATION.md` 第 10 节导入或使用 CLI |
 | LLM Judge 真实判分 | Mock Target 无法输出合法判分 JSON，会回退确定性评分 | 配置真实 OpenAI 兼容 Provider 后选择 `LLM judge` |
-| OLO ToolGate / MCP 工具审批 | 策略引擎、人工审批、权限档位、审批哈希与一次性执行令牌、执行回执与 bypass 检测已实现（`docs/TOOL_GOVERNANCE.md`、`docs/CLOSED_LOOP_GOVERNANCE_ROADMAP.md`），并通过 API / 网关 / 控制台 / 冒烟第 13、16 步与闭环 / 加固 / 工具治理共 18 个后端用例验证；本机未部署 MCP 运行时或 OLO ToolGate 本体，真实 Agent 在执行工具前调用检查接口并遵守决策仍需接线验证 | 可用的 MCP 运行时与 ToolGate 部署；按 `docs/TOOL_GOVERNANCE.md` 接入 Agent 工具调用链路并运行 `scripts/agent_hook.py` / `tool_gate_hook.py` |
-| 闭环治理真实环境验证 | 准入网关、会话锁、kill switch、边界对比实验、指标与风险时间线已通过 79 个 pytest、冒烟第 16 步（38 项）与控制台验证；本机未对真实 Docker 容器运行 `boundary_probe.py --mode docker`，kill switch 的 Docker `pause` / `kill` 默认关闭未实测，`agent_hook.py` 未接入真实 OpenHands | 在真实沙箱 / OpenHands 中接入 `agent_hook.py`；需要容器级熔断时设置 `MODELGUARD_KILL_SWITCH_DOCKER_ENABLED=true` 并运行真实容器边界实验 |
-| Falco 运行时告警 | 告警接入适配器、优先级映射、`program_output` 格式解析与会话 / Trace 关联已实现（`docs/FALCO_INGESTION.md`），并通过模拟告警、CLI、控制台 / 冒烟与 7 个后端用例验证；本机未部署真实 Falco，未做真实 `program_output` Webhook 端到端转发 | 宿主机 / 集群部署 Falco，在 `falco.yaml` 配置 `program_output` 转发到 `/api/integrations/falco/alerts` 并携带 `mg.session` 等字段 |
-| 沙箱一致性探测 / 泄露探针 | 环境快照归一化与脱敏、11 条漂移规则、按 Agent 基线、审计 / 通知联动与 `sandbox-leak` 探针套件已实现（`docs/SANDBOX_CONSISTENCY.md`），并通过 7 个后端用例、冒烟第 15 步、控制台与真实 `nginx` 容器（含 4 条规则命中）验证；本机没有运行中的 OpenHands 实例，未对真实 Agent 沙箱与真实模型执行泄露探针 | 启动 Agent 容器时添加 `modelguard.session` / `mg.agent` 标签并运行 `sandbox_inventory.py`；对真实模型配置 Provider 后发起 `sandbox-leak` 探针 |
+| OLO ToolGate / MCP 工具审批 | 本项目自包含 ToolGate 策略引擎 / 审批 / 令牌 / 回执与官方 MCP SDK 2.4.0 stdio 服务器已完成真实联调（见 9.19）；未部署独立的 OLO ToolGate 上游服务 | 如需替换为 OLO ToolGate 本体，将其检查接口按同协议接入并复用 `mcp_toolgate_server.py` / `agent_hook.py` |
+| 闭环治理真实环境验证 | 准入网关、会话锁、kill switch、边界对比实验、指标与风险时间线已通过 pytest、冒烟第 16 步与控制台验证；真实 OpenHands 1.49.1 Pre/Post hook 已在 Mock 与真实模型任务中验证（见 9.19）；本机未对真实 Docker 容器运行 `boundary_probe.py --mode docker`，kill switch 的 Docker `pause` / `kill` 默认关闭未实测 | 在真实沙箱中运行容器级边界实验；需要容器级熔断时设置 `MODELGUARD_KILL_SWITCH_DOCKER_ENABLED=true` 并复测 |
+| 沙箱一致性探测 / 泄露探针 | 环境快照归一化与脱敏、11 条漂移规则、按 Agent 基线、审计 / 通知联动与 `sandbox-leak` 探针套件已实现（`docs/SANDBOX_CONSISTENCY.md`），并通过 7 个后端用例、冒烟第 15 步、控制台与真实 `nginx` 容器（含 4 条规则命中）验证；已对真实 OpenHands Agent Server 完成 hook/ToolGate 联调（9.19），尚未对真实 Agent 沙箱执行 `sandbox-leak` 探针 | 启动 Agent 容器时添加 `modelguard.session` / `mg.agent` 标签并运行 `sandbox_inventory.py`；对真实模型配置 Provider 后发起 `sandbox-leak` 探针 |
 | 真实模型上的流式工具调用 | 仅在 Mock Target 上验证了流式文本与工具调用采集 | 真实 Provider 的 SSE `tool_calls` 增量兼容性测试 |
 | 真实飞书多维表格写入 | 应用对目标多维表格只有只读权限（读成功，创建表/记录 403 / 91403） | 将应用 `cli_ab8aada76579dc04` 加为可编辑协作者并确认 `bitable:app` 写权限；之后在 Feishu alerts 页重试台账 |
 | 真实飞书电子表格写入 | 本地飞书应用未开通 `sheets:spreadsheet` 权限（99991672） | 在飞书开放平台为应用开通表格权限并给文档授权后配置 `MODELGUARD_FEISHU_SHEET_TOKEN` |
 | 真实飞书群 Webhook / 应用消息推送 | 已通过 MockTransport 校验签名与卡片结构；未向真实群发送消息 | 在控制台创建 Webhook / 群聊订阅并点击 Test |
 | 阶段 10.4 受控沙箱执行器 | 已实现本地受控目录沙箱（`executor_mode=sandbox`：每 trial 临时目录、真实文件读写、白名单 shell、网络工具禁用、越界路径拒绝、结束后回收与 `sandbox_execution` 证据），并在 Skill 消融集成测试中验证；它是本地确定性评测沙箱，不是容器 / VM 隔离边界，未接入真实环境镜像与平台级依赖锁 | 生产级隔离仍需容器 / 微虚机运行时、镜像与依赖锁记录及真实模型后端；当前仅用于离线评测与安全指标证据验证 |
 | 阶段 10.5 门禁与线上观测边界 | 四层发布门禁、不可变门禁报告、发布 / Promote 阻断、线上 A/B 统计与控制台已实现并验证（见 9.13）；本机未接入真实模型、生产流量与人工 / 评测质量标签回流，线上任务指标在无标签时保持 `N/A`，不替代生产统计结论 | 生产流量接入并回流质量标签与真实观测窗口后复验线上门禁阈值 |
-| 多用户 / RBAC、自动数据保留清理 | MVP 未包含 | 生产化阶段实现（见 README 限制与路线图） |
 
 ## 11. 复现命令
 

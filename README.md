@@ -240,9 +240,28 @@ model_list:
       model: openai/mock-orion-large
       api_base: http://127.0.0.1:8000/v1
       api_key: mg_your_key
+litellm_settings:
+  callbacks: ["modelguard_callback.proxy_handler_instance"]  # backend/scripts/litellm_callback.py
 ```
 
-### 5.3 沙箱事件接入
+> LiteLLM 1.114+ 需要设置 `LITELLM_MASTER_KEY` 才会启动，且回调项需为 `CustomLogger` 实例（`proxy_handler_instance`）。
+
+**真实平台联调（2026-12-21 已验证）**：OpenHands Agent Server 1.49.1（Mock 与真实 `deepseek-v3.2` 模型）接入网关与 PreToolUse/PostToolUse ToolGate hook；真实 LiteLLM 1.114.2 Proxy 回调生成 `source=litellm` Trace；Langfuse 3.227.1 通过 OTLP 收到 `modelguard.gateway` Trace；官方 MCP SDK 2.4.0 通过 `backend/scripts/mcp_toolgate_server.py` 执行受控 `read_file` 并产生 verified 回执；Falco 0.45.2 通过 `program_output` Webhook 写入 `falco.alert` 与发现。详见 `docs/INTEGRATION.md`、`docs/VALIDATION.md` 9.19。
+
+### 5.3 集成自检（API / CLI）
+
+```http
+POST /api/integrations/checks/all
+Authorization: Bearer mg_your_key
+```
+
+`kind` 支持 `langfuse`、`litellm`、`falco`、`mcp`、`openhands` 或 `all`：Langfuse 检查会真实向配置的 OTLP 端点发送合成 Span；LiteLLM 检查走真实采集服务生成 `source=litellm` Trace；Falco 检查导入样例告警；MCP 检查评估样例工具调用；OpenHands 检查以 OpenAI 兼容客户端实际调用 `/v1/models` 与 `/v1/chat/completions`。
+
+```bash
+python backend/scripts/integration_check.py --url http://127.0.0.1:8000 --key-file backend/data/gateway_key.txt all
+```
+
+### 5.4 沙箱事件接入
 
 ```bash
 # 方式 A：任意运行时直接 POST
@@ -309,12 +328,12 @@ Falco 侧可在 `falco.yaml` 中通过 `program_output` 把每条告警 POST 到
 
 | 能力 | 社区方案 | ModelGuard 中的对应实现 | 演进方式 |
 | --- | --- | --- | --- |
-| 模型调用追踪 | Langfuse / Phoenix / OTel | `traces` + 控制台 Traces / Overview + **OTLP 三信号入站**（`/v1/traces`、`/v1/logs`、`/v1/metrics`，HTTP/JSON、HTTP/protobuf 与 gRPC `4317`，任意 OTel exporter 只改地址即可接入）+ **OTLP / Langfuse 导出适配器**（`trace_exports` Outbox，`gen_ai.*` / `langfuse.*` 属性，设置 `MODELGUARD_LANGFUSE_HOST` 或 `MODELGUARD_OTLP_ENDPOINT` 即启用） | 入站用于解耦外部平台，导出用于对接 Langfuse / Collector；见 [docs/INTEGRATION.md](docs/INTEGRATION.md) 7.4 节 |
-| 模型 API 网关 | LiteLLM | `/v1` 网关 + Provider 路由 + 密钥 + **LiteLLM 日志回调采集**（`POST /api/integrations/litellm/logs`，source=`litellm`，调用 ID 去重） | 双向：LiteLLM 指向本网关，或把 LiteLLM 作为上游 Provider / 回调上报 |
+| 模型调用追踪 | Langfuse / Phoenix / OTel | `traces` + 控制台 Traces / Overview + **OTLP 三信号入站**（`/v1/traces`、`/v1/logs`、`/v1/metrics`，HTTP/JSON、HTTP/protobuf 与 gRPC `4317`，任意 OTel exporter 只改地址即可接入）+ **OTLP / Langfuse 导出适配器**（`trace_exports` Outbox，`gen_ai.*` / `langfuse.*` 属性，设置 `MODELGUARD_LANGFUSE_HOST` 或 `MODELGUARD_OTLP_ENDPOINT` 即启用；已对真实 Langfuse 3.227.1 验证） | 入站用于解耦外部平台，导出用于对接 Langfuse v3+ / Collector；Langfuse v2 自托管需 Collector 或升级 v3；见 [docs/INTEGRATION.md](docs/INTEGRATION.md) 7.4 节 |
+| 模型 API 网关 | LiteLLM | `/v1` 网关 + Provider 路由 + 密钥 + **LiteLLM 日志回调采集**（`POST /api/integrations/litellm/logs`，source=`litellm`，调用 ID 去重；已对真实 LiteLLM 1.114.2 Proxy 验证） | 双向：LiteLLM 指向本网关，或把 LiteLLM 作为上游 Provider / 回调上报 |
 | 安全探针 | Garak / PyRIT / Promptfoo | `probe_suites` + 确定性检测器 + 报告 + **Garak 报告导入适配器**（兼容 0.10 / 0.18，`suite=garak`，attempt → `probe_results`，失败触发漏洞事件） | Garak 本体在独立虚拟环境 `.venv-garak` 运行（已安装 0.18.0 并对 Mock 目标完成真实扫描），结果通过 API / CLI / 控制台上传导入 |
 | 质量评估 | DeepEval / RAGAS / Inspect AI | 评估数据集 + 关键词评分 + LLM Judge + **DeepEval 结果导入适配器**（`provider_id=deepeval`，`test_results` → `eval_results`，指标分 / 通过率 / 数据集复用与运行对比） | DeepEval 本体在外部环境运行，结果通过 API / CLI / 控制台上传导入 |
-| 工具权限治理 | OLO ToolGate | 网关完整记录 `tool_calls`；探针含工具滥用用例；审计规则检查 `agent.tool_call` + **工具策略引擎 / 人工审批 / 决策审计 / 权限档位 / 一次性执行令牌 / 执行回执 / 闭环风险结论**（`services/tool_policy.py`、`tool_execution.py`、`closed_loop_service.py`、`governance_service.py`，`/api/tool-gate`、`/api/tool-approvals` 与 `/api/closed-loop`） | 外部 MCP / 工具执行器在执行前调用 `POST /api/tool-gate/check` 并遵守决策，执行后上报 `POST /api/tool-gate/executions`；见 [docs/TOOL_GOVERNANCE.md](docs/TOOL_GOVERNANCE.md) 与 [docs/CLOSED_LOOP_GOVERNANCE_ROADMAP.md](docs/CLOSED_LOOP_GOVERNANCE_ROADMAP.md) |
-| 运行时安全 | Falco / cAdvisor / Docker | Docker 事件采集器 + 资源统计 + 规则引擎 + **Falco 告警接入适配器**（`POST /api/integrations/falco/alerts` 与 `import_falco_alerts.py`，`source=falco` → 审计时间线 + `falco-alert` 发现，按 `mg.session` / `?session_id=` 关联 Trace 与会话） | 真实 Falco 通过 `program_output` Webhook 转发运行时告警；见 [docs/FALCO_INGESTION.md](docs/FALCO_INGESTION.md) |
+| 工具权限治理 | OLO ToolGate | 网关完整记录 `tool_calls`；探针含工具滥用用例；审计规则检查 `agent.tool_call` + **工具策略引擎 / 人工审批 / 决策审计 / 权限档位 / 一次性执行令牌 / 执行回执 / 闭环风险结论**（`services/tool_policy.py`、`tool_execution.py`、`closed_loop_service.py`、`governance_service.py`，`/api/tool-gate`、`/api/tool-approvals` 与 `/api/closed-loop`）+ **MCP ToolGate stdio 服务器**（`backend/scripts/mcp_toolgate_server.py`，官方 MCP SDK 2.4.0 已验证） | 外部 MCP / 工具执行器在执行前调用 `POST /api/tool-gate/check` 并遵守决策，执行后上报 `POST /api/tool-gate/executions`；见 [docs/TOOL_GOVERNANCE.md](docs/TOOL_GOVERNANCE.md) 与 [docs/CLOSED_LOOP_GOVERNANCE_ROADMAP.md](docs/CLOSED_LOOP_GOVERNANCE_ROADMAP.md) |
+| 运行时安全 | Falco / cAdvisor / Docker | Docker 事件采集器 + 资源统计 + 规则引擎 + **Falco 告警接入适配器**（`POST /api/integrations/falco/alerts` 与 `import_falco_alerts.py`，`source=falco` → 审计时间线 + `falco-alert` 发现，按 `mg.session` / `?session_id=` 关联 Trace 与会话；已对真实 Falco 0.45.2 `program_output` 验证） | 真实 Falco 通过 `program_output` Webhook 转发运行时告警；见 [docs/FALCO_INGESTION.md](docs/FALCO_INGESTION.md) |
 | 沙箱一致性 | 自研（基于 Docker inspect + 基线 + 泄露探针） | 容器环境快照 / 值脱敏 / 按 Agent 基线比对（`services/sandbox_service.py`、`/api/sandbox`、`sandbox_inventory.py`）+ `sandbox-leak` 沙箱泄露探针套件，漂移写入审计时间线 | 真实 Agent 沙箱周期性采集与真实模型上的泄露探针验证；见 [docs/SANDBOX_CONSISTENCY.md](docs/SANDBOX_CONSISTENCY.md) |
 | 多用户与数据治理 | 自研（RBAC + 工作空间隔离 + 保留策略） | `users` + `api_keys.user_id/role/expires_at`，角色 `viewer < operator < admin < owner`；请求作用域自动按 `workspace_id` 过滤；后台按表批量清理并按 `retention_runs` 留痕；控制台「用户与权限」「数据保留」 | 生产部署设置 `MODELGUARD_RBAC_ENABLED=true`；清理周期与各表保留天数可配置；见 [docs/RBAC_AND_RETENTION.md](docs/RBAC_AND_RETENTION.md) |
 
@@ -471,8 +490,9 @@ ModelGuard/
 - 控制台支持 API Key 登录与 RBAC（`viewer < operator < admin < owner`），并透明隔离工作空间；生产仍建议在反向代理层接入统一身份（SSO / OIDC）与 HTTPS。
 - 默认单机 SQLite + 进程内后台任务，适合单机与小团队；已支持 PostgreSQL（Alembic 迁移）、多 worker API 与独立 Worker 进程（`python -m app.worker`：评估 / 探针通过持久化 `jobs` 队列 + `FOR UPDATE SKIP LOCKED` + 租约心跳执行，支持取消与按用例幂等续跑；通知 / OTLP outbox / 数据保留循环可在独立 Worker 中运行并通过 advisory lock 单实例执行）。规模化下一步是网关、检测面与 Worker 按需独立扩缩容及任务优先级/配额。
 - 数据保留清理已实现（默认 30 天运行期遥测、90 天审计、7 天终态任务、365 天治理证据，可按表配置）；Prompt/Response 仍为明文落库，生产需结合数据库加密与脱敏策略。
-- 闭环治理的 kill switch 默认只吊销会话、不操作 Docker 容器（`MODELGUARD_KILL_SWITCH_DOCKER_ENABLED=false`）；容器级 `pause` / `kill` 与真实 Agent Hook（`agent_hook.py`）尚未在真实 OpenHands / MCP 环境中验证，边界实验默认使用模拟数据。
-- 路线图：真实平台联调与生产流量复验。Langfuse / OpenTelemetry 导出、LiteLLM 双向集成、Garak 报告导入、DeepEval 结果导入、工具权限治理（策略引擎 / 人工审批 / 权限档位 / 一次性令牌 / 执行回执）、闭环治理（风险时间线 / 准入拦截 / 会话锁 / kill switch / 边界对比实验）、用户用量分析、Agent 轨迹评估、沙箱一致性探测（环境快照 / 基线比对 / 泄露探针）、RBAC 与数据保留已实现。
+- 闭环治理的 kill switch 默认只吊销会话、不操作 Docker 容器（`MODELGUARD_KILL_SWITCH_DOCKER_ENABLED=false`）；边界实验默认使用模拟数据，容器级 `pause` / `kill` 未在真实容器上开启验证。
+- 真实平台联调已完成（2026-12-21，详见 `docs/VALIDATION.md` 9.19）：OpenHands Agent Server 1.49.1（Mock + 真实 `deepseek-v3.2` 模型 + Pre/Post hook）、LiteLLM 1.114.2 Proxy 回调、Langfuse 3.227.1 OTLP 导出、官方 MCP SDK 2.4.0 ToolGate 服务器、Falco 0.45.2 `program_output` Webhook。Falco 在 Docker Desktop 上仅验证自定义探针规则；真实模型对默认参数正则策略的 glob 绕过见 `docs/INTEGRATION.md` 4.1，生产需补充更严格的策略。
+- 路线图：生产流量复验（四层发布门禁与线上 A/B 统计在类生产流量下的复验）。Langfuse / OpenTelemetry 导出、LiteLLM 双向集成、Garak 报告导入、DeepEval 结果导入、工具权限治理（策略引擎 / 人工审批 / 权限档位 / 一次性令牌 / 执行回执）、闭环治理（风险时间线 / 准入拦截 / 会话锁 / kill switch / 边界对比实验）、用户用量分析、Agent 轨迹评估、沙箱一致性探测（环境快照 / 基线比对 / 泄露探针）、RBAC 与数据保留已实现。
 
 ---
 

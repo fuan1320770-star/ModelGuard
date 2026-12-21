@@ -150,6 +150,12 @@ program_output:
 - 若 Falco 运行在 Kubernetes 中，也可由日志采集器把 Falco JSON 日志按行 POST 到同一接口（JSONL 每行一条）。
 - `Authorization` 可省略（本地控制台默认不强制鉴权），但跨主机部署建议携带网关 API Key。
 
+**真实 Falco 联调注意（实测 Falco 0.45.2）**：
+
+- 容器内以 `modern_ebpf` 引擎运行时，Docker Desktop 等环境通常需要 `--privileged` 与 `-e HOST_ROOT=/`，否则会报 `directory '/host/proc/' doesn't exist` 或 tracepoint 缺失；实际事件采集需在能加载 eBPF 的 Linux 主机/集群内核上验证。
+- `program_output.keep_alive: false` 时 Falco 会为每条告警 spawn 一个 shell 执行 `program`；如果规则条件过宽（例如 `proc.name=sh`），Webhook 自己的 `sh -c curl ...` 也会命中规则造成告警循环。请用更具体的条件（例如命令/参数包含特定探针标记），或在条件中排除 Webhook 进程。
+- `json_output: true` 的告警经 `curl --data-binary @-` POST 到接口后，ModelGuard 按单条 JSON 对象解析；`?session_id=` 会覆盖告警自带会话（实测 `ses_falco_real_2` 生成 1 条 `falco.alert` 事件与 1 条 `falco-alert` 发现）。
+
 ## 7. 配置项
 
 | 环境变量 | 默认值 | 说明 |
@@ -173,6 +179,8 @@ program_output:
 - 鉴权策略与其它集成接口一致：本地控制台可匿名调用，携带密钥时校验；公网 / 跨主机部署应启用网关 API Key。
 
 ## 10. 验证结果
+
+- **真实 Falco 端到端**：2026-12-21 在本地运行 `falcosecurity/falco:latest`（0.45.2，modern_ebpf），通过 `program_output` 调用 `curl` 把 JSON 告警 POST 到 `http://host.docker.internal:8200/api/integrations/falco/alerts?session_id=ses_falco_real_2`；触发自定义探针规则后接口返回 `{"ingested":1,"findings_created":1,"sessions":["ses_falco_real_2"],"priorities":{"warning":1}}`，ModelGuard `GET /api/audit/sessions/ses_falco_real_2` 返回 `source=falco`、`type=falco.alert`、`severity=medium` 事件与 `Falco: ModelGuard integration probe` 发现。`POST /api/integrations/checks/falco`（或 `integration_check.py falco`）内置同格式自检。
 
 - 后端单测：新增 `backend/tests/test_falco_ingest.py` 7 个用例（多格式解析、优先级映射、会话 / Agent 提取、接口入库与审计关联、`?session_id=` 覆盖与 Trace 关联、禁用 / 校验 / 上限、CLI dry-run、Demo 种子），全量 `pytest` 79 passed。
 - 闭环联动：critical Falco 告警会触发 kill switch 并吊销会话（默认仅吊销，Docker 动作由 `MODELGUARD_KILL_SWITCH_DOCKER_ENABLED` 控制）；`smoke_test.py` 第 16 步以 Emergency 告警验证了 `KillSwitchAction`、会话锁与风险时间线，详见 `docs/VALIDATION.md` 9.8 节。
