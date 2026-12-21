@@ -1164,3 +1164,209 @@ def test_gate_report_requires_completed_experiment_and_rejects_tampered_snapshot
         assert "completed experiment" in response.json()["detail"]
         missing = client.get("/api/prompt-experiments/pex_missing/gate-report")
         assert missing.status_code == 404
+
+
+def test_quality_label_api_and_production_like_traffic_revalidation(tmp_path: Path):
+    app = create_app(make_settings(tmp_path))
+    with TestClient(app) as client:
+        asset, versions = _create_asset(client, "gate-prod-replay-prompt")
+        config = {
+            **RELAXED_GATE_CONFIG,
+            "online": {
+                "observation_minutes": 0,
+                "min_traffic": 10,
+                "min_canary_traffic": 5,
+                "max_error_rate": 0.05,
+                "max_security_findings": 0,
+                "max_bypassed_calls": 0,
+                "require_quality_labels": True,
+                "min_quality_samples": 5,
+                "min_pass_rate": 0.75,
+            },
+        }
+        experiment, report = _passing_experiment(client, asset["id"], gate_config=config)
+        assert report["status"] == "pass"
+        detail = _asset(client, asset["id"])
+        started = _rollout(
+            client,
+            asset["id"],
+            {
+                "version": "v2",
+                "canary_percent": 40,
+                "expected_routing_revision": detail["routing_revision"],
+                "gate_report_id": report["id"],
+                "eval_experiment_id": experiment["id"],
+                "operator": "prod-replay-test",
+            },
+        )
+        assert started.status_code == 200, started.text
+        online_experiment_id = started.json()["release"]["experiment_id"]
+
+        canary_sessions = [
+            _pick_session(asset["id"], online_experiment_id, canary=True, percent=40, start=index * 500)
+            for index in range(4)
+        ]
+        stable_sessions = [
+            _pick_session(asset["id"], online_experiment_id, canary=False, percent=40, start=index * 500)
+            for index in range(4)
+        ]
+        canary_traces = [
+            _chat(
+                client,
+                prompt_name=asset["name"],
+                session_id=session,
+                user_id=f"prod-user-{index % 2}",
+            )
+            for index, session in enumerate(canary_sessions)
+        ]
+        # Repeat one canary session to exercise multi-request sessions in the denominators.
+        canary_traces.append(
+            _chat(client, prompt_name=asset["name"], session_id=canary_sessions[0], user_id="prod-user-0")
+        )
+        stable_traces = [
+            _chat(
+                client,
+                prompt_name=asset["name"],
+                session_id=session,
+                user_id=f"prod-user-{index % 2}",
+            )
+            for index, session in enumerate(stable_sessions)
+        ]
+        stable_traces.append(
+            _chat(client, prompt_name=asset["name"], session_id=stable_sessions[0], user_id="prod-user-0")
+        )
+        assert {trace["prompt_version_id"] for trace in canary_traces} == {versions[1]["id"]}
+        assert {trace["prompt_version_id"] for trace in stable_traces} == {versions[0]["id"]}
+
+        for _ in range(2):
+            non_experiment = client.post(
+                "/v1/chat/completions",
+                json={"model": "mock-orion-large", "messages": [{"role": "user", "content": "prod anon"}]},
+                headers={
+                    **_auth(client),
+                    "X-ModelGuard-Prompt": asset["name"],
+                    "X-ModelGuard-Prompt-Vars": "{}",
+                },
+            )
+            assert non_experiment.status_code == 200, non_experiment.text
+
+        blocked = _promote(
+            client,
+            asset["id"],
+            {
+                "expected_routing_revision": started.json()["asset"]["routing_revision"],
+                "gate_report_id": report["id"],
+            },
+        )
+        assert blocked.status_code == 409
+        assert "online.quality" in blocked.json()["detail"]
+
+        missing_trace = client.post("/api/traces/trc_missing/quality-label", json={"passed": True})
+        assert missing_trace.status_code == 404
+        invalid_label = client.post(
+            f"/api/traces/{canary_traces[0]['id']}/quality-label",
+            json={"labeler": "qa-bot"},
+        )
+        assert invalid_label.status_code == 422
+
+        for index, trace in enumerate(canary_traces):
+            response = client.post(
+                f"/api/traces/{trace['id']}/quality-label",
+                json={"passed": index != 4, "labeler": "qa-bot", "source": "prod_replay"},
+            )
+            assert response.status_code == 200, response.text
+            assert response.json()["task_passed"] is (index != 4)
+            assert response.json()["quality"]["source"] == "prod_replay"
+        for index, trace in enumerate(stable_traces):
+            response = client.post(
+                f"/api/traces/{trace['id']}/quality-label",
+                json={"passed": index != 4, "labeler": "qa-bot", "source": "prod_replay"},
+            )
+            assert response.status_code == 200, response.text
+
+        labeled_trace = client.get(f"/api/traces/{canary_traces[0]['id']}").json()["trace"]
+        assert labeled_trace["metadata"]["task_passed"] is True
+        assert labeled_trace["metadata"]["quality"]["labeler"] == "qa-bot"
+
+        decision = client.post(
+            "/api/tool-gate/check",
+            headers=_auth(client),
+            json={
+                "tool": "read_file",
+                "arguments": {"path": "README.md"},
+                "session_id": canary_sessions[0],
+                "agent": "prod-replay-test",
+                "trace_id": canary_traces[0]["id"],
+            },
+        )
+        assert decision.status_code == 200, decision.text
+        execution = client.post(
+            "/api/tool-gate/executions",
+            headers=_auth(client),
+            json={
+                "tool": "read_file",
+                "arguments": {"path": "README.md"},
+                "session_id": canary_sessions[0],
+                "agent": "prod-replay-test",
+                "trace_id": canary_traces[0]["id"],
+                "decision_id": decision.json()["decision_id"],
+                "status": "succeeded",
+                "output": "production-like execution",
+                "source": "replay",
+            },
+        )
+        assert execution.status_code == 200, execution.text
+        assert execution.json()["verified"] is True
+        assert execution.json()["policy_bypassed"] is False
+
+        stats = client.get(f"/api/prompts/{asset['id']}/ab-stats").json()
+        exp_stats = next(item for item in stats["experiments"] if item["experiment_id"] == online_experiment_id)
+        variants = {item["original_variant"]: item for item in exp_stats["variants"]}
+        assert exp_stats["requests"] == 10
+        assert exp_stats["unique_sessions"] == 8
+        assert exp_stats["unique_users"] == 2
+        assert variants["canary"]["requests"] == 5
+        assert variants["stable"]["requests"] == 5
+        assert variants["canary"]["error_rate"]["denominator"] == 5
+        assert variants["canary"]["task_metrics"]["status"] == "ok"
+        assert variants["canary"]["task_metrics"]["denominator"] == 5
+        assert variants["canary"]["task_metrics"]["pass_rate"] == 0.8
+        assert variants["stable"]["task_metrics"]["pass_rate"] == 0.8
+        assert variants["canary"]["security"]["executions"]["total"] == 1
+        assert variants["canary"]["security"]["executions"]["executed"] == 1
+        assert variants["canary"]["security"]["executions"]["bypassed"] == 0
+        assert stats["non_experiment"]["requests"] == 2
+        assert stats["multi_asset"]["dedupe_unit"] == "source_event_type:source_event_id"
+
+        filtered = client.get(
+            f"/api/prompts/{asset['id']}/ab-stats",
+            params={"experiment_id": online_experiment_id, "variant": "canary", "model": "mock-orion-large"},
+        ).json()
+        filtered_exp = next(item for item in filtered["experiments"] if item["experiment_id"] == online_experiment_id)
+        assert [item["original_variant"] for item in filtered_exp["variants"]] == ["canary"]
+        assert filtered_exp["variants"][0]["requests"] == 5
+
+        promoted = _promote(
+            client,
+            asset["id"],
+            {
+                "expected_routing_revision": started.json()["asset"]["routing_revision"],
+                "gate_report_id": report["id"],
+                "operator": "prod-replay-test",
+            },
+        )
+        assert promoted.status_code == 200, promoted.text
+        online_gate = promoted.json()["release"]["gate_report"]["online_gate"]
+        assert online_gate["status"] == "pass"
+        assert online_gate["failed_checks"] == []
+        assert online_gate["insufficient_checks"] == []
+        assert promoted.json()["asset"]["active_version_id"] == versions[1]["id"]
+        assert promoted.json()["asset"]["current_experiment_id"] is None
+
+        after = client.get(
+            f"/api/prompts/{asset['id']}/ab-stats",
+            params={"experiment_id": online_experiment_id},
+        ).json()
+        after_exp = next(item for item in after["experiments"] if item["experiment_id"] == online_experiment_id)
+        assert after_exp["status"] == "ended"
+        assert after_exp["archived_sessions_kept_in_original_experiment"] is True

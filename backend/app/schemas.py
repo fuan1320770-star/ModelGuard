@@ -231,6 +231,13 @@ class ToolCheckIn(BaseModel):
     execution_token: str | None = Field(default=None, max_length=64)
 
 
+class TraceQualityLabelIn(BaseModel):
+    passed: bool
+    labeler: str = Field(default="operator", max_length=120)
+    source: str = Field(default="manual", max_length=60)
+    note: str = Field(default="", max_length=2000)
+
+
 class ToolExecutionIn(BaseModel):
     tool: str = Field(min_length=1, max_length=160)
     arguments: Any = None

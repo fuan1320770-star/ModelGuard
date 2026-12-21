@@ -488,6 +488,15 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 - **真实 OpenHands Agent Server 1.49.1**：以 Mock 模型与真实 `deepseek-v3.2` 模型分别完成拒绝 / 允许两条任务：PreToolUse hook 调用 ToolGate 并在 deny 时以退出码 2 阻止执行（`UserRejectObservation`），PostToolUse 上报执行回执；允许路径读取 MCP `read_file` 成功，回执 `verified`、DLP 脱敏 2 处，会话最终风险 `approved_executed` / `info`、`consistency_issues=0`；拒绝路径最终风险 `blocked` / `high`、`consistency_issues=0`、`traces` 与会话关联完整。真实模型运行中观察到模型用 glob（`compgen -G "/var/run/dock*"`）或目录列表绕开按参数字符串匹配的默认策略并执行成功，已作为策略加固边界记录在 `docs/INTEGRATION.md` 4.1。
 - **自动化结果**：全量后端 191 个 pytest 用例：182 passed、9 skipped（PostgreSQL 相关，未配置 `MODELGUARD_TEST_POSTGRES_URL`），Ruff lint / format 通过；本阶段未改前端，最终统一复跑 `npm run check`。
 
+### 9.20 类生产流量下的四层发布门禁与线上 A/B 统计复验
+
+- **质量标签回流 API**：新增 `POST /api/traces/{trace_id}/quality-label`（请求体 `passed` + `labeler` / `source` / `note`），把显式已验证任务标签写入 Trace metadata（`quality` + `task_passed`），供线上 A/B `task_metrics` 与 Promote 门禁使用；Trace 不存在返回 404，缺少 `passed` 返回 422。
+- **类生产流量回放脚本**：新增 `backend/scripts/production_replay.py`（stdlib，运行于真实 `uvicorn` 进程）：创建 Prompt v1/v2、Agent 数据集与离线 A/B 实验，获取并复用不可变四层门禁报告，带 `gate_report_id` 启动灰度并冻结线上观察策略；通过**多线程并发网关流量**模拟多用户 / 多会话 / 每会话多请求 / 多应用（checkout / support / assistant）与非实验匿名流量，经 ToolGate API 写入关联 Trace 的决策与执行回执，调用质量标签 API 回流标签，校验 `ab-stats` 分母 / 过滤 / 安全去重，确认标签回流前 Promote 被 409 `online.quality` 阻断、回流后 Promote 通过并关闭实验。
+- **本地 live 验证（全新数据目录，SQLite）**：
+  - 首次回放：190 个请求 / 8 并发，4.758 秒（39.93 req/s）；实验流量 180（canary 52 / stable 128），非实验 10；四层门禁 `pass`（safety / quality / efficiency / statistics），复用同一 `gate_report_id`；标签前 Promote 409（`online.quality`），标签后 canary 通过率 0.807692、stable 0.75，canary 安全执行 3/3 verified、bypassed=0，`ab-stats` 过滤 `variant=canary&model=mock-orion-large` 仅返回 canary；Promote `online_gate.status=pass`，active version 切到 v2，实验状态 `ended` 且历史会话保留原归因。
+  - 规模回放：610 个请求 / 16 并发，16.07 秒（37.95 req/s）；实验流量 600（canary 165 / stable 435），非实验 10；标签前仍 409 阻断，标签后 canary 0.8 / stable 0.751724，`online_gate=pass`（failed/insufficient 均为空），Promote 成功。
+- **自动化测试**：`tests/test_release_gate.py` 新增第 8 个用例 `test_quality_label_api_and_production_like_traffic_revalidation`，用 TestClient 覆盖质量标签 API（404 / 422 / 200 与 metadata 落盘）、类生产混合流量（canary / stable / 重复会话 / 非实验）、`ab-stats` 分母与过滤、ToolGate 安全证据、标签前 409 阻断与标签后 Promote `online_gate=pass`、实验结束归档归因。全量后端 192 个 pytest 用例：183 passed、9 skipped（PostgreSQL 相关，未配置 `MODELGUARD_TEST_POSTGRES_URL`）；Ruff lint / format 与前端 `npm run check`（ESLint、TypeScript、Vitest、生产构建）均通过。
+
 ## 10. 未完成事项与依赖条件
 
 | 事项 | 未完成原因 | 需要的条件 |
@@ -504,7 +513,7 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 | 真实飞书电子表格写入 | 本地飞书应用未开通 `sheets:spreadsheet` 权限（99991672） | 在飞书开放平台为应用开通表格权限并给文档授权后配置 `MODELGUARD_FEISHU_SHEET_TOKEN` |
 | 真实飞书群 Webhook / 应用消息推送 | 已通过 MockTransport 校验签名与卡片结构；未向真实群发送消息 | 在控制台创建 Webhook / 群聊订阅并点击 Test |
 | 阶段 10.4 受控沙箱执行器 | 已实现本地受控目录沙箱（`executor_mode=sandbox`：每 trial 临时目录、真实文件读写、白名单 shell、网络工具禁用、越界路径拒绝、结束后回收与 `sandbox_execution` 证据），并在 Skill 消融集成测试中验证；它是本地确定性评测沙箱，不是容器 / VM 隔离边界，未接入真实环境镜像与平台级依赖锁 | 生产级隔离仍需容器 / 微虚机运行时、镜像与依赖锁记录及真实模型后端；当前仅用于离线评测与安全指标证据验证 |
-| 阶段 10.5 门禁与线上观测边界 | 四层发布门禁、不可变门禁报告、发布 / Promote 阻断、线上 A/B 统计与控制台已实现并验证（见 9.13）；本机未接入真实模型、生产流量与人工 / 评测质量标签回流，线上任务指标在无标签时保持 `N/A`，不替代生产统计结论 | 生产流量接入并回流质量标签与真实观测窗口后复验线上门禁阈值 |
+| 阶段 10.5 门禁与线上观测边界 | 四层发布门禁、不可变门禁报告、发布 / Promote 阻断、线上 A/B 统计与控制台已实现；质量标签回流 API 与类生产并发流量回放已完成（610 请求 / 16 并发，见 9.20）；当前回放基于本地 Mock 目标与模拟验证标签，未接入真实外部模型 / 线上生产流量与真实人工审阅窗口 | 将 `production_replay.py` 指向真实 Provider 与生产镜像/流量，接入真实质量标签回流并等待真实观测窗口后复核阈值 |
 
 ## 11. 复现命令
 

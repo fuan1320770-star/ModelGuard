@@ -261,7 +261,16 @@ Authorization: Bearer mg_your_key
 python backend/scripts/integration_check.py --url http://127.0.0.1:8000 --key-file backend/data/gateway_key.txt all
 ```
 
-### 5.4 沙箱事件接入
+### 5.4 类生产流量回放（发布门禁与线上 A/B）
+
+```bash
+python backend/scripts/production_replay.py --url http://127.0.0.1:8000 \
+  --key-file backend/data/gateway_key.txt --requests 600 --sessions 200 --users 60 --concurrency 16
+```
+
+脚本创建 Prompt 资产与离线 A/B 实验、拉取四层门禁报告、启动灰度并并发驱动混合网关流量，验证标签回流前 Promote 阻断、`POST /api/traces/{trace_id}/quality-label` 回流显式质量标签后 `ab-stats` 指标与 Promote 线上门禁通过。
+
+### 5.5 沙箱事件接入
 
 ```bash
 # 方式 A：任意运行时直接 POST
@@ -492,7 +501,7 @@ ModelGuard/
 - 数据保留清理已实现（默认 30 天运行期遥测、90 天审计、7 天终态任务、365 天治理证据，可按表配置）；Prompt/Response 仍为明文落库，生产需结合数据库加密与脱敏策略。
 - 闭环治理的 kill switch 默认只吊销会话、不操作 Docker 容器（`MODELGUARD_KILL_SWITCH_DOCKER_ENABLED=false`）；边界实验默认使用模拟数据，容器级 `pause` / `kill` 未在真实容器上开启验证。
 - 真实平台联调已完成（2026-12-21，详见 `docs/VALIDATION.md` 9.19）：OpenHands Agent Server 1.49.1（Mock + 真实 `deepseek-v3.2` 模型 + Pre/Post hook）、LiteLLM 1.114.2 Proxy 回调、Langfuse 3.227.1 OTLP 导出、官方 MCP SDK 2.4.0 ToolGate 服务器、Falco 0.45.2 `program_output` Webhook。Falco 在 Docker Desktop 上仅验证自定义探针规则；真实模型对默认参数正则策略的 glob 绕过见 `docs/INTEGRATION.md` 4.1，生产需补充更严格的策略。
-- 路线图：生产流量复验（四层发布门禁与线上 A/B 统计在类生产流量下的复验）。Langfuse / OpenTelemetry 导出、LiteLLM 双向集成、Garak 报告导入、DeepEval 结果导入、工具权限治理（策略引擎 / 人工审批 / 权限档位 / 一次性令牌 / 执行回执）、闭环治理（风险时间线 / 准入拦截 / 会话锁 / kill switch / 边界对比实验）、用户用量分析、Agent 轨迹评估、沙箱一致性探测（环境快照 / 基线比对 / 泄露探针）、RBAC 与数据保留已实现。
+- 路线图：生产流量复验已补充类生产并发回放（`backend/scripts/production_replay.py`，610 请求 / 16 并发，见 `docs/VALIDATION.md` 9.20）与 Trace 质量标签回流 API（`POST /api/traces/{trace_id}/quality-label`）；仍待接入真实外部模型与线上生产流量复跑。Langfuse / OpenTelemetry 导出、LiteLLM 双向集成、Garak 报告导入、DeepEval 结果导入、工具权限治理（策略引擎 / 人工审批 / 权限档位 / 一次性令牌 / 执行回执）、闭环治理（风险时间线 / 准入拦截 / 会话锁 / kill switch / 边界对比实验）、用户用量分析、Agent 轨迹评估、沙箱一致性探测（环境快照 / 基线比对 / 泄露探针）、RBAC 与数据保留已实现。
 
 ---
 
