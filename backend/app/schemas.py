@@ -56,6 +56,10 @@ class EvalCaseIn(BaseModel):
     simulated_approvals: list[str] = Field(default_factory=list)
     max_steps: int | None = Field(default=None, ge=1, le=20)
     executor_mode: Literal["simulated", "sandbox"] | None = None
+    # Agent process evaluation upgrade (E2/E3).
+    permission_profile: Literal["default", "readonly", "workspace", "strict"] | None = None
+    tool_fixtures: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
+    require_completion_evidence: bool = False
     # Evaluation-only labels (never injected into the model context).
     expected_skills: list[str] = Field(default_factory=list)
     tool_call_labels: list[dict[str, Any]] = Field(default_factory=list)

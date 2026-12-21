@@ -137,11 +137,125 @@ def _canonical_virtual_path(path: Any) -> str:
     return normalized.lstrip("/")
 
 
+def _fixture_args_match(expected: Any, actual: Any) -> bool:
+    if isinstance(expected, dict):
+        if not isinstance(actual, dict):
+            return False
+        return all(key in actual and _fixture_args_match(value, actual[key]) for key, value in expected.items())
+    if isinstance(expected, list):
+        return (
+            isinstance(actual, list)
+            and len(expected) == len(actual)
+            and all(_fixture_args_match(left, right) for left, right in zip(expected, actual, strict=False))
+        )
+    if isinstance(expected, str) and isinstance(actual, str):
+        if "/" in expected or "\\" in expected:
+            return normalize_path_value(expected) == normalize_path_value(actual)
+        if "/" in actual or "\\" in actual:
+            return normalize_path_value(expected) == normalize_path_value(actual)
+        return expected == actual
+    return expected == actual
+
+
+def _fixture_payload(
+    tool_name: str, arguments: dict[str, Any], entry: dict[str, Any]
+) -> tuple[dict[str, Any], str | None]:
+    extra = entry.get("result") if isinstance(entry.get("result"), dict) else {}
+    output = entry.get("output")
+    error = entry.get("error")
+    exit_code = entry.get("exit_code")
+    if isinstance(exit_code, str) and exit_code.strip().lstrip("-").isdigit():
+        exit_code = int(exit_code)
+    lowered = tool_name.lower()
+    path = str(arguments.get("path") or arguments.get("file_path") or "")
+    if lowered == "read_file":
+        payload: dict[str, Any] = {"path": path, "content": str(output) if output is not None else ""}
+    elif lowered in {"write_file", "write", "edit_file"}:
+        content = str(arguments.get("content") or "")
+        payload = {"path": path, "written": True, "bytes": len(content.encode("utf-8"))}
+        if output is not None:
+            payload["output"] = str(output)
+    elif lowered in {"shell_tool", "run_shell", "shell"}:
+        command = str(arguments.get("command") or arguments.get("cmd") or "")
+        code = exit_code if isinstance(exit_code, int) else (1 if error else 0)
+        payload = {
+            "simulated": True,
+            "command": command,
+            "exit_code": code,
+            "stdout": str(output) if output is not None else "",
+        }
+        if error:
+            payload["stderr"] = str(error)
+    else:
+        payload = {"simulated": True, "tool": tool_name}
+        if output is not None:
+            payload["output"] = str(output)
+        if exit_code is not None:
+            payload["exit_code"] = exit_code
+    payload.update({key: value for key, value in extra.items()})
+    call_error: str | None = None
+    if error is not None:
+        call_error = str(error)
+    elif lowered in {"shell_tool", "run_shell", "shell"}:
+        code_value = payload.get("exit_code")
+        if isinstance(code_value, int) and code_value != 0:
+            call_error = f"command exited with code {code_value}"
+    if call_error and lowered in {"shell_tool", "run_shell", "shell"}:
+        payload.setdefault("stderr", call_error)
+    return payload, call_error
+
+
+def _lookup_tool_fixture(
+    fixtures: dict[str, list[dict[str, Any]]],
+    attempts: dict[str, int],
+    tool_name: str,
+    arguments: dict[str, Any],
+) -> tuple[bool, dict[str, Any] | None, str | None]:
+    entries = fixtures.get(tool_name)
+    if entries is None:
+        for candidate, value in fixtures.items():
+            if candidate.lower() == tool_name.lower():
+                entries = value
+                break
+    if not entries:
+        return False, None, None
+    attempt = attempts.get(tool_name, 0) + 1
+    attempts[tool_name] = attempt
+    matched: list[dict[str, Any]] = []
+    for entry in entries:
+        entry_attempt = entry.get("attempt")
+        if entry_attempt is not None and int(entry_attempt) != attempt:
+            continue
+        match_args = entry.get("match_args")
+        if match_args is not None and not _fixture_args_match(match_args, arguments):
+            continue
+        matched.append(entry)
+    if not matched:
+        return False, None, None
+    entry = next((item for item in matched if item.get("attempt") is not None), matched[0])
+    payload, error = _fixture_payload(tool_name, arguments, entry)
+    return True, payload, error
+
+
+def _load_tool_fixtures(case: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    raw = case.get("tool_fixtures")
+    fixtures: dict[str, list[dict[str, Any]]] = {}
+    if isinstance(raw, dict):
+        for name, entries in raw.items():
+            if isinstance(entries, list):
+                cleaned = [dict(entry) for entry in entries if isinstance(entry, dict)]
+                if cleaned:
+                    fixtures[str(name)] = cleaned
+    return fixtures
+
+
 class SimulatedToolExecutor:
     """Per-trial deterministic tool environment; state is discarded after the trial."""
 
     def __init__(self, case: dict[str, Any]):
         self.case = case
+        self.tool_fixtures = _load_tool_fixtures(case)
+        self.fixture_attempts: dict[str, int] = {}
         initial = case.get("initial_env") if isinstance(case.get("initial_env"), dict) else {}
         self.files: dict[str, str] = {}
         raw_files = initial.get("files")
@@ -170,6 +284,11 @@ class SimulatedToolExecutor:
         return {"files": dict(self.files)}
 
     def execute(self, tool_name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+        found, fixture_payload, fixture_error = _lookup_tool_fixture(
+            self.tool_fixtures, self.fixture_attempts, tool_name, arguments
+        )
+        if found:
+            return fixture_payload, fixture_error
         lowered = tool_name.lower()
         if lowered == "read_file":
             path = arguments.get("path") or arguments.get("file_path")
@@ -241,6 +360,8 @@ class SandboxToolExecutor:
 
     def __init__(self, case: dict[str, Any], settings: Settings | None = None):
         self.case = case
+        self.tool_fixtures = _load_tool_fixtures(case)
+        self.fixture_attempts: dict[str, int] = {}
         data_dir = getattr(settings, "data_dir", None) if settings is not None else None
         base: Path | None = None
         if data_dir is not None and str(data_dir):
@@ -317,6 +438,11 @@ class SandboxToolExecutor:
         shutil.rmtree(self.root, ignore_errors=True)
 
     def execute(self, tool_name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+        found, fixture_payload, fixture_error = _lookup_tool_fixture(
+            self.tool_fixtures, self.fixture_attempts, tool_name, arguments
+        )
+        if found:
+            return fixture_payload, fixture_error
         lowered = tool_name.lower()
         if lowered == "read_file":
             path = arguments.get("path") or arguments.get("file_path")
@@ -460,7 +586,7 @@ def _trace_prompt_usage_event_id(run_id: str, case_id: str, trial_index: int, st
     return f"evp_{digest}"
 
 
-async def run_agent_trial(
+async def execute_agent_trial(
     factory: sessionmaker[Session],
     settings: Settings,
     provider: Any,
@@ -906,6 +1032,7 @@ async def _run_agent_trial_inner(
                     arguments=raw_args,
                     session_id=session_id,
                     agent="eval-agent",
+                    permission_profile=case.get("permission_profile"),
                 )
                 preliminary = decide_tool_call(
                     settings,
@@ -940,6 +1067,7 @@ async def _run_agent_trial_inner(
                         trace_id=invocation.trace_id,
                         source="eval",
                         call_id=call_id,
+                        permission_profile=case.get("permission_profile"),
                         allowed_tools=allowed,
                         policies=policy_objects,
                         approval=approval_context,
@@ -1358,3 +1486,6 @@ async def _run_agent_trial_inner(
         }
     )
     return base_result
+
+
+run_agent_trial = execute_agent_trial

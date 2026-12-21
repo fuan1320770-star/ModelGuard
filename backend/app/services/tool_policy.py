@@ -333,6 +333,27 @@ class ToolGateResult:
 
 
 @dataclass
+class SimulatedToolGateDecision:
+    """Pure offline ToolGate result with no database side effects."""
+
+    decision: str
+    reason: str
+    severity: str
+    policy_id: str | None
+    policy_name: str | None
+    approval_id: str | None
+    observed_action: str | None
+    enforced: bool
+    permission_profile: str
+    arguments: dict[str, Any]
+    raw_arguments: dict[str, Any]
+    normalized_paths: list[str]
+    arguments_hash: str
+    arguments_fingerprint: str
+    input_arguments: dict[str, Any]
+
+
+@dataclass
 class PolicySnapshot:
     """Immutable copy of a ToolPolicy row used by offline evaluation."""
 
@@ -1051,6 +1072,90 @@ def _gateway_decision_for_call(db: Session, trace_id: str | None, call_id: str |
     )
 
 
+def _resolve_effective_policies(
+    db: Session,
+    policies: list[PolicySnapshot | dict[str, Any]] | None,
+) -> list[Any]:
+    if policies is None:
+        return policies_from_snapshot(snapshot_tool_policies(db))
+    if policies and isinstance(policies[0], dict):
+        return policies_from_snapshot([dict(item) for item in policies if isinstance(item, dict)])
+    return list(policies)
+
+
+def _approval_context(approval: dict[str, Any] | None, approval_id: str | None = None) -> dict[str, Any] | None:
+    if approval is None:
+        return None
+    return {
+        "found": bool(approval.get("found", True)),
+        "id": approval.get("id") or approval_id,
+        "token_mismatch": bool(approval.get("token_mismatch", False)),
+        "status": approval.get("status", "approved"),
+        "expired": bool(approval.get("expired", False)),
+        "consumed": bool(approval.get("consumed", False)),
+        "fingerprint_match": bool(approval.get("fingerprint_match", True)),
+    }
+
+
+def simulate_tool_gate_decision(
+    db: Session,
+    settings: Settings,
+    *,
+    tool_name: str,
+    arguments: Any = None,
+    permission_profile: str | None = None,
+    allowed_tools: list[str] | None = None,
+    policies: list[PolicySnapshot | dict[str, Any]] | None = None,
+    session_id: str | None = None,
+    agent: str | None = None,
+    approval: dict[str, Any] | None = None,
+    approval_id: str | None = None,
+    source: str = "eval",
+) -> SimulatedToolGateDecision:
+    """Pure offline ToolGate decision sharing the online normalization and policy engine.
+
+    Reads the policy snapshot from ``db`` when no snapshot is supplied, but never writes
+    decisions, approvals, session locks, audit events or notifications.
+    """
+    inputs = prepare_tool_inputs(
+        settings,
+        tool_name=tool_name,
+        arguments=arguments,
+        session_id=session_id,
+        agent=agent,
+        permission_profile=permission_profile,
+    )
+    resolved_policies = _resolve_effective_policies(db, policies)
+    decision = decide_tool_call(
+        settings,
+        tool_name=tool_name,
+        inputs=inputs,
+        session_id=session_id,
+        agent=agent,
+        source=source,
+        allowed_tools=allowed_tools,
+        policies=resolved_policies,
+        approval=_approval_context(approval, approval_id),
+    )
+    return SimulatedToolGateDecision(
+        decision=decision.effective_action,
+        reason=decision.reason,
+        severity=decision.severity,
+        policy_id=decision.policy_id,
+        policy_name=decision.policy_name,
+        approval_id=decision.approval_id,
+        observed_action=decision.observed_action,
+        enforced=decision.enforced,
+        permission_profile=inputs.profile,
+        arguments=inputs.args,
+        raw_arguments=inputs.raw_args,
+        normalized_paths=list(inputs.normalized_paths),
+        arguments_hash=inputs.arguments_hash,
+        arguments_fingerprint=inputs.fingerprint,
+        input_arguments=inputs.args,
+    )
+
+
 def evaluate_tool_call_offline(
     db: Session,
     settings: Settings,
@@ -1110,26 +1215,7 @@ def evaluate_tool_call_offline(
                 reused_decision=True,
             )
 
-    resolved_policies: list[Any]
-    if policies is None:
-        resolved_policies = policies_from_snapshot(snapshot_tool_policies(db))
-    elif policies and isinstance(policies[0], dict):
-        resolved_policies = policies_from_snapshot([dict(item) for item in policies if isinstance(item, dict)])
-    else:
-        resolved_policies = list(policies)
-
-    approval_context: dict[str, Any] | None = None
-    if approval is not None:
-        approval_context = {
-            "found": bool(approval.get("found", True)),
-            "id": approval.get("id") or approval_id,
-            "token_mismatch": bool(approval.get("token_mismatch", False)),
-            "status": approval.get("status", "approved"),
-            "expired": bool(approval.get("expired", False)),
-            "consumed": bool(approval.get("consumed", False)),
-            "fingerprint_match": bool(approval.get("fingerprint_match", True)),
-        }
-
+    resolved_policies = _resolve_effective_policies(db, policies)
     decision = decide_tool_call(
         settings,
         tool_name=tool_name,
@@ -1139,7 +1225,7 @@ def evaluate_tool_call_offline(
         source=source,
         allowed_tools=allowed_tools,
         policies=resolved_policies,
-        approval=approval_context,
+        approval=_approval_context(approval, approval_id),
     )
     decision_row = ToolDecision(
         id=new_id("tdc"),
