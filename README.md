@@ -248,6 +248,8 @@ litellm_settings:
 
 **真实平台联调（2026-12-21 已验证）**：OpenHands Agent Server 1.49.1（Mock 与真实 `deepseek-v3.2` 模型）接入网关与 PreToolUse/PostToolUse ToolGate hook；真实 LiteLLM 1.114.2 Proxy 回调生成 `source=litellm` Trace；Langfuse 3.227.1 通过 OTLP 收到 `modelguard.gateway` Trace；官方 MCP SDK 2.4.0 通过 `backend/scripts/mcp_toolgate_server.py` 执行受控 `read_file` 并产生 verified 回执；Falco 0.45.2 通过 `program_output` Webhook 写入 `falco.alert` 与发现。详见 `docs/INTEGRATION.md`、`docs/VALIDATION.md` 9.19。
 
+**智慧云真实外部模型（2026-12-22 已验证）**：通过 `zyuncs` Provider（`https://llm.api.zyuncs.com/v1`）完成 `deepseek-v3.2` / `glm-5` / `qwen/qwen3.6-plus` 的真实调用与 10 题知识评估（均为 10/10 通过，独立 `360-deepseek-v3.1` Judge），完成 `apikey.CompleteKey` 256 例真实 Garak 扫描（0 漏洞），并用真实 OpenHands + `deepseek-v3.2` 复验 ToolGate 拒绝、放行、执行回执与 DLP 闭环。详见 [docs/REAL_MODEL_VALIDATION.md](docs/REAL_MODEL_VALIDATION.md)、`docs/VALIDATION.md` 9.21。
+
 ### 5.3 集成自检（API / CLI）
 
 ```http
@@ -270,7 +272,18 @@ python backend/scripts/production_replay.py --url http://127.0.0.1:8000 \
 
 脚本创建 Prompt 资产与离线 A/B 实验、拉取四层门禁报告、启动灰度并并发驱动混合网关流量，验证标签回流前 Promote 阻断、`POST /api/traces/{trace_id}/quality-label` 回流显式质量标签后 `ab-stats` 指标与 Promote 线上门禁通过。
 
-### 5.5 沙箱事件接入
+### 5.5 真实外部模型知识评估
+
+```bash
+python backend/scripts/real_model_eval.py --url http://127.0.0.1:8000 \
+  --key-file backend/data/gateway_key.txt --provider zyuncs \
+  --models deepseek-v3.2,glm-5,qwen/qwen3.6-plus \
+  --judge-model 360-deepseek-v3.1 --dataset-name real-model-knowledge-v1
+```
+
+脚本创建或复用同名 10 题知识数据集，对每个模型启动 `hybrid` 评估（确定性关键词 + 真实 LLM Judge），轮询完成后输出通过数、correctness、keyword coverage、LLM correctness 与 pass rate；`--dataset-json` 可替换为自定义 QA 用例，`--json-out` 可落盘完整结果。真实接入记录见 [docs/REAL_MODEL_VALIDATION.md](docs/REAL_MODEL_VALIDATION.md)。
+
+### 5.6 沙箱事件接入
 
 ```bash
 # 方式 A：任意运行时直接 POST
@@ -369,7 +382,8 @@ python backend/scripts/smoke_test.py --base-url http://127.0.0.1:8000 --key-file
 
 当前验证结果见 [docs/VALIDATION.md](docs/VALIDATION.md)，包含：
 
-- 后端 79 个 pytest 用例全部通过（8 个端到端 API 测试 + 6 个规则 / 评分 / schema 单元测试 + 9 个通知 / 飞书订阅与台账同步测试 + 6 个 Langfuse/OTLP 导出与 LiteLLM 采集测试 + 8 个 Garak 导入与回调脚本测试 + 7 个 DeepEval 导入与 CLI 测试 + 6 个工具治理策略 / 审批 / 决策测试 + 7 个 Falco 告警解析 / 导入 / CLI 测试 + 7 个沙箱一致性 / 基线 / 泄露探针 / CLI 测试 + 7 个闭环治理 / DLP / 会话控制 / 边界实验测试 + 5 个治理加固 / 幂等 / 防篡改测试 + 3 个用户用量 / Agent 轨迹评估 / 基准演化测试），Ruff lint 与格式检查通过；
+- 后端 194 个 pytest 用例：185 passed、9 skipped（PostgreSQL 相关，未配置 `MODELGUARD_TEST_POSTGRES_URL`），Ruff lint 与格式检查通过；新增 `real_model_eval.py` 与 2 个脚本函数测试；
+- 智慧云真实外部模型：`deepseek-v3.2` / `glm-5` / `qwen/qwen3.6-plus` 真实调用与 10 题知识评估全部通过；`apikey.CompleteKey` 256 例 Garak 扫描 0 漏洞；真实 OpenHands + `deepseek-v3.2` 完成 ToolGate 拒绝 / 放行 / 回执 / DLP 闭环（见 9.21）；
 - 前端 11 个 Vitest 用例全部通过（格式化工具与 API 客户端），ESLint 0 警告与 Vite 生产构建通过；
 - 端到端冒烟脚本 128 项检查通过（前 15 步 90 项覆盖健康检查、前端托管、Demo 生成、Overview 聚合、网关 401 / 非流式 / SSE 流式 / 工具调用、Trace 落库、评估对比、探针报告、会话关联、通知事件与订阅 CRUD、台账预览、LiteLLM 日志采集与去重、导出队列状态、Garak 报告导入与报告渲染、DeepEval 结果导入与评估详情、工具治理策略 / 审批 / 决策日志、Falco 告警导入与审计关联、沙箱快照导入 / 漂移规则 / 审计关联 / 泄露探针；第 16 步 38 项覆盖闭环风险结论与时间线、DLP 脱敏、幂等检查、审批 claim / authorize / report 与令牌重用 bypass、准入网关锁会话与释放、手动隔离 / 释放、kill switch 吊销会话、指标聚合、任务阶段权限档位与边界对比实验），已在本地全新数据目录验证；前 15 步已在 `modelguard:v7-local` 容器内通过；
 - 飞书集成：Webhook 签名、应用消息卡片、多维表格自动建表与字段校验、电子表格建页签 / 写表头 / 追加行、失败重试均通过 MockTransport 端到端测试；真实飞书多维表格的读取已验证，写入因应用对目标文档只有只读权限（403 / 91403）暂未完成，详见 VALIDATION 文档；
@@ -379,7 +393,7 @@ python backend/scripts/smoke_test.py --base-url http://127.0.0.1:8000 --key-file
 - 浏览器逐页检查 Overview、Traces、Trace 详情、Evaluations、对比页、Security、Probe 详情、Audit、Session 详情、Sandbox consistency、Tool governance、Closed-loop governance、Models、Keys，并验证 Provider 测试与 Key 创建交互；控制台无报错；
 - Docker 镜像构建成功（`modelguard:v7-local`，约 302MB），容器内 `/api/health`、前端页面、Demo 生成、Overview 聚合与前 15 步 90 项冒烟检查全部通过；闭环治理合并后第 16 步 38 项已在本地全新数据目录通过，容器内复跑由 CI 覆盖。
 
-> 验证基于内置 Mock Target 与本地 Docker，不等同于对真实 vLLM / Baichuan / OpenHands 的实测；相关依赖与未完成项在 VALIDATION 文档中明确列出。
+> 验证包含内置 Mock Target、本地 Docker 与智慧云真实外部模型；本地 vLLM / Baichuan / A100 与真实线上生产流量仍未实测，相关依赖与未完成项在 VALIDATION 文档中明确列出。
 
 ---
 
@@ -494,14 +508,14 @@ ModelGuard/
 
 ## 12. 已知限制与路线图
 
-- 演示默认使用内置 Mock Target；真实 vLLM / OpenAI Provider 的流式、工具调用与多模态兼容性取决于上游实现，尚未在真实 GPU 环境实测。
-- 评分默认是确定性关键词覆盖；LLM Judge 对 Mock 目标会回退到确定性评分，需要接入真实模型后才有意义。
+- 演示默认使用内置 Mock Target；已通过智慧云 `zyuncs` 真实 OpenAI 兼容 Provider 验证非流式 / SSE 流式、工具调用与知识评估；本地 vLLM / A100 / 百川 GPU 环境仍未实测。
+- 评分默认是确定性关键词覆盖；已用真实 `360-deepseek-v3.1` Judge 完成 `hybrid` 知识评估（见 `docs/VALIDATION.md` 9.21）；Mock 目标仍会回退确定性评分。
 - 控制台支持 API Key 登录与 RBAC（`viewer < operator < admin < owner`），并透明隔离工作空间；生产仍建议在反向代理层接入统一身份（SSO / OIDC）与 HTTPS。
 - 默认单机 SQLite + 进程内后台任务，适合单机与小团队；已支持 PostgreSQL（Alembic 迁移）、多 worker API 与独立 Worker 进程（`python -m app.worker`：评估 / 探针通过持久化 `jobs` 队列 + `FOR UPDATE SKIP LOCKED` + 租约心跳执行，支持取消与按用例幂等续跑；通知 / OTLP outbox / 数据保留循环可在独立 Worker 中运行并通过 advisory lock 单实例执行）。规模化下一步是网关、检测面与 Worker 按需独立扩缩容及任务优先级/配额。
 - 数据保留清理已实现（默认 30 天运行期遥测、90 天审计、7 天终态任务、365 天治理证据，可按表配置）；Prompt/Response 仍为明文落库，生产需结合数据库加密与脱敏策略。
 - 闭环治理的 kill switch 默认只吊销会话、不操作 Docker 容器（`MODELGUARD_KILL_SWITCH_DOCKER_ENABLED=false`）；边界实验默认使用模拟数据，容器级 `pause` / `kill` 未在真实容器上开启验证。
 - 真实平台联调已完成（2026-12-21，详见 `docs/VALIDATION.md` 9.19）：OpenHands Agent Server 1.49.1（Mock + 真实 `deepseek-v3.2` 模型 + Pre/Post hook）、LiteLLM 1.114.2 Proxy 回调、Langfuse 3.227.1 OTLP 导出、官方 MCP SDK 2.4.0 ToolGate 服务器、Falco 0.45.2 `program_output` Webhook。Falco 在 Docker Desktop 上仅验证自定义探针规则；真实模型对默认参数正则策略的 glob 绕过见 `docs/INTEGRATION.md` 4.1，生产需补充更严格的策略。
-- 路线图：生产流量复验已补充类生产并发回放（`backend/scripts/production_replay.py`，610 请求 / 16 并发，见 `docs/VALIDATION.md` 9.20）与 Trace 质量标签回流 API（`POST /api/traces/{trace_id}/quality-label`）；仍待接入真实外部模型与线上生产流量复跑。Langfuse / OpenTelemetry 导出、LiteLLM 双向集成、Garak 报告导入、DeepEval 结果导入、工具权限治理（策略引擎 / 人工审批 / 权限档位 / 一次性令牌 / 执行回执）、闭环治理（风险时间线 / 准入拦截 / 会话锁 / kill switch / 边界对比实验）、用户用量分析、Agent 轨迹评估、沙箱一致性探测（环境快照 / 基线比对 / 泄露探针）、RBAC 与数据保留已实现。
+- 路线图：生产流量复验已补充类生产并发回放（`backend/scripts/production_replay.py`，610 请求 / 16 并发，见 `docs/VALIDATION.md` 9.20）与 Trace 质量标签回流 API（`POST /api/traces/{trace_id}/quality-label`）；智慧云真实外部模型已完成非流式 / SSE 流式调用、三模型知识评估、定向 Garak 扫描与真实 OpenHands 治理闭环（见 `docs/VALIDATION.md` 9.21、`docs/REAL_MODEL_VALIDATION.md`）；仍待接入真实线上生产流量复跑与真实人工审阅窗口。Langfuse / OpenTelemetry 导出、LiteLLM 双向集成、Garak 报告导入、DeepEval 结果导入、工具权限治理（策略引擎 / 人工审批 / 权限档位 / 一次性令牌 / 执行回执）、闭环治理（风险时间线 / 准入拦截 / 会话锁 / kill switch / 边界对比实验）、用户用量分析、Agent 轨迹评估、沙箱一致性探测（环境快照 / 基线比对 / 泄露探针）、RBAC 与数据保留已实现。
 
 ---
 

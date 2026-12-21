@@ -8,6 +8,7 @@
 | --- | --- | --- |
 | OpenAI 兼容客户端 | 修改 `base_url` → `http://<modelguard>:8000/v1`，使用 `mg_` 网关密钥 | 只改配置 |
 | vLLM / 其他模型服务 | 在 **Model gateway** 注册为 `OpenAI-compatible` Provider | 不需要 |
+| 智慧云 `zyuncs` / 真实外部模型 | 在 **Model gateway** 注册 OpenAI-compatible Provider（`https://llm.api.zyuncs.com/v1`），上游 Key 仅服务端保存；模型名用 `zyuncs/<model>` 路由 | 只改配置；真实验证见 [REAL_MODEL_VALIDATION.md](REAL_MODEL_VALIDATION.md) |
 | LiteLLM | LiteLLM 的 `api_base` 指向 ModelGuard，或把 LiteLLM 配成上游 Provider；或配置回调把 LiteLLM 直连调用上报 ModelGuard（见第 8 节） | 只改配置 / 挂一个回调 |
 | Langfuse / OpenTelemetry | 设置 `MODELGUARD_LANGFUSE_HOST` 或 `MODELGUARD_OTLP_ENDPOINT`，Trace 自动以 OTLP 导出（见第 7 节） | 只改环境变量 |
 | 任意 OpenTelemetry 平台 / Collector | 将 OTLP exporter 指向 `http://<modelguard>:8000/v1/traces`、`/v1/logs`、`/v1/metrics`，或 gRPC `4317`，携带 `mg_` 网关密钥（见 7.4） | 只改 exporter 配置 |

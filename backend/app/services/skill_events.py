@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -133,7 +134,8 @@ def ingest_skill_events(
     batch_ids: dict[str, str] = {}
     ingested = 0
     duplicates = 0
-    for item in normalized:
+    batch_time = utcnow()
+    for offset, item in enumerate(normalized):
         key = item["idempotency_key"]
         existing = _existing_by_key(db, workspace_id, key)
         if existing is not None:
@@ -145,7 +147,9 @@ def ingest_skill_events(
             results.append({"id": batch_ids[key], "idempotency_key": key, "duplicate": True})
             continue
         event_id = new_id("ske")
-        row = SkillEvent(id=event_id, created_at=utcnow(), **item)
+        # Keep batch order stable even when the OS clock has coarse resolution:
+        # created_at alone can collide, and random ids must not decide event order.
+        row = SkillEvent(id=event_id, created_at=batch_time + timedelta(microseconds=offset), **item)
         try:
             with db.begin_nested():
                 db.add(row)
