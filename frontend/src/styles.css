@@ -5857,6 +5857,54 @@ a.signal-row:hover {
   flex-wrap: wrap;
 }
 
+.prompt-package-picker {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+  padding: 9px 10px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.prompt-package-picker input[type="file"] {
+  max-width: 100%;
+  font-size: 10.8px;
+  color: var(--muted);
+}
+
+.prompt-package-upload-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 7px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.prompt-package-upload-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.8px;
+  color: var(--text-soft);
+}
+
+.prompt-advanced {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+
+.prompt-advanced > summary {
+  cursor: pointer;
+  font-size: 10.6px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
 .prompt-version-content {
   max-height: 150px;
   overflow: auto;
@@ -6420,4 +6468,26 @@ a.signal-row:hover {
   .prompt-status-grid {
     grid-template-columns: 1fr;
   }
+}
+
+.auth-gate {
+  max-width: 560px;
+  margin: 48px auto;
+}
+.key-reveal {
+  display: block;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-soft, rgba(127, 127, 127, 0.12));
+  word-break: break-all;
+}
+.cell-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.field-error {
+  color: var(--danger, #f87171);
+  font-size: 13px;
 }

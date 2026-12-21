@@ -2,6 +2,7 @@ import type {
   ApiKey,
   AuditEvent,
   AuditSession,
+  AuthContext,
   BoundaryExperiment,
   ClosedLoopOverview,
   CompareResponse,
@@ -42,6 +43,9 @@ import type {
   ProviderTestResult,
   GateReport,
   ProviderUsageItem,
+  RetentionRun,
+  RetentionStatus,
+  Role,
   SandboxBaseline,
   SandboxOverview,
   SandboxSnapshot,
@@ -61,8 +65,33 @@ import type {
   ToolProfile,
   TraceBundle,
   TraceSummary,
+  User,
   UserUsageItem,
 } from "./types";
+
+const API_KEY_STORAGE = "modelguard_api_key";
+
+export function getApiKey(): string {
+  try {
+    return localStorage.getItem(API_KEY_STORAGE) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function setApiKey(value: string): void {
+  try {
+    if (value.trim()) localStorage.setItem(API_KEY_STORAGE, value.trim());
+    else localStorage.removeItem(API_KEY_STORAGE);
+  } catch {
+    /* localStorage unavailable */
+  }
+}
+
+function authHeaders(): Record<string, string> {
+  const key = getApiKey();
+  return key ? { Authorization: `Bearer ${key}` } : {};
+}
 
 export class ApiError extends Error {
   status: number;
@@ -75,6 +104,7 @@ export class ApiError extends Error {
 async function http<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
+    ...authHeaders(),
     ...((options.headers as Record<string, string>) || {}),
   };
   let response: Response;
@@ -107,7 +137,7 @@ function queryString(params: Record<string, string | number | boolean | null | u
 }
 
 export async function downloadFile(path: string, filename: string): Promise<void> {
-  const response = await fetch(path);
+  const response = await fetch(path, { headers: authHeaders() });
   if (!response.ok) throw new ApiError(`Download failed: ${response.status}`, response.status);
   const blob = await response.blob();
   const url = URL.createObjectURL(blob);
@@ -160,9 +190,26 @@ export const api = {
     http<ProviderSyncResult>(`/api/providers/${id}/sync-models`, { method: "POST" }),
 
   keys: () => http<{ items: ApiKey[] }>("/api/keys"),
-  createKey: (name: string) =>
-    http<ApiKey>("/api/keys", { method: "POST", body: JSON.stringify({ name }) }),
+  createKey: (name: string, options: { user_id?: string; role?: Role; expires_at?: string } = {}) =>
+    http<ApiKey>("/api/keys", { method: "POST", body: JSON.stringify({ name, ...options }) }),
   revokeKey: (id: string) => http<{ revoked: string }>(`/api/keys/${id}`, { method: "DELETE" }),
+
+  authMe: () => http<AuthContext>("/api/auth/me"),
+  users: () => http<{ items: User[] }>("/api/users"),
+  createUser: (body: { email: string; display_name?: string; role: Role; workspace_id?: string }) =>
+    http<User>("/api/users", { method: "POST", body: JSON.stringify(body) }),
+  updateUser: (id: string, body: { display_name?: string; role?: Role; status?: "active" | "disabled" }) =>
+    http<User>(`/api/users/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  disableUser: (id: string) => http<{ disabled: string }>(`/api/users/${id}`, { method: "DELETE" }),
+  userKeys: (id: string) => http<{ items: ApiKey[] }>(`/api/users/${id}/keys`),
+
+  retention: () => http<RetentionStatus>("/api/system/retention"),
+  retentionRuns: (limit = 20) => http<{ items: RetentionRun[] }>(`/api/system/retention/runs?limit=${limit}`),
+  runRetention: (dryRun = false) =>
+    http<RetentionRun & { cutoffs: Record<string, string | null> }>(
+      `/api/system/retention/run?dry_run=${dryRun ? "true" : "false"}`,
+      { method: "POST" },
+    ),
 
   datasets: () => http<{ items: EvalDataset[] }>("/api/datasets"),
   dataset: (id: string) => http<EvalDataset>(`/api/datasets/${id}`),
@@ -432,7 +479,12 @@ export const api = {
       trigger_description?: string;
       trigger_keywords?: string[];
       declared_tools?: string[];
-      package_files?: Array<{ path: string; content: string; executable?: boolean }>;
+      package_files?: Array<{
+        path: string;
+        content?: string;
+        content_base64?: string;
+        executable?: boolean;
+      }>;
     },
   ) =>
     http<{ version: PromptVersion; asset: PromptAsset }>(`/api/prompts/${encodeURIComponent(assetId)}/versions`, {
@@ -443,6 +495,23 @@ export const api = {
     http<PromptPackage>(
       `/api/prompts/${encodeURIComponent(assetId)}/versions/${encodeURIComponent(version)}/package`,
     ),
+  parsePromptPackageArchive: (file: File) =>
+    http<{
+      files: Array<{
+        path: string;
+        content_base64: string;
+        size: number;
+        sha256: string;
+        kind: string;
+        executable: boolean;
+      }>;
+      count: number;
+      total_bytes: number;
+    }>("/api/prompts/package-files/parse", {
+      method: "POST",
+      headers: { "Content-Type": "application/zip" },
+      body: file,
+    }),
   promptDiff: (assetId: string, fromVersion?: string, toVersion?: string) =>
     http<PromptDiff>(
       `/api/prompts/${encodeURIComponent(assetId)}/diff${queryString({

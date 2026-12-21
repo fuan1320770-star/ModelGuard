@@ -16,11 +16,12 @@ import {
   ShieldCheck,
   Sun,
   TerminalSquare,
+  Users,
   Workflow,
 } from "lucide-react";
-import { api } from "../api";
+import { api, ApiError, getApiKey, setApiKey } from "../api";
 import { usePreferences } from "../preferences";
-import type { SystemInfo } from "../types";
+import type { AuthContext, Role, SystemInfo } from "../types";
 
 export function LogoMark({ size = 30 }: { size?: number }) {
   return (
@@ -51,7 +52,7 @@ export function LogoMark({ size = 30 }: { size?: number }) {
   );
 }
 
-const NAV = [
+const NAV: Array<{ to: string; label: string; icon: typeof LayoutDashboard; end?: boolean; minRole?: Role }> = [
   { to: "/", label: "Overview", icon: LayoutDashboard, end: true },
   { to: "/traces", label: "Traces", icon: Activity },
   { to: "/models", label: "Model gateway", icon: Boxes },
@@ -64,12 +65,20 @@ const NAV = [
   { to: "/closed-loop", label: "Closed-loop governance", icon: Workflow },
   { to: "/notifications", label: "Feishu alerts", icon: Bell },
   { to: "/integrations", label: "Integrations", icon: Plug },
-  { to: "/keys", label: "API keys", icon: KeyRound },
+  { to: "/keys", label: "API keys", icon: KeyRound, minRole: "admin" },
+  { to: "/users", label: "Users & access", icon: Users, minRole: "admin" },
 ];
+
+const ROLE_RANK: Record<Role, number> = { viewer: 0, operator: 1, admin: 2, owner: 3 };
 
 export function Shell() {
   const [system, setSystem] = useState<SystemInfo | null>(null);
   const [online, setOnline] = useState<boolean | null>(null);
+  const [auth, setAuth] = useState<AuthContext | null>(null);
+  const [authRequired, setAuthRequired] = useState(false);
+  const [keyInput, setKeyInput] = useState(getApiKey());
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
   const location = useLocation();
   const { t, theme, toggleTheme, lang, setLang } = usePreferences();
   const themeLabel = t(theme === "dark" ? "Switch to light mode" : "Switch to dark mode");
@@ -82,7 +91,35 @@ export function Shell() {
         setOnline(true);
       })
       .catch(() => setOnline(false));
+    api
+      .authMe()
+      .then((context) => {
+        setAuth(context);
+        setAuthRequired(false);
+      })
+      .catch((error) => {
+        if (error instanceof ApiError && error.status === 401) setAuthRequired(true);
+      });
   }, [location.pathname]);
+
+  const signIn = async () => {
+    if (!keyInput.trim()) {
+      setAuthError(t("Enter a gateway API key"));
+      return;
+    }
+    setSigningIn(true);
+    setAuthError(null);
+    setApiKey(keyInput);
+    try {
+      const context = await api.authMe();
+      setAuth(context);
+      setAuthRequired(false);
+    } catch (error) {
+      setAuthError(error instanceof ApiError ? error.message : t("Sign in failed"));
+    } finally {
+      setSigningIn(false);
+    }
+  };
 
   return (
     <div className="app-shell">
@@ -97,7 +134,9 @@ export function Shell() {
 
         <div className="nav-label">{t("Workspace")}</div>
         <nav className="nav">
-          {NAV.map((item) => (
+          {NAV.filter(
+            (item) => !auth?.rbac_enabled || !item.minRole || ROLE_RANK[auth.role] >= ROLE_RANK[item.minRole],
+          ).map((item) => (
             <NavLink
               key={item.to}
               to={item.to}
@@ -115,6 +154,12 @@ export function Shell() {
             <span className={`status-dot ${online === false ? "offline" : ""}`} />
             {online === false ? t("API offline") : t("Local workspace")}
           </div>
+          {auth?.authenticated && (
+            <div className="sidebar-meta">
+              <span className="mono">{auth.user_email || auth.key_name || auth.role}</span>
+              <span className="badge badge-info">{auth.role}</span>
+            </div>
+          )}
           <div className="sidebar-meta">
             <span>v{system?.version ?? "0.1.0"}</span>
             <a href="/docs" target="_blank" rel="noreferrer">
@@ -177,7 +222,38 @@ export function Shell() {
           </div>
         </header>
         <main className="page-wrap">
-          <Outlet />
+          {authRequired ? (
+            <div className="card auth-gate fade-in">
+              <div className="card-head">
+                <div>
+                  <h2>{t("Console API key")}</h2>
+                  <p className="card-sub">
+                    {t("RBAC is enabled. Enter a gateway API key to access this console.")}
+                  </p>
+                </div>
+                <KeyRound size={22} />
+              </div>
+              <div className="form-grid">
+                <label className="field">
+                  <span>{t("Gateway API key")}</span>
+                  <input
+                    type="password"
+                    value={keyInput}
+                    onChange={(event) => setKeyInput(event.target.value)}
+                    placeholder="mg_..."
+                    autoComplete="off"
+                    onKeyDown={(event) => event.key === "Enter" && signIn()}
+                  />
+                </label>
+                {authError && <div className="field-error">{authError}</div>}
+                <button className="btn btn-primary" onClick={signIn} disabled={signingIn}>
+                  {signingIn ? t("Signing in…") : t("Sign in")}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <Outlet />
+          )}
         </main>
       </div>
     </div>

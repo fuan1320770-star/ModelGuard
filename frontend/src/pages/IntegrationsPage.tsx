@@ -2,7 +2,7 @@ import { useEffect, useState, type ChangeEvent } from "react";
 import { Link } from "react-router-dom";
 import { ArrowRight, Copy, Plug, RefreshCw, RotateCcw, Upload } from "lucide-react";
 import { api } from "../api";
-import type { EvalRun, IntegrationStatus, ProbeRun, TraceExportRecord } from "../types";
+import type { EvalRun, IntegrationStatus, ProbeRun, RetentionStatus, TraceExportRecord } from "../types";
 import { formatDateTime, formatPercent, relativeTime } from "../format";
 import { PageHeader } from "../components/Layout";
 import { Badge, Notice, StatusBadge } from "../components/Badge";
@@ -31,20 +31,24 @@ export function IntegrationsPage() {
   const [falcoImporting, setFalcoImporting] = useState(false);
   const [loading, setLoading] = useState(true);
   const [retrying, setRetrying] = useState(false);
+  const [retention, setRetention] = useState<RetentionStatus | null>(null);
+  const [retentionBusy, setRetentionBusy] = useState<"dry" | "run" | null>(null);
 
   const load = async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const [statusResult, exportsResult, runsResult, evalRunsResult] = await Promise.all([
+      const [statusResult, exportsResult, runsResult, evalRunsResult, retentionResult] = await Promise.all([
         api.integrations(),
         api.integrationExports(50),
         api.probeRuns(),
         api.evalRuns(),
+        api.retention(),
       ]);
       setStatus(statusResult);
       setExports(exportsResult.items);
       setGarakRuns(runsResult.items.filter((run) => run.suite === "garak").slice(0, 5));
       setDeepEvalRuns(evalRunsResult.items.filter((run) => run.provider_id === "deepeval").slice(0, 5));
+      setRetention(retentionResult);
     } catch (err) {
       toast.push(err instanceof Error ? err.message : t("Failed to load integrations"), "error");
     } finally {
@@ -72,6 +76,25 @@ export function IntegrationsPage() {
       toast.push(err instanceof Error ? err.message : t("Retry failed"), "error");
     } finally {
       setRetrying(false);
+    }
+  };
+
+  const runRetention = async (dryRun: boolean) => {
+    setRetentionBusy(dryRun ? "dry" : "run");
+    try {
+      const result = await api.runRetention(dryRun);
+      const total = Object.values(result.deleted || {}).reduce((sum, value) => sum + value, 0);
+      toast.push(
+        dryRun
+          ? t("{count} rows would be deleted", { count: total })
+          : t("{count} rows deleted", { count: total }),
+        "success",
+      );
+      setRetention(await api.retention());
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : t("Retention sweep failed"), "error");
+    } finally {
+      setRetentionBusy(null);
     }
   };
 
@@ -168,6 +191,40 @@ export function IntegrationsPage() {
 
   const origin = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:8000";
   const ingestUrl = `${origin}${status?.litellm.ingest_path ?? "/api/integrations/litellm/logs"}`;
+  const otlpIngestUrl = `${origin}${status?.otlp_ingest.ingest_path ?? "/v1/traces"}`;
+  const otlpLogsUrl = `${origin}${status?.otlp_ingest.logs_path ?? "/v1/logs"}`;
+  const otlpMetricsUrl = `${origin}${status?.otlp_ingest.metrics_path ?? "/v1/metrics"}`;
+  const grpcHost = status?.otlp_ingest.grpc.host ?? "127.0.0.1";
+  const grpcPort = status?.otlp_ingest.grpc.port ?? 4317;
+  const grpcDisplayHost =
+    grpcHost === "0.0.0.0" || grpcHost === "::"
+      ? typeof window !== "undefined"
+        ? window.location.hostname
+        : "127.0.0.1"
+      : grpcHost;
+  const otlpGrpcEndpoint = `${grpcDisplayHost}:${grpcPort}`;
+  const otlpIngestSnippet = `# OpenTelemetry Python SDK (OTLP/HTTP)
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
+from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
+
+headers = {"Authorization": "Bearer mg_your_key"}
+OTLPSpanExporter(endpoint="${otlpIngestUrl}", headers=headers)
+OTLPLogExporter(endpoint="${otlpLogsUrl}", headers=headers)
+OTLPMetricExporter(endpoint="${otlpMetricsUrl}", headers=headers)
+
+# OpenTelemetry Collector (gRPC or HTTP)
+exporters:
+  otlp/modelguard:
+    endpoint: ${otlpGrpcEndpoint}
+    headers:
+      authorization: "Bearer mg_your_key"
+  otlphttp/modelguard:
+    traces_endpoint: ${otlpIngestUrl}
+    logs_endpoint: ${otlpLogsUrl}
+    metrics_endpoint: ${otlpMetricsUrl}
+    headers:
+      Authorization: "Bearer mg_your_key"`;
 
   const otlpSnippet = `# Langfuse (Cloud or self-hosted) — OTLP/HTTP JSON export
 MODELGUARD_LANGFUSE_HOST=https://cloud.langfuse.com
@@ -359,6 +416,214 @@ python backend/scripts/import_falco_alerts.py falco_alerts.jsonl \\
               </Link>
             </div>
           </div>
+
+          <div className="integration-grid">
+            <div className="card integration-panel">
+              <div className="card-head">
+                <div>
+                  <h2>{t("OTLP trace, log and metric ingestion")}</h2>
+                  <p className="card-sub">
+                    {t(
+                      "Point any OpenTelemetry exporter at these endpoints; LLM spans become traces, tool spans and logs become audit events, and metrics are stored as time series.",
+                    )}
+                  </p>
+                </div>
+                <Badge tone={status.otlp_ingest.enabled ? "success" : "muted"} dot>
+                  {status.otlp_ingest.enabled ? t("Enabled") : t("Disabled")}
+                </Badge>
+              </div>
+
+              <div className="gateway-banner">
+                <div className="gateway-banner-icon">
+                  <Plug size={18} />
+                </div>
+                <div>
+                  <strong>{t("OTLP traces endpoint")}</strong>
+                  <span className="mono">{otlpIngestUrl}</span>
+                </div>
+                <button className="btn btn-ghost btn-sm" onClick={() => copy(otlpIngestUrl)}>
+                  <Copy size={13} /> {t("Copy")}
+                </button>
+              </div>
+
+              <div className="detail-row">
+                <span className="muted">{t("OTLP logs endpoint")}</span>
+                <span className="mono">{otlpLogsUrl}</span>
+              </div>
+              <div className="detail-row">
+                <span className="muted">{t("OTLP metrics endpoint")}</span>
+                <span className="mono">{otlpMetricsUrl}</span>
+              </div>
+              <div className="detail-row">
+                <span className="muted">{t("OTLP/gRPC endpoint")}</span>
+                <span className="mono">{otlpGrpcEndpoint}</span>
+                <Badge tone={status.otlp_ingest.grpc.enabled ? "success" : "muted"}>
+                  {status.otlp_ingest.grpc.enabled ? t("gRPC enabled") : t("gRPC disabled")}
+                </Badge>
+              </div>
+
+              <div className="mini-stats">
+                <div className="mini-stat">
+                  <span className="mini-stat-value">{status.otlp_ingest.traces}</span>
+                  <span className="mini-stat-label">{t("OTLP traces")}</span>
+                </div>
+                <div className="mini-stat">
+                  <span className="mini-stat-value">{status.otlp_ingest.logs}</span>
+                  <span className="mini-stat-label">{t("OTLP log records")}</span>
+                </div>
+                <div className="mini-stat">
+                  <span className="mini-stat-value">{status.otlp_ingest.metrics}</span>
+                  <span className="mini-stat-label">{t("OTLP metric points")}</span>
+                </div>
+                <div className="mini-stat">
+                  <span className="mini-stat-value">
+                    {status.otlp_ingest.last_ingested_at
+                      ? relativeTime(status.otlp_ingest.last_ingested_at)
+                      : t("Never")}
+                  </span>
+                  <span className="mini-stat-label">{t("Last ingested")}</span>
+                </div>
+                <div className="mini-stat">
+                  <span className="mini-stat-value">{status.otlp_ingest.max_spans}</span>
+                  <span className="mini-stat-label">{t("Max spans / request")}</span>
+                </div>
+              </div>
+
+              <div className="detail-row">
+                <span className="muted">{t("Authentication")}</span>
+                <Badge tone={status.otlp_ingest.require_auth ? "warning" : "muted"}>
+                  {status.otlp_ingest.require_auth ? t("Gateway key required") : t("Optional")}
+                </Badge>
+              </div>
+
+              <CodeBlock code={otlpIngestSnippet} language="bash" maxHeight={360} />
+              <Link to="/traces?source=otlp" className="back-link">
+                {t("View OTLP traces")} <ArrowRight size={13} />
+              </Link>
+            </div>
+            <div className="card integration-panel">
+              <div className="card-head">
+                <div>
+                  <h2>{t("OTLP span mapping")}</h2>
+                  <p className="card-sub">
+                    {t("No platform-specific code is required for standard OpenTelemetry spans.")}
+                  </p>
+                </div>
+                <Badge tone="info">OTLP</Badge>
+              </div>
+              <div className="integration-detail">
+                <div className="detail-row">
+                  <span className="muted">{t("Model spans")}</span>
+                  <span>{t("gen_ai.* / llm.* attributes become traces with model, tokens, latency and status.")}</span>
+                </div>
+                <div className="detail-row">
+                  <span className="muted">{t("Tool spans")}</span>
+                  <span>{t("execute_tool spans become tool.executed / tool.failed audit events.")}</span>
+                </div>
+                <div className="detail-row">
+                  <span className="muted">{t("Session correlation")}</span>
+                  <span>{t("session.id or gen_ai.conversation.id groups spans into one session.")}</span>
+                </div>
+                <div className="detail-row">
+                  <span className="muted">{t("Log mapping")}</span>
+                  <span>
+                    {t(
+                      "Tool logs become tool.executed / tool.failed audit events; other records are stored as log.record with their severity.",
+                    )}
+                  </span>
+                </div>
+                <div className="detail-row">
+                  <span className="muted">{t("Metric mapping")}</span>
+                  <span>
+                    {t(
+                      "Gauge, sum, histogram, exponential histogram and summary points are stored with resource and attributes.",
+                    )}
+                  </span>
+                </div>
+                <div className="detail-row">
+                  <span className="muted">{t("Transport")}</span>
+                  <span className="mono">HTTP/JSON · HTTP/protobuf · gRPC</span>
+                </div>
+                <div className="detail-row">
+                  <span className="muted">{t("Payload formats")}</span>
+                  <span className="mono">application/json · application/x-protobuf</span>
+                </div>
+                <div className="detail-row">
+                  <span className="muted">{t("Authentication header")}</span>
+                  <span className="mono">Authorization: Bearer mg_…</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {retention && (
+            <div className="card integration-panel">
+              <div className="card-head">
+                <div>
+                  <h2>{t("Data retention")}</h2>
+                  <p className="card-sub">
+                    {t(
+                      "Operational telemetry is deleted after its horizon; audit, job and governance artifacts keep longer windows. The sweep runs in the background and can be previewed or triggered manually.",
+                    )}
+                  </p>
+                </div>
+                <Badge tone={retention.enabled ? "success" : "muted"} dot>
+                  {retention.enabled ? t("Automatic cleanup on") : t("Automatic cleanup off")}
+                </Badge>
+              </div>
+              <div className="mini-stats">
+                <div className="mini-stat">
+                  <span className="mini-stat-value">{retention.policy_days.traces}</span>
+                  <span className="mini-stat-label">{t("Trace days")}</span>
+                </div>
+                <div className="mini-stat">
+                  <span className="mini-stat-value">{retention.policy_days.audit_events}</span>
+                  <span className="mini-stat-label">{t("Audit days")}</span>
+                </div>
+                <div className="mini-stat">
+                  <span className="mini-stat-value">{retention.policy_days.jobs}</span>
+                  <span className="mini-stat-label">{t("Job days")}</span>
+                </div>
+                <div className="mini-stat">
+                  <span className="mini-stat-value">{retention.policy_days.eval_runs}</span>
+                  <span className="mini-stat-label">{t("Governance days")}</span>
+                </div>
+              </div>
+              <div className="detail-row">
+                <span className="muted">{t("Last sweep")}</span>
+                <span>
+                  {retention.last_run
+                    ? `${retention.last_run.status} · ${formatDateTime(retention.last_run.started_at)}`
+                    : t("Never")}
+                </span>
+              </div>
+              <div className="detail-row">
+                <span className="muted">{t("Schedule")}</span>
+                <span className="mono">
+                  {t("Every {minutes} min · batch {batch}", {
+                    minutes: Math.round(retention.interval_seconds / 60),
+                    batch: retention.batch_size,
+                  })}
+                </span>
+              </div>
+              <div className="page-actions">
+                <button
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => runRetention(true)}
+                  disabled={retentionBusy !== null}
+                >
+                  {retentionBusy === "dry" && <Spinner size={13} />} {t("Dry run")}
+                </button>
+                <button
+                  className="btn btn-primary btn-sm"
+                  onClick={() => runRetention(false)}
+                  disabled={retentionBusy !== null}
+                >
+                  {retentionBusy === "run" && <Spinner size={13} />} {t("Run cleanup now")}
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="integration-grid">
             <div className="card integration-panel">

@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import json
 import os
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -268,6 +270,61 @@ def test_version_validation_rules(client: TestClient):
         {"content": "hello", "package_files": [{"path": "SKILL.md", "content": "x"}]},
     )
     assert with_package.status_code == 422
+
+
+def _zip_bytes(entries: list[tuple[str, bytes]]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, content in entries:
+            info = zipfile.ZipInfo(name)
+            info.external_attr = (0o100644 & 0xFFFF) << 16
+            archive.writestr(info, content)
+    return buffer.getvalue()
+
+
+def test_package_zip_parse_and_create_version(client: TestClient):
+    archive = _zip_bytes(
+        [
+            ("my-skill/SKILL.md", b"# My Skill\n"),
+            ("my-skill/scripts/run.sh", b"echo ok\n"),
+            ("__MACOSX/my-skill/._SKILL.md", b"junk"),
+        ]
+    )
+    parsed = client.post(
+        "/api/prompts/package-files/parse",
+        content=archive,
+        headers={"Content-Type": "application/zip"},
+    )
+    assert parsed.status_code == 200
+    payload = parsed.json()
+    assert payload["count"] == 2
+    assert [item["path"] for item in payload["files"]] == ["SKILL.md", "scripts/run.sh"]
+    assert base64.b64decode(payload["files"][0]["content_base64"]) == b"# My Skill\n"
+
+    asset = _create_asset(client, "skill-zip")
+    created = _create_version(
+        client,
+        asset["id"],
+        {"package_files": [{key: item[key] for key in ("path", "content_base64")} for item in payload["files"]]},
+    )
+    assert created.status_code == 201
+    version = created.json()["version"]
+    assert version["package_ref"].startswith("pkg/")
+    assert [entry["path"] for entry in version["package_manifest"]] == ["SKILL.md", "scripts/run.sh"]
+
+    invalid = client.post(
+        "/api/prompts/package-files/parse",
+        content=b"not a zip",
+        headers={"Content-Type": "application/zip"},
+    )
+    assert invalid.status_code == 422
+    traversal = _zip_bytes([("../escape.md", b"nope")])
+    blocked = client.post(
+        "/api/prompts/package-files/parse",
+        content=traversal,
+        headers={"Content-Type": "application/zip"},
+    )
+    assert blocked.status_code == 422
 
 
 def test_package_size_and_count_limits(tmp_path: Path):

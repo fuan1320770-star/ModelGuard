@@ -729,12 +729,62 @@ export interface ProviderSyncResult {
 
 export interface ApiKey {
   id: string;
+  workspace_id: string;
+  user_id: string | null;
   name: string;
   prefix: string;
+  role: string | null;
+  expires_at: string | null;
   created_at: string;
   last_used_at: string | null;
   revoked: boolean;
   key?: string;
+}
+
+export type Role = "viewer" | "operator" | "admin" | "owner";
+
+export interface AuthContext {
+  authenticated: boolean;
+  workspace_id: string;
+  workspace_name?: string | null;
+  user_id: string | null;
+  user_email: string | null;
+  role: Role;
+  key_id: string | null;
+  key_name: string | null;
+  rbac_enabled: boolean;
+  roles?: Role[];
+}
+
+export interface User {
+  id: string;
+  workspace_id: string;
+  email: string;
+  display_name: string;
+  role: Role;
+  status: "active" | "disabled";
+  created_at: string;
+  updated_at: string;
+  last_seen_at: string | null;
+}
+
+export interface RetentionRun {
+  id: string;
+  trigger: string;
+  dry_run: boolean;
+  status: string;
+  deleted: Record<string, number>;
+  error?: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface RetentionStatus {
+  enabled: boolean;
+  interval_seconds: number;
+  batch_size: number;
+  policy_days: Record<string, number>;
+  last_run: (RetentionRun & { cutoffs?: Record<string, string | null> }) | null;
 }
 
 export interface UserUsageItem {
@@ -972,6 +1022,20 @@ export interface SystemInfo {
   bootstrap_key_file: string | null;
   counts: Record<string, number>;
   workspace: string | null;
+  workspace_id?: string;
+  rbac?: {
+    enabled: boolean;
+    authenticated: boolean;
+    role: Role;
+    user_email: string | null;
+  };
+  retention?: {
+    enabled: boolean;
+    days: number;
+    audit_days: number;
+    job_days: number;
+    governance_days: number;
+  };
 }
 
 export interface DemoSeedResult {
@@ -1137,6 +1201,29 @@ export interface IntegrationStatus {
     ingest_path: string;
     traces: number;
     last_ingested_at: string | null;
+  };
+  otlp_ingest: {
+    enabled: boolean;
+    ingest_path: string;
+    traces_path: string;
+    logs_path: string;
+    metrics_path: string;
+    require_auth: boolean;
+    max_spans: number;
+    max_logs: number;
+    max_metric_points: number;
+    traces: number;
+    last_ingested_at: string | null;
+    logs: number;
+    last_log_at: string | null;
+    metrics: number;
+    last_metric_at: string | null;
+    grpc: {
+      enabled: boolean;
+      host: string;
+      port: number;
+      endpoint: string;
+    };
   };
   garak: {
     enabled: boolean;

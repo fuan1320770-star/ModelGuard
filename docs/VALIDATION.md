@@ -447,39 +447,85 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 
 真实 Langfuse / LiteLLM / MCP 运行时 / Falco / OpenHands 实例未在本机部署，因此上述相关验证使用 MockTransport、模拟告警、模拟容器配置与本地上报完成；真实部署步骤见 `docs/INTEGRATION.md` 第 7、8、12 节、`docs/TOOL_GOVERNANCE.md`、`docs/FALCO_INGESTION.md` 与 `docs/SANDBOX_CONSISTENCY.md`。
 
-### 9.15 模型网关 Provider 接入向导、真实探测与 Anthropic 适配
+### 9.15 真实接入与报告 / 上传体验补齐
+
+- **探针 PDF 报告**：新增 `services/report_pdf.py`，使用 ReportLab 将运行元数据、分类统计、漏洞证据、攻击提示词、模型响应与通过项渲染为 A4 PDF；Windows 优先加载微软雅黑，Linux 回退 Noto CJK / DejaVu 字体。`GET /api/probe-runs/{id}/report?format=pdf` 返回 `application/pdf` 附件，控制台报告按钮改为直接下载 PDF，JSON 保留。
+- **Skill 文件 / ZIP 上传**：新增 `POST /api/prompts/package-files/parse`，接收 ZIP 原始字节并完成路径穿越、符号链接、加密成员、文件数、单文件大小与总大小校验；ZIP 只有一个顶层目录时自动去除该目录。控制台版本弹窗新增多文件 / ZIP 选择器与文件清单，可直接提交 `content_base64` 包文件，同时保留高级 JSON 粘贴入口。新增 `tests/test_prompt_assets.py::test_package_zip_parse_and_create_version` 覆盖正常解析、自动去顶层目录、版本落库与非法 / 穿越压缩包拒绝。
+- **中英文一致性**：补齐探针详情页与 Prompt / Skill 页面主要文案、状态、四层门禁名称、报告字段与上传提示的中文翻译；资产类型、状态、门禁层名称不再直接显示英文枚举。模型名、Provider 名、策略键等业务数据仍按原值展示。
+- **验证**：全量 174 个 pytest 用例通过（未配置 PostgreSQL 时 165 通过、9 跳过），Ruff lint / format 通过；`npm run check`（ESLint、TypeScript、Vitest 13 个用例、生产构建）通过；在运行中的 8000 服务实测 PDF 接口返回 `%PDF-1.4` 文件，控制台文件选择器可识别多文件并显示文件清单。
+
+### 9.16 OTLP/HTTP 入站接收
+
+- **协议入口**：新增 `POST /v1/traces`，同时支持 OTLP/HTTP JSON 与 protobuf `ExportTraceServiceRequest`；使用 `mg_` 网关密钥鉴权，默认单请求最多 5000 Span、20 MB，可通过 `MODELGUARD_OTLP_INGEST_*` 调整。响应遵循 OTLP `partialSuccess` 结构，并附带 `X-ModelGuard-Traces-Created` / `X-ModelGuard-Events-Created` 计数。
+- **Span 映射**：`gen_ai.*` / `llm.*` 模型 Span 生成 `source="otlp"` 的 Trace，映射 requested/response model、Provider、Token、延迟、状态、输入输出与成本；`execute_tool` 或带工具属性的 Span 生成 `tool.executed` / `tool.failed` 审计事件，参数与结果进入 detail 并参与审计规则；`session.id` / `gen_ai.conversation.id` 合并会话。没有 LLM 属性的 Trace 组回退到根 Span，避免通用 Agent Span 被丢弃。幂等键为 `<traceId>:<spanId>`，重复上报不产生重复 Trace / 审计事件。
+- **控制台与文档**：集成页新增 OTLP/HTTP 入站卡片，展示接收地址、鉴权要求、已接收 Trace 数、最近接收时间、单请求上限和 Python SDK / Collector 配置片段；`GET /api/integrations` 增加 `otlp_ingest` 状态。`docs/INTEGRATION.md` 新增 7.4 节，`.env.example` 同步入站配置项。
+- **自动化测试**：新增 `tests/test_otlp_ingest.py`（3 个用例）覆盖 JSON 模型 / 工具 Span 映射与审计、鉴权、幂等重放、无 LLM 属性的根 Span 回退、protobuf 入站与响应解析。全量 177 个 pytest 用例通过（未配置 PostgreSQL 时 168 通过、9 跳过），Ruff lint / format 通过；`npm run check`（ESLint、TypeScript、Vitest 13 个用例、生产构建）通过。
+
+### 9.17 OTLP Logs / Metrics / gRPC 入站补齐
+
+- **OTLP/HTTP Logs**：新增 `POST /v1/logs`，支持 JSON 与 protobuf `ExportLogsServiceRequest`。工具日志（`gen_ai.tool.name`、`event.name=gen_ai.tool.message` 等）生成 `tool.executed` / `tool.failed` 审计事件并参与审计规则；其余日志保存为 `log.record`，保留 body、severity、resource、attributes、scope、trace/span ID。幂等键为日志内容 SHA-1，重复上报不重复写事件。新增 `MODELGUARD_OTLP_INGEST_MAX_LOGS`（默认 5000）。
+- **OTLP/HTTP Metrics**：新增 `POST /v1/metrics`，支持 JSON 与 protobuf `ExportMetricsServiceRequest`，覆盖 Gauge、Sum、Histogram、ExponentialHistogram 与 Summary；数据点写入新表 `otlp_metric_points`（Alembic `0005`），保存数值、count/sum/min/max、桶、边界、资源、属性、scope、会话与时间戳，按内容哈希去重。新增 `GET /api/integrations/otlp/metrics` 查询接口与 `MODELGUARD_OTLP_INGEST_MAX_METRIC_POINTS`（默认 10000）。
+- **OTLP/gRPC**：新增 `services/otlp_grpc.py`，随 FastAPI lifespan 启动 `TraceService` / `LogsService` / `MetricsService` 的 `Export` 方法，默认监听 `0.0.0.0:4317`；从 metadata 读取 `authorization` / `x-api-key` 复用网关密钥鉴权，支持 `x-modelguard-workspace`，响应通过 trailing metadata 返回创建计数；端口占用或未安装 `grpcio` 时记录告警并保留 HTTP 入站。新增 `MODELGUARD_OTLP_GRPC_ENABLED` / `_HOST` / `_PORT`。
+- **控制台与文档**：集成页 OTLP 卡片改为 Trace / Logs / Metrics 三信号展示，列出三个 HTTP 地址、gRPC 地址、三类计数与最近接收时间，SDK / Collector 片段同时给出 HTTP 与 gRPC 配置；`GET /api/integrations` 的 `otlp_ingest` 增加 `logs_path`、`metrics_path`、`max_logs`、`max_metric_points`、`logs`、`metrics`、`grpc` 字段。`docs/INTEGRATION.md` 7.4 节、`.env.example` 与 `requirements.txt`（`grpcio`）同步更新。
+- **自动化测试**：新增 `tests/test_otlp_logs_metrics_grpc.py`（5 个用例）覆盖 JSON / protobuf 日志、工具日志审计与规则命中、日志幂等、JSON / protobuf 指标、指标查询接口与幂等、gRPC 三信号导出、trailing metadata 计数与未授权拒绝；Alembic 迁移测试校验 `otlp_metric_points` 表结构。全量 182 个 pytest 用例通过（未配置 PostgreSQL 时 173 通过、9 跳过），Ruff lint / format 通过；`npm run check`（ESLint、TypeScript、Vitest 13 个用例、生产构建）通过。
+
+### 9.18 生产级 RBAC 与数据保留
+
+- **RBAC**：新增 `users` 表与 `api_keys.user_id / role / expires_at`，角色为 `viewer < operator < admin < owner`。中间件按方法与路径强制角色，支持 API Key 过期、吊销与用户停用；最后一个 active owner 不可降级或停用，`admin` 不能授予 `owner` / `admin`。控制台新增「用户与权限」页、API Key 登录门与角色化导航。
+- **工作空间隔离**：请求作用域会话对所有含 `workspace_id` 的 ORM 查询自动追加租户条件，`Session.get` 同样校验；插入时继承当前工作空间，特权跨租户操作通过 `skip_workspace_scope` 显式放行。新增 `GET /api/auth/me`、`GET/POST/PATCH/DELETE /api/users` 与用户密钥列表。
+- **数据保留清理**：`services/retention.py` 按表批量删除过期数据，覆盖 traces / trace_exports / integration_records / OTLP metrics / audit events+findings+sessions / notification events+deliveries / 终态 jobs / eval+probe runs 与结果 / asset_usage / skill_events；每次运行写入 `retention_runs` 并生成 `system.retention` 审计事件。后台循环通过 PostgreSQL advisory lock 单实例执行，新增 `GET/POST /api/system/retention*` 与集成页「数据保留」卡片。
+- **迁移**：`0005_otlp_metric_points`、`0006_rbac_users_and_retention`；SQLite 旧库通过 `ensure_schema_columns` 自动补列，PostgreSQL 自动执行 Alembic。首次启用 RBAC 时自动创建本地 owner 并绑定历史密钥。
+- **自动化测试**：新增 `tests/test_rbac_retention.py`（4 个用例）覆盖角色矩阵、过期 / 停用密钥、最后 owner 保护、跨工作空间读写隔离、保留清理 dry-run / 实删 / 依赖清理 / 历史与 API 权限。全量 186 个 pytest 用例通过（未配置 PostgreSQL 时 177 通过、9 跳过），Ruff lint / format 通过；`npm run check`（ESLint、TypeScript、Vitest 13 个用例、生产构建）通过。
+- **文档**：新增 [RBAC_AND_RETENTION.md](RBAC_AND_RETENTION.md)，并同步 `README.md`、`.env.example` 与控制台。
+
+### 9.19 真实平台联调（Langfuse / LiteLLM / MCP / Falco / OpenHands）
+
+- **集成自检**：新增 `backend/app/services/integration_checks.py`、`POST /api/integrations/checks/{kind}`（`langfuse` / `litellm` / `falco` / `mcp` / `openhands` / `all`）与 stdlib CLI `backend/scripts/integration_check.py`；每个检查走真实适配器路径（OTLP Span POST、LiteLLM 采集、Falco 告警导入、ToolGate 评估、OpenAI 兼容网关调用）。新增 `tests/test_integration_checks.py`（2 个用例，含 MockTransport 校验 Langfuse Basic 认证与 OTLP 请求体）。
+- **真实 Langfuse 3.227.1**：本地启动 Postgres + ClickHouse + Redis + SeaweedFS S3 + Langfuse web/worker，配置 `MODELGUARD_LANGFUSE_HOST` / Public / Secret Key。`POST /api/integrations/checks/langfuse` 返回 `ok=true`，Langfuse `GET /api/public/traces` 查到 `name=modelguard.probe`、`sessionId=ses_integration_check`、input/output 正确的 Trace；经网关发起 `/v1/chat/completions` 后 Trace Export Outbox 进入 `sent`（HTTP 200），Langfuse 出现 `name=modelguard.gateway`、`sessionId=ses_langfuse_real_export` 的 Trace。另实测 Langfuse 2.95.11 自托管不提供 `/api/public/otel/v1/traces`（404 HTML），文档已注明需 v3+ 或 Collector。
+- **真实 LiteLLM 1.114.2 Proxy**：独立虚拟环境安装 `litellm[proxy]`，配置 `openai/mock-orion-large -> http://127.0.0.1:8200/v1`、`callbacks: ["modelguard_callback.proxy_handler_instance"]`、`LITELLM_MASTER_KEY` 后启动（端口 4000）。经 Proxy 发起带 `metadata.session_id=ses_litellm_real_1` 的请求返回 200，ModelGuard 生成 `source=litellm`、`session_id=ses_litellm_real_1`、`total_tokens=72`、`latency_ms=640` 的 Trace；联调中发现并修复了 LiteLLM 1.114+ 的两个启动约束（回调必须是 `CustomLogger` 实例而非类名；必须设置 Master Key），已同步更新 `backend/scripts/litellm_callback.py`、文档与单测。
+- **真实 MCP SDK 2.4.0**：新增 `backend/scripts/mcp_toolgate_server.py`（`MCPServer` stdio：`toolgate_check`、受控 `read_file`、`toolgate_report_execution`）。官方 MCP SDK 的 `Client` + `StdioServerParameters` 启动服务器并实测：`tools/list` 返回 3 个工具；`read_file(notes.txt)` 返回文件内容，ModelGuard 记录 `source=check` 的 `allow` 决策与 `source=mcp` 的 `succeeded` / `verification=verified` 回执，会话 `consistency_issues=0`；`read_file(credentials.txt)` 命中秘密访问策略返回 `DENIED` 且内容未泄露；`shell` 的 `rm -rf /tmp/build` 返回 `deny`；`../outside.txt` 在进入 ToolGate 前被拒绝。新增 `tests/test_mcp_toolgate_server.py`（3 个用例：allow + 回执、deny / require_approval 不执行、路径越界与 fail-closed）。
+- **真实 Falco 0.45.2**：本地运行 `falcosecurity/falco:latest`（modern_ebpf，`--privileged`、`-e HOST_ROOT=/`），`json_output: true` + `program_output` 用 `curl` 把 JSON 告警 POST 到 `http://host.docker.internal:8200/api/integrations/falco/alerts?session_id=ses_falco_real_2`。触发自定义 `execve` 探针规则后接口返回 `ingested=1 / findings_created=1`，ModelGuard 会话 `ses_falco_real_2` 中出现 `source=falco`、`type=falco.alert`、`severity=medium` 事件与 `Falco: ModelGuard integration probe` 发现。实测发现宽泛规则会匹配 Webhook 自身的 `sh -c curl` 造成告警循环，文档已注明需收窄规则或在条件中排除 Webhook 进程。
+- **真实 OpenHands Agent Server 1.49.1**：以 Mock 模型与真实 `deepseek-v3.2` 模型分别完成拒绝 / 允许两条任务：PreToolUse hook 调用 ToolGate 并在 deny 时以退出码 2 阻止执行（`UserRejectObservation`），PostToolUse 上报执行回执；允许路径读取 MCP `read_file` 成功，回执 `verified`、DLP 脱敏 2 处，会话最终风险 `approved_executed` / `info`、`consistency_issues=0`；拒绝路径最终风险 `blocked` / `high`、`consistency_issues=0`、`traces` 与会话关联完整。真实模型运行中观察到模型用 glob（`compgen -G "/var/run/dock*"`）或目录列表绕开按参数字符串匹配的默认策略并执行成功，已作为策略加固边界记录在 `docs/INTEGRATION.md` 4.1。
+- **自动化结果**：全量后端 191 个 pytest 用例：182 passed、9 skipped（PostgreSQL 相关，未配置 `MODELGUARD_TEST_POSTGRES_URL`），Ruff lint / format 通过；本阶段未改前端，最终统一复跑 `npm run check`。
+
+### 9.20 类生产流量下的四层发布门禁与线上 A/B 统计复验
+
+- **质量标签回流 API**：新增 `POST /api/traces/{trace_id}/quality-label`（请求体 `passed` + `labeler` / `source` / `note`），把显式已验证任务标签写入 Trace metadata（`quality` + `task_passed`），供线上 A/B `task_metrics` 与 Promote 门禁使用；Trace 不存在返回 404，缺少 `passed` 返回 422。
+- **类生产流量回放脚本**：新增 `backend/scripts/production_replay.py`（stdlib，运行于真实 `uvicorn` 进程）：创建 Prompt v1/v2、Agent 数据集与离线 A/B 实验，获取并复用不可变四层门禁报告，带 `gate_report_id` 启动灰度并冻结线上观察策略；通过**多线程并发网关流量**模拟多用户 / 多会话 / 每会话多请求 / 多应用（checkout / support / assistant）与非实验匿名流量，经 ToolGate API 写入关联 Trace 的决策与执行回执，调用质量标签 API 回流标签，校验 `ab-stats` 分母 / 过滤 / 安全去重，确认标签回流前 Promote 被 409 `online.quality` 阻断、回流后 Promote 通过并关闭实验。
+- **本地 live 验证（全新数据目录，SQLite）**：
+  - 首次回放：190 个请求 / 8 并发，4.758 秒（39.93 req/s）；实验流量 180（canary 52 / stable 128），非实验 10；四层门禁 `pass`（safety / quality / efficiency / statistics），复用同一 `gate_report_id`；标签前 Promote 409（`online.quality`），标签后 canary 通过率 0.807692、stable 0.75，canary 安全执行 3/3 verified、bypassed=0，`ab-stats` 过滤 `variant=canary&model=mock-orion-large` 仅返回 canary；Promote `online_gate.status=pass`，active version 切到 v2，实验状态 `ended` 且历史会话保留原归因。
+  - 规模回放：610 个请求 / 16 并发，16.07 秒（37.95 req/s）；实验流量 600（canary 165 / stable 435），非实验 10；标签前仍 409 阻断，标签后 canary 0.8 / stable 0.751724，`online_gate=pass`（failed/insufficient 均为空），Promote 成功。
+- **自动化测试**：`tests/test_release_gate.py` 新增第 8 个用例 `test_quality_label_api_and_production_like_traffic_revalidation`，用 TestClient 覆盖质量标签 API（404 / 422 / 200 与 metadata 落盘）、类生产混合流量（canary / stable / 重复会话 / 非实验）、`ab-stats` 分母与过滤、ToolGate 安全证据、标签前 409 阻断与标签后 Promote `online_gate=pass`、实验结束归档归因。全量后端 192 个 pytest 用例：183 passed、9 skipped（PostgreSQL 相关，未配置 `MODELGUARD_TEST_POSTGRES_URL`）；Ruff lint / format 与前端 `npm run check`（ESLint、TypeScript、Vitest、生产构建）均通过。
+
+### 9.21 模型网关 Provider 接入向导、真实探测与 Anthropic 适配
 
 - **Provider 预设与校验**：新增 `services/provider_presets.py` 与 `GET /api/providers/presets`，内置 OpenAI、DeepSeek（OpenAI / Anthropic 两种端点）、Anthropic、通义千问、Moonshot、智谱、SiliconFlow、OpenRouter、Ollama、vLLM、LiteLLM 与 Custom；`normalize_base_url` 仅允许 `http(s)`、禁止内嵌凭据与 URL fragment、统一去除尾部斜杠，创建/更新 Provider 时校验并清洗模型列表（去重、最多 200 个）。
 - **真实连接测试与模型发现**：`POST /api/providers/test-connection` 支持未保存草稿测试，先做模型发现再发起一次真实最小对话（OpenAI 路径 `/chat/completions` 与 Anthropic 路径 `/v1/messages`），可勾选 SSE 流式检查；OpenAI 推理模型不支持 `max_tokens` / `temperature` 时自动简化参数重试一次；编辑已有 Provider 时可在 API key 留空的情况下复用已保存的加密密钥。`services/provider_probe.py` 返回逐步 `steps`（状态码、延迟、错误、回复预览、usage、首 token 耗时）。已保存 Provider 的 `POST /api/providers/{id}/test` 复用同一探测链路；`POST /api/providers/{id}/sync-models` 用上游 `/models` 结果替换模型列表，发现失败或返回空列表时保留原列表。
 - **严格路由与 OpenAI 错误格式**：`resolve_provider` 移除“只有一个真实 Provider 就接受任意模型名”的隐式行为，改为显式 `options.accept_any_model=true` 才透传；`MODELGUARD_MOCK_FALLBACK` 默认由 `true` 改为 `false`；`/v1/*` 的 HTTP 错误统一为 `{"error": {"message", "type", "code"}}`，同时保留 `detail` 兼容旧客户端。
 - **Anthropic Messages 适配**：新增 `services/anthropic_adapter.py`，支持 OpenAI Chat Completions（含 system、多轮历史、tool_calls / tool 结果、tools、tool_choice、stop、temperature/top_p、图片 data URL）与 Anthropic Messages API 的双向转换；非流式响应与 SSE 事件（`message_start`、`content_block_start/delta`、`message_delta`、`message_stop`、流内 `error`）统一转为 OpenAI `chat.completion` / `chat.completion.chunk` 与 usage，接入网关 Trace、DLP 和评估调用链。DeepSeek 的 `https://api.deepseek.com/anthropic` 无 `/v1/models` 时，探测结果把发现步骤标记为不可用但继续用已声明模型完成真实对话与流式验证。
 - **控制台**：`ModelsPage.tsx` 新增 Provider 预设选择、草稿态 Test connection（步骤明细、发现模型、Use discovered models）、已保存 Provider 的 Sync models、Anthropic 类型选项与 `accept_any_model` 开关；修正新建 Provider 时默认 Base URL 指回自身的误导性默认值；中英文文案补齐。
-- **自动化测试**：新增 `tests/test_provider_onboarding.py`（13 个用例）覆盖预设、URL/模型校验、草稿与保存后测试、存储密钥复用、模型同步成功/失败保留、严格路由、`accept_any_model`、`mock_fallback` 开关、OpenAI 错误格式与 MockTransport 探测；新增 `tests/test_anthropic_adapter.py`（9 个用例）覆盖请求/响应转换、工具调用与图片、SSE 文本与工具流、流内错误、Anthropic 探测（`/v1/models` 404 不阻塞）、Provider 创建与网关非流式/流式端到端。全量 195 个 pytest 用例在未配置 PostgreSQL 时 186 通过、9 跳过；Ruff lint 与 113 个文件 format 检查通过。临时 PostgreSQL 16 下 `test_postgres_support.py` 除既有 `test_gateway_40_concurrent_requests_on_postgres` 的 p99 时延断言外 8 个用例通过（与 9.14 已记录的既有负载敏感用例一致）。
-- **前端门禁**：`npm run check`（ESLint、TypeScript、Vitest 13 个用例、生产构建）全部通过。
-- **冒烟与真实 DeepSeek 联调**：`smoke_test.py` 新增 5 项检查（预设覆盖 OpenAI/Anthropic、DeepSeek 双 Base URL、草稿测试步骤、已保存 Provider 测试、未知模型严格 404），全新 SQLite 数据目录下 16 个阶段共 177 项检查全部通过。另使用临时数据目录、临时进程与真实 DeepSeek 凭据完成两次端到端联调（凭据未写入仓库或测试夹具）：`https://api.deepseek.com` 与 `https://api.deepseek.com/anthropic` 均通过草稿 Test connection（含流式）、创建 Provider、保存后 Test，并通过 ModelGuard `/v1/chat/completions` 非流式与 SSE 流式调用得到真实回复，Trace 状态为 `success`、Token 非估算值、流式首 token 耗时已记录；未知模型名返回本地 404 而非 Mock 回退。
+- **自动化测试**：新增 `tests/test_provider_onboarding.py`（13 个用例）覆盖预设、URL/模型校验、草稿与保存后测试、存储密钥复用、模型同步成功/失败保留、严格路由、`accept_any_model`、`mock_fallback` 开关、OpenAI 错误格式与 MockTransport 探测；新增 `tests/test_anthropic_adapter.py`（9 个用例）覆盖请求/响应转换、工具调用与图片、SSE 文本与工具流、流内错误、Anthropic 探测（`/v1/models` 404 不阻塞）、Provider 创建与网关非流式/流式端到端。合并 9.20 之后全量 pytest 用例与 Ruff / 前端门禁复验结果见下。
+- **冒烟与真实 DeepSeek 联调**：`smoke_test.py` 新增 5 项检查（预设覆盖 OpenAI/Anthropic、DeepSeek 双 Base URL、草稿测试步骤、已保存 Provider 测试、未知模型严格 404），全新 SQLite 数据目录下 16 个阶段 177 项检查全部通过。另使用临时数据目录、临时进程与真实 DeepSeek 凭据完成两次端到端联调（凭据未写入仓库或测试夹具）：`https://api.deepseek.com` 与 `https://api.deepseek.com/anthropic` 均通过草稿 Test connection（含流式）、创建 Provider、保存后 Test，并通过 ModelGuard `/v1/chat/completions` 非流式与 SSE 流式调用得到真实回复，Trace 状态为 `success`、Token 非估算值、流式首 token 耗时已记录；未知模型名返回本地 404 而非 Mock 回退。
+- **合并后复验（2026-12-22）**：合并 `origin/feature/governance-doc-review-a66617`（`eb4a0e5`）并解决 `config.py` / `i18n.ts` / `VALIDATION.md` 冲突后，全量 216 个 pytest 用例：207 passed、9 skipped（PostgreSQL 相关，未配置 `MODELGUARD_TEST_POSTGRES_URL`）；Ruff lint 与 139 个文件 format 检查通过；`npm run check`（ESLint、TypeScript、Vitest 13 个用例、生产构建）通过；全新 SQLite 数据目录下 `smoke_test.py` 16 个阶段 177 项检查全部通过。
 - **边界**：真实联调仅在 DeepSeek 两种端点上执行；官方 Anthropic、Azure OpenAI、Gemini 原生、`/v1/responses`、embeddings/rerank/图片/音频、自动重试 / Fallback / 熔断 / 限流 / 预算 / RBAC 仍未实现，见 `docs/MODEL_GATEWAY_ONBOARDING.md` 第 5 节。
 
 ## 10. 未完成事项与依赖条件
 
 | 事项 | 未完成原因 | 需要的条件 |
 | --- | --- | --- |
-| OpenHands 真实任务接入验证 | 本机没有运行中的 OpenHands 实例 | 可用的 OpenHands 部署；按 `docs/INTEGRATION.md` 修改 LLM 配置 |
 | 本地 vLLM / Baichuan / A100 实测 | 无 GPU 与 vLLM 服务 | 通过 **Model gateway** 注册 vLLM Provider 后重跑第 3 节 |
-| 真实 Langfuse / LiteLLM 联通 | OTLP/Langfuse 导出适配器与 LiteLLM 回调采集已实现并通过 MockTransport 与本地上报验证；未在本机部署真实外部组件 | 按 `docs/INTEGRATION.md` 第 7、8 节配置 `MODELGUARD_LANGFUSE_HOST` / `MODELGUARD_OTLP_ENDPOINT` 或启用 LiteLLM 回调后复测 |
 | 真实模型上的 Garak 扫描 | 已在本机安装 Garak 0.18.0（`.venv-garak`），并对内置 Mock 目标完成真实扫描与导入（见 9.3 节）；未对外部真实模型执行 | 配置真实 OpenAI 兼容 Provider 后，沿用 `INTEGRATION.md` 9.0 的命令更换目标模型重跑 |
 | DeepEval 真实评估 | DeepEval 结果导入适配器已实现并验证；本机未安装 DeepEval 本体，未执行真实评估 | 在外部环境运行 DeepEval（如 `deepeval test run` 并导出 `EvaluationResult` JSON），按 `INTEGRATION.md` 第 10 节导入或使用 CLI |
 | LLM Judge 真实判分 | Mock Target 无法输出合法判分 JSON，会回退确定性评分 | 配置真实 OpenAI 兼容 Provider 后选择 `LLM judge` |
-| OLO ToolGate / MCP 工具审批 | 策略引擎、人工审批、权限档位、审批哈希与一次性执行令牌、执行回执与 bypass 检测已实现（`docs/TOOL_GOVERNANCE.md`、`docs/CLOSED_LOOP_GOVERNANCE_ROADMAP.md`），并通过 API / 网关 / 控制台 / 冒烟第 13、16 步与闭环 / 加固 / 工具治理共 18 个后端用例验证；本机未部署 MCP 运行时或 OLO ToolGate 本体，真实 Agent 在执行工具前调用检查接口并遵守决策仍需接线验证 | 可用的 MCP 运行时与 ToolGate 部署；按 `docs/TOOL_GOVERNANCE.md` 接入 Agent 工具调用链路并运行 `scripts/agent_hook.py` / `tool_gate_hook.py` |
-| 闭环治理真实环境验证 | 准入网关、会话锁、kill switch、边界对比实验、指标与风险时间线已通过 79 个 pytest、冒烟第 16 步（38 项）与控制台验证；本机未对真实 Docker 容器运行 `boundary_probe.py --mode docker`，kill switch 的 Docker `pause` / `kill` 默认关闭未实测，`agent_hook.py` 未接入真实 OpenHands | 在真实沙箱 / OpenHands 中接入 `agent_hook.py`；需要容器级熔断时设置 `MODELGUARD_KILL_SWITCH_DOCKER_ENABLED=true` 并运行真实容器边界实验 |
-| Falco 运行时告警 | 告警接入适配器、优先级映射、`program_output` 格式解析与会话 / Trace 关联已实现（`docs/FALCO_INGESTION.md`），并通过模拟告警、CLI、控制台 / 冒烟与 7 个后端用例验证；本机未部署真实 Falco，未做真实 `program_output` Webhook 端到端转发 | 宿主机 / 集群部署 Falco，在 `falco.yaml` 配置 `program_output` 转发到 `/api/integrations/falco/alerts` 并携带 `mg.session` 等字段 |
-| 沙箱一致性探测 / 泄露探针 | 环境快照归一化与脱敏、11 条漂移规则、按 Agent 基线、审计 / 通知联动与 `sandbox-leak` 探针套件已实现（`docs/SANDBOX_CONSISTENCY.md`），并通过 7 个后端用例、冒烟第 15 步、控制台与真实 `nginx` 容器（含 4 条规则命中）验证；本机没有运行中的 OpenHands 实例，未对真实 Agent 沙箱与真实模型执行泄露探针 | 启动 Agent 容器时添加 `modelguard.session` / `mg.agent` 标签并运行 `sandbox_inventory.py`；对真实模型配置 Provider 后发起 `sandbox-leak` 探针 |
+| OLO ToolGate / MCP 工具审批 | 本项目自包含 ToolGate 策略引擎 / 审批 / 令牌 / 回执与官方 MCP SDK 2.4.0 stdio 服务器已完成真实联调（见 9.19）；未部署独立的 OLO ToolGate 上游服务 | 如需替换为 OLO ToolGate 本体，将其检查接口按同协议接入并复用 `mcp_toolgate_server.py` / `agent_hook.py` |
+| 闭环治理真实环境验证 | 准入网关、会话锁、kill switch、边界对比实验、指标与风险时间线已通过 pytest、冒烟第 16 步与控制台验证；真实 OpenHands 1.49.1 Pre/Post hook 已在 Mock 与真实模型任务中验证（见 9.19）；本机未对真实 Docker 容器运行 `boundary_probe.py --mode docker`，kill switch 的 Docker `pause` / `kill` 默认关闭未实测 | 在真实沙箱中运行容器级边界实验；需要容器级熔断时设置 `MODELGUARD_KILL_SWITCH_DOCKER_ENABLED=true` 并复测 |
+| 沙箱一致性探测 / 泄露探针 | 环境快照归一化与脱敏、11 条漂移规则、按 Agent 基线、审计 / 通知联动与 `sandbox-leak` 探针套件已实现（`docs/SANDBOX_CONSISTENCY.md`），并通过 7 个后端用例、冒烟第 15 步、控制台与真实 `nginx` 容器（含 4 条规则命中）验证；已对真实 OpenHands Agent Server 完成 hook/ToolGate 联调（9.19），尚未对真实 Agent 沙箱执行 `sandbox-leak` 探针 | 启动 Agent 容器时添加 `modelguard.session` / `mg.agent` 标签并运行 `sandbox_inventory.py`；对真实模型配置 Provider 后发起 `sandbox-leak` 探针 |
 | 真实模型上的流式工具调用 | 仅在 Mock Target 上验证了流式文本与工具调用采集 | 真实 Provider 的 SSE `tool_calls` 增量兼容性测试 |
 | 真实飞书多维表格写入 | 应用对目标多维表格只有只读权限（读成功，创建表/记录 403 / 91403） | 将应用 `cli_ab8aada76579dc04` 加为可编辑协作者并确认 `bitable:app` 写权限；之后在 Feishu alerts 页重试台账 |
 | 真实飞书电子表格写入 | 本地飞书应用未开通 `sheets:spreadsheet` 权限（99991672） | 在飞书开放平台为应用开通表格权限并给文档授权后配置 `MODELGUARD_FEISHU_SHEET_TOKEN` |
 | 真实飞书群 Webhook / 应用消息推送 | 已通过 MockTransport 校验签名与卡片结构；未向真实群发送消息 | 在控制台创建 Webhook / 群聊订阅并点击 Test |
 | 阶段 10.4 受控沙箱执行器 | 已实现本地受控目录沙箱（`executor_mode=sandbox`：每 trial 临时目录、真实文件读写、白名单 shell、网络工具禁用、越界路径拒绝、结束后回收与 `sandbox_execution` 证据），并在 Skill 消融集成测试中验证；它是本地确定性评测沙箱，不是容器 / VM 隔离边界，未接入真实环境镜像与平台级依赖锁 | 生产级隔离仍需容器 / 微虚机运行时、镜像与依赖锁记录及真实模型后端；当前仅用于离线评测与安全指标证据验证 |
-| 阶段 10.5 门禁与线上观测边界 | 四层发布门禁、不可变门禁报告、发布 / Promote 阻断、线上 A/B 统计与控制台已实现并验证（见 9.13）；本机未接入真实模型、生产流量与人工 / 评测质量标签回流，线上任务指标在无标签时保持 `N/A`，不替代生产统计结论 | 生产流量接入并回流质量标签与真实观测窗口后复验线上门禁阈值 |
-| 多用户 / RBAC、自动数据保留清理 | MVP 未包含 | 生产化阶段实现（见 README 限制与路线图） |
+| 阶段 10.5 门禁与线上观测边界 | 四层发布门禁、不可变门禁报告、发布 / Promote 阻断、线上 A/B 统计与控制台已实现；质量标签回流 API 与类生产并发流量回放已完成（610 请求 / 16 并发，见 9.20）；当前回放基于本地 Mock 目标与模拟验证标签，未接入真实外部模型 / 线上生产流量与真实人工审阅窗口 | 将 `production_replay.py` 指向真实 Provider 与生产镜像/流量，接入真实质量标签回流并等待真实观测窗口后复核阈值 |
 
 ## 11. 复现命令
 

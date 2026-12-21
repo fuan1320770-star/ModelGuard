@@ -9,12 +9,14 @@ from sqlalchemy.orm import Session
 
 from ..config import Settings
 from ..gateway import authorize_request
-from ..models import EvalDataset, EvalRun, ProbeRun, TraceExport
+from ..models import EvalDataset, EvalRun, OtlpMetricPoint, ProbeRun, TraceExport
 from ..serializers import dataset_public, eval_run_public, probe_run_public
 from ..services.deepeval_import import deepeval_status, import_deepeval_report
 from ..services.falco_ingest import falco_status, import_falco_alerts
 from ..services.garak_import import garak_status, import_garak_report
+from ..services.integration_checks import run_integration_check
 from ..services.litellm_ingest import ingest_litellm_batch
+from ..services.otlp_metrics import metric_point_public
 from ..services.telemetry_export import (
     export_public,
     integration_status,
@@ -59,6 +61,51 @@ def integrations_overview(
     status["deepeval"] = deepeval_status(db, settings)
     status["falco"] = falco_status(db, settings)
     return status
+
+
+@router.post("/checks/{kind}")
+async def run_checks(
+    kind: str,
+    request: Request,
+    settings: Settings = Depends(get_runtime_settings),
+):
+    if kind not in {"all", "langfuse", "litellm", "falco", "mcp", "toolgate", "openhands"}:
+        raise HTTPException(status_code=404, detail=f"Unknown integration check: {kind}")
+    headers = {name: value for name in ("authorization", "x-api-key") if (value := request.headers.get(name))}
+    result = await run_integration_check(
+        kind,
+        factory=request.app.state.session_factory,
+        settings=settings,
+        app=request.app,
+        headers=headers,
+    )
+    if kind == "all":
+        return result
+    single = result["checks"][kind]
+    return {**single, "check": kind}
+
+
+@router.get("/otlp/metrics")
+def list_otlp_metrics(
+    limit: int = Query(default=100, ge=1, le=1000),
+    name: str | None = None,
+    session_id: str | None = None,
+    service_name: str | None = None,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_runtime_settings),
+):
+    query = (
+        select(OtlpMetricPoint)
+        .order_by(OtlpMetricPoint.time_unix_nano.desc(), OtlpMetricPoint.created_at.desc())
+        .limit(limit)
+    )
+    if name:
+        query = query.where(OtlpMetricPoint.name == name)
+    if session_id:
+        query = query.where(OtlpMetricPoint.session_id == session_id)
+    if service_name:
+        query = query.where(OtlpMetricPoint.service_name == service_name)
+    return {"items": [metric_point_public(row) for row in db.scalars(query)]}
 
 
 @router.get("/exports")

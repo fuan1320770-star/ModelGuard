@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from .config import Settings
 from .ids import new_api_key, new_id
-from .models import ApiKey, Base, EvalDataset, EvalRun, Job, ProbeRun, Provider, Trace, Workspace, utcnow
+from .models import ApiKey, Base, EvalDataset, EvalRun, Job, ProbeRun, Provider, Trace, User, Workspace, utcnow
 from .security import api_key_prefix, hash_api_key
 from .services.tool_policy import seed_default_tool_policies
 
@@ -268,7 +268,25 @@ def ensure_datasets(db: Session) -> list[EvalDataset]:
     return list(db.scalars(select(EvalDataset)))
 
 
+def ensure_bootstrap_user(db: Session, settings: Settings) -> User:
+    user = db.scalar(select(User).where(User.workspace_id == "ws_default").order_by(User.created_at).limit(1))
+    if user:
+        return user
+    user = User(
+        id=new_id("usr"),
+        workspace_id="ws_default",
+        email=settings.rbac_bootstrap_email,
+        display_name="Local Owner",
+        role="owner",
+        status="active",
+    )
+    db.add(user)
+    db.flush()
+    return user
+
+
 def ensure_bootstrap_key(db: Session, settings: Settings) -> str | None:
+    owner = ensure_bootstrap_user(db, settings)
     existing = db.scalar(select(func.count()).select_from(ApiKey).where(ApiKey.revoked.is_(False)))
     if existing:
         return None
@@ -276,15 +294,28 @@ def ensure_bootstrap_key(db: Session, settings: Settings) -> str | None:
     db.add(
         ApiKey(
             id=new_id("key"),
+            workspace_id=owner.workspace_id,
+            user_id=owner.id,
             name="bootstrap-local",
             prefix=api_key_prefix(raw),
             key_hash=hash_api_key(raw),
+            role="owner",
         )
     )
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     key_file = settings.data_dir / "gateway_key.txt"
     key_file.write_text(raw, encoding="utf-8")
     return raw
+
+
+def ensure_rbac_assignments(db: Session, settings: Settings) -> None:
+    """Bind legacy keys/users to roles when RBAC is enabled."""
+    if not settings.rbac_enabled:
+        return
+    owner = ensure_bootstrap_user(db, settings)
+    for key in db.scalars(select(ApiKey).where((ApiKey.user_id.is_(None)) | (ApiKey.role.is_(None)))):
+        key.user_id = key.user_id or owner.id
+        key.role = key.role or ("owner" if key.name == "bootstrap-local" else settings.rbac_default_role)
 
 
 def mark_stale(db: Session, minutes: int = 30) -> None:
@@ -435,6 +466,7 @@ def _bootstrap_locked(engine: Engine, factory: sessionmaker[Session], settings: 
         datasets = ensure_datasets(db)
         policies = seed_default_tool_policies(db)
         key = ensure_bootstrap_key(db, settings)
+        ensure_rbac_assignments(db, settings)
         mark_stale(db, minutes=settings.stale_run_minutes)
         db.commit()
     return {

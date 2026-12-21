@@ -12,6 +12,7 @@ from . import (
     jobs,
     keys,
     notifications,
+    otlp,
     overview,
     probe_runs,
     prompt_experiments,
@@ -22,6 +23,7 @@ from . import (
     system,
     tool_gate,
     traces,
+    users,
 )
 
 api_router = APIRouter()
@@ -30,6 +32,7 @@ api_router.include_router(overview.router)
 api_router.include_router(traces.router)
 api_router.include_router(providers.router)
 api_router.include_router(keys.router)
+api_router.include_router(users.router)
 api_router.include_router(datasets.router)
 api_router.include_router(eval_runs.router)
 api_router.include_router(probe_runs.router)
@@ -44,4 +47,5 @@ api_router.include_router(prompt_experiments.router)
 api_router.include_router(skill_events.router)
 api_router.include_router(notifications.router)
 api_router.include_router(integrations.router)
+api_router.include_router(otlp.router)
 api_router.include_router(demo.router)

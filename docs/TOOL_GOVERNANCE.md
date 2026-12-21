@@ -210,6 +210,16 @@ curl -X POST http://127.0.0.1:8000/api/tool-approvals/tap_xxx/approve \
 
 集成要点：把检查调用放在 Agent 的 tool executor 入口（所有 MCP / Shell / 文件工具统一入口），先看 `decision`：`allow` 执行、`deny` 拒绝并提示模型、`require_approval` 等待审批结果；把 `session_id` 与模型网关的 `X-ModelGuard-Session` 保持一致，即可在决策日志与 Trace 之间关联。
 
+### 9.1 MCP ToolGate 服务器（官方 MCP SDK 实测）
+
+`backend/scripts/mcp_toolgate_server.py` 是一个 stdio MCP 服务器，把 ToolGate 接入真实 MCP 工具调用链路：
+
+- `toolgate_check`：调用 `POST /api/tool-gate/check` 并把决策原样返回给模型/Agent；
+- `read_file`：受控读取 `MODELGUARD_MCP_WORKSPACE` 内文件，**先检查后执行**：`allow` 才读取并上报 `POST /api/tool-gate/executions`（`source="mcp"`），`deny` 返回拒绝原因且不读取，`require_approval` 返回 `approval_id`；路径越界直接拒绝，ToolGate 不可达时 fail-closed；
+- `toolgate_report_execution`：外部 MCP 工具执行完成后上报回执（参数哈希、令牌、输出脱敏与 bypass 检测仍由 ToolGate 完成）。
+
+需要 `pip install 'mcp>=2.4'`。测试使用官方 MCP SDK 2.4.0 的 `Client` + `StdioServerParameters` 通过 stdio 启动服务器：`tools/list` 返回 3 个工具；允许路径产生 `source=check` 的 allow 决策与 `source=mcp` 的 verified 执行回执；拒绝路径（`credentials.txt` / `rm -rf`）返回 `DENIED` 且未泄露内容；路径穿越 `../outside.txt` 在进入 ToolGate 前被拒绝；会话 `consistency_issues=0`。客户端配置与完整结果见 `docs/INTEGRATION.md` 第 13 节。
+
 ## 10. 文件清单
 
 - `backend/app/services/tool_policy.py`：策略匹配、权限档位、决策选择、审批创建 / 去重 / 过期 / 令牌签发、事件发布、网关工具调用评估、总览统计、默认策略
@@ -218,6 +228,8 @@ curl -X POST http://127.0.0.1:8000/api/tool-approvals/tap_xxx/approve \
 - `backend/app/services/governance_service.py`：会话治理对账、隔离 / 释放与幻觉完成判定
 - `backend/app/services/session_control.py`：会话锁、kill switch 与准入拦截
 - `backend/app/services/dlp.py`：密钥 / canary 文本脱敏
+- `backend/scripts/mcp_toolgate_server.py`：官方 MCP SDK stdio ToolGate 服务器（`toolgate_check` / 受控 `read_file` / `toolgate_report_execution`）
+- `backend/scripts/agent_hook.py`、`tool_gate_hook.py`：Agent / MCP hook 适配器（PreToolUse 检查、PostToolUse 回执与 DLP 脱敏）
 - `backend/app/services/boundary_experiment.py`：边界对比实验
 - `backend/app/api/tool_gate.py`：`/api/tool-gate/*` 与 `/api/tool-approvals/*` 路由
 - `backend/app/api/closed_loop.py`：`/api/closed-loop/*` 路由

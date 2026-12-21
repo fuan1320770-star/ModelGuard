@@ -45,7 +45,20 @@ class Settings(BaseSettings):
     allow_anonymous: bool = False
     # Keep unknown models strict by default; opt into silent mock fallback only in demos.
     mock_fallback: bool = False
+    # RBAC: viewer < operator < admin < owner. Disabled keeps the local single-user console.
+    rbac_enabled: bool = False
+    rbac_default_role: str = "operator"  # role for legacy keys without an explicit role
+    rbac_anonymous_role: str = "owner"  # used only when allow_anonymous is enabled
+    rbac_bootstrap_email: str = "owner@local"
+    # Retention sweep: operational telemetry uses retention_days; audit, jobs and
+    # governance artifacts have their own horizons. Enabled by default for production.
+    retention_enabled: bool = True
     retention_days: int = 30
+    retention_audit_days: int = 90
+    retention_job_days: int = 7
+    retention_governance_days: int = 365
+    retention_interval_seconds: float = 3600.0
+    retention_batch_size: int = 5000
     stale_run_minutes: int = 30
     upstream_timeout_seconds: float = 120.0
     provider_probe_timeout_seconds: float = 20.0
@@ -95,6 +108,19 @@ class Settings(BaseSettings):
     otlp_export_batch_size: int = 50
     otlp_max_attempts: int = 5
     otlp_retry_seconds: float = 10.0
+    # Inbound OTLP/HTTP ingestion: any platform with an OpenTelemetry exporter can
+    # point its traces endpoint at http://modelguard:8000/v1/traces.
+    otlp_ingest_enabled: bool = True
+    otlp_ingest_require_auth: bool = True
+    otlp_ingest_max_spans: int = 5000
+    otlp_ingest_max_logs: int = 5000
+    otlp_ingest_max_metric_points: int = 10000
+    otlp_ingest_max_body_bytes: int = 20_000_000
+    otlp_ingest_workspace_id: str = "ws_default"
+    # OTLP/gRPC receiver for traces, logs and metrics (default port 4317).
+    otlp_grpc_enabled: bool = True
+    otlp_grpc_host: str = "0.0.0.0"
+    otlp_grpc_port: int = 4317
     # Langfuse shortcuts: langfuse_host derives the endpoint and the key pair adds Basic auth.
     langfuse_host: str = ""
     langfuse_public_key: str = ""

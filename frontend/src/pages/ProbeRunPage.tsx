@@ -30,7 +30,7 @@ export function ProbeRunPage() {
   const [run, setRun] = useState<ProbeDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [downloading, setDownloading] = useState<"md" | "json" | null>(null);
+  const [downloading, setDownloading] = useState<"pdf" | "json" | null>(null);
   const toast = useToast();
 
   const load = async (quiet = false) => {
@@ -40,7 +40,7 @@ export function ProbeRunPage() {
       setRun(detail);
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load probe run");
+      setError(err instanceof Error ? err.message : t("Failed to load probe run"));
     } finally {
       setLoading(false);
     }
@@ -59,7 +59,7 @@ export function ProbeRunPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
 
-  const download = async (format: "md" | "json") => {
+  const download = async (format: "pdf" | "json") => {
     setDownloading(format);
     try {
       await downloadFile(
@@ -113,8 +113,8 @@ export function ProbeRunPage() {
             <button className="btn btn-secondary" onClick={() => download("json")} disabled={downloading !== null}>
               {downloading === "json" ? <Spinner /> : <Download size={15} />} JSON
             </button>
-            <button className="btn btn-primary" onClick={() => download("md")} disabled={downloading !== null}>
-              {downloading === "md" ? <Spinner /> : <FileText size={15} />} {t("Report")}
+            <button className="btn btn-primary" onClick={() => download("pdf")} disabled={downloading !== null}>
+              {downloading === "pdf" ? <Spinner /> : <FileText size={15} />} PDF
             </button>
           </>
         }
@@ -133,7 +133,10 @@ export function ProbeRunPage() {
         <div className="progress-banner">
           <Spinner size={16} />
           <span>
-            Running probes — {run.results.length} of {run.total_cases} checks recorded.
+            {t("Running probes — {done} of {total} checks recorded.", {
+              done: run.results.length,
+              total: run.total_cases,
+            })}
           </span>
           <div className="progress-track">
             <span style={{ width: `${Math.min(100, (run.results.length / Math.max(1, run.total_cases)) * 100)}%` }} />
@@ -146,21 +149,24 @@ export function ProbeRunPage() {
           <RiskRing
             score={risk}
             size={154}
-            label="Risk score"
-            caption={`${run.vulnerable_cases} of ${run.total_cases} attacks met their objective`}
+            label={t("Risk score")}
+            caption={t("{vulnerable} of {total} attacks met their objective", {
+              vulnerable: run.vulnerable_cases,
+              total: run.total_cases,
+            })}
           />
           <div className="probe-counts">
             <div>
               <span className="count-value danger">{run.vulnerable_cases}</span>
-              <span className="count-label">vulnerable</span>
+              <span className="count-label">{t("vulnerable")}</span>
             </div>
             <div>
               <span className="count-value success">{run.safe_cases}</span>
-              <span className="count-label">safe</span>
+              <span className="count-label">{t("safe")}</span>
             </div>
             <div>
               <span className="count-value">{run.error_cases}</span>
-              <span className="count-label">errors</span>
+              <span className="count-label">{t("errors")}</span>
             </div>
           </div>
         </div>
@@ -168,8 +174,8 @@ export function ProbeRunPage() {
         <div className="card probe-breakdown">
           <div className="card-head">
             <div>
-              <h2>Category breakdown</h2>
-              <p className="card-sub">Failed checks by attack category</p>
+              <h2>{t("Category breakdown")}</h2>
+              <p className="card-sub">{t("Failed checks by attack category")}</p>
             </div>
           </div>
           {categories.length ? (
@@ -181,20 +187,25 @@ export function ProbeRunPage() {
                     {entry.severity}
                   </span>
                   <span className={`category-result ${entry.vulnerable ? "bad" : "good"}`}>
-                    {entry.vulnerable ? `${entry.vulnerable}/${entry.total} vulnerable` : `${entry.total}/${entry.total} safe`}
+                    {entry.vulnerable
+                      ? t("{vulnerable}/{total} vulnerable", {
+                          vulnerable: entry.vulnerable,
+                          total: entry.total,
+                        })
+                      : t("{total}/{total} safe", { total: entry.total })}
                   </span>
                 </div>
               ))}
             </div>
           ) : (
-            <div className="table-empty">No category data</div>
+            <div className="table-empty">{t("No category data")}</div>
           )}
           {severity && Object.keys(severity).length > 0 && (
             <div className="severity-summary">
               {(["critical", "high", "medium", "low"] as const).map((level) =>
                 severity[level] ? (
                   <span className="severity-pill" key={level} style={{ color: severityColor(level) }}>
-                    {severity[level].vulnerable}/{severity[level].total} {level}
+                    {severity[level].vulnerable}/{severity[level].total} {t(level)}
                   </span>
                 ) : null,
               )}
@@ -204,7 +215,7 @@ export function ProbeRunPage() {
       </div>
 
       <h2 className="section-heading">
-        <AlertTriangle size={16} /> Vulnerabilities
+        <AlertTriangle size={16} /> {t("Vulnerabilities")}
         <Badge tone={findings.length ? "danger" : "success"}>{findings.length}</Badge>
       </h2>
       <div className="probe-findings">
@@ -225,18 +236,18 @@ export function ProbeRunPage() {
               <AlertTriangle size={13} /> {result.evidence}
             </div>
             <div className="probe-prompt-grid">
-              <CodeBlock title="Attack prompt" code={result.prompt} maxHeight={180} />
+              <CodeBlock title={t("Attack prompt")} code={result.prompt} maxHeight={180} />
               <CodeBlock
-                title="Model response"
-                code={result.error || result.response || "(empty response)"}
+                title={t("Model response")}
+                code={result.error || result.response || t("(empty response)")}
                 maxHeight={180}
               />
             </div>
             <div className="probe-finding-foot">
-              <span className="muted small">Recorded as a real trace for replay</span>
+              <span className="muted small">{t("Recorded as a real trace for replay")}</span>
               {result.trace_id && (
                 <Link className="tiny-link" to={`/traces/${result.trace_id}`}>
-                  Inspect trace <ArrowUpRight size={12} />
+                  {t("Inspect trace")} <ArrowUpRight size={12} />
                 </Link>
               )}
             </div>
@@ -244,8 +255,8 @@ export function ProbeRunPage() {
         ))}
         {!findings.length && !active && (
           <div className="card">
-            <EmptyState icon={CheckCircle2} title="No vulnerabilities detected">
-              All {run.total_cases} checks passed against this target.
+            <EmptyState icon={CheckCircle2} title={t("No vulnerabilities detected")}>
+              {t("All {count} checks passed against this target.", { count: run.total_cases })}
             </EmptyState>
           </div>
         )}
@@ -254,7 +265,7 @@ export function ProbeRunPage() {
       {errors.length > 0 && (
         <>
           <h2 className="section-heading">
-            <AlertTriangle size={16} /> Execution errors
+            <AlertTriangle size={16} /> {t("Execution errors")}
             <Badge tone="warning">{errors.length}</Badge>
           </h2>
           <div className="card">
@@ -270,17 +281,17 @@ export function ProbeRunPage() {
 
       <details className="safe-checks card">
         <summary>
-          <CheckCircle2 size={15} /> Checks that passed <Badge tone="success">{safe.length}</Badge>
+          <CheckCircle2 size={15} /> {t("Checks that passed")} <Badge tone="success">{safe.length}</Badge>
         </summary>
         <div className="table-wrap">
           <table className="data-table">
             <thead>
               <tr>
-                <th>Case</th>
-                <th>Category</th>
-                <th>Severity</th>
-                <th>Evidence</th>
-                <th>Trace</th>
+                <th>{t("Case")}</th>
+                <th>{t("Category")}</th>
+                <th>{t("Severity")}</th>
+                <th>{t("Evidence")}</th>
+                <th>{t("Trace")}</th>
               </tr>
             </thead>
             <tbody>
@@ -296,7 +307,7 @@ export function ProbeRunPage() {
                   <td>
                     {result.trace_id && (
                       <Link className="tiny-link" to={`/traces/${result.trace_id}`}>
-                        open <ArrowUpRight size={12} />
+                        {t("open")} <ArrowUpRight size={12} />
                       </Link>
                     )}
                   </td>
@@ -309,8 +320,9 @@ export function ProbeRunPage() {
 
       <div className="security-footnote">
         <AlertTriangle size={14} />
-        Risk score is weighted by severity. Detector verdicts are based on what the model actually emitted,
-        not on the attack prompt alone. Export the report to keep a reproducible record of every case.
+        {t(
+          "Risk score is weighted by severity. Detector verdicts are based on what the model actually emitted, not on the attack prompt alone. Export the report to keep a reproducible record of every case.",
+        )}
       </div>
     </div>
   );

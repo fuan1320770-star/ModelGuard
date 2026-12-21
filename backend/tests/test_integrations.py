@@ -469,6 +469,7 @@ def test_normalize_litellm_metadata_variants_and_callback_script(tmp_path: Path)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    assert isinstance(module.proxy_handler_instance, module.ModelGuardLogger)
 
     built = module.build_logging_payload(
         {

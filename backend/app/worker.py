@@ -20,6 +20,7 @@ from .db import make_engine, make_session_factory
 from .services.jobs import WorkerRuntime
 from .services.notifications import NotificationDispatcher
 from .services.notifications import process_due as process_notifications
+from .services.retention import RetentionWorker, run_retention
 from .services.telemetry_export import OtlpExporter
 from .services.telemetry_export import process_due as process_exports
 from .services.upstream_http import close_upstream_clients
@@ -45,19 +46,23 @@ async def process_outbox_once(factory, settings: Settings) -> dict[str, object]:
 async def run_worker(settings: Settings, *, once: bool = False) -> int:
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     engine = make_engine(settings)
-    factory = make_session_factory(engine)
+    factory = make_session_factory(engine, settings)
     bootstrap(engine, factory, settings)
     runtime = WorkerRuntime(factory, settings, worker_kind="worker")
     try:
         if once:
             stats = await runtime.run_once()
             stats["outbox"] = await process_outbox_once(factory, settings)
+            if settings.retention_enabled:
+                stats["retention"] = await asyncio.to_thread(run_retention, factory, settings, trigger="worker-once")
             logger.info("Worker once pass: %s", stats)
             return 0
         dispatcher = NotificationDispatcher(factory, settings)
         exporter = OtlpExporter(factory, settings)
+        retention = RetentionWorker(factory, settings)
         dispatcher.start()
         exporter.start()
+        retention.start()
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGINT, signal.SIGTERM):
             with suppress(NotImplementedError, RuntimeError):  # pragma: no cover - Windows
@@ -65,6 +70,7 @@ async def run_worker(settings: Settings, *, once: bool = False) -> int:
         try:
             await runtime.run_forever()
         finally:
+            await retention.stop()
             await exporter.stop()
             await dispatcher.stop()
         return 0

@@ -6,9 +6,11 @@ Works in two modes:
 
        # config.yaml
        litellm_settings:
-         callbacks: modelguard_callback.ModelGuardLogger
+         callbacks: ["modelguard_callback.proxy_handler_instance"]
 
-   with ``modelguard_callback.py`` on ``PYTHONPATH``.
+   with ``modelguard_callback.py`` on ``PYTHONPATH``. LiteLLM 1.114+ requires a
+   CustomLogger *instance* in the callback list (a class name fails at startup).
+   Older versions may use ``modelguard_callback.ModelGuardLogger``.
 
 2. Plain Python callback function::
 
@@ -236,6 +238,10 @@ class ModelGuardLogger(_CustomLogger):  # type: ignore[misc,valid-type]
 
     async def async_log_failure_event(self, kwargs, response_obj, start_time, end_time):
         self._emit(kwargs, response_obj, start_time, end_time, failed=True, exception=kwargs.get("exception"))
+
+
+# Module-level instance for LiteLLM Proxy ``litellm_settings.callbacks``.
+proxy_handler_instance = ModelGuardLogger()
 
 
 if __name__ == "__main__":  # pragma: no cover - manual smoke helper

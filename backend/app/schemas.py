@@ -1,8 +1,24 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
+
+ROLE_LITERAL = Literal["viewer", "operator", "admin", "owner"]
+
+
+class UserCreate(BaseModel):
+    email: str = Field(min_length=3, max_length=200, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    display_name: str = Field(default="", max_length=120)
+    role: ROLE_LITERAL = "viewer"
+    workspace_id: str | None = Field(default=None, max_length=32)
+
+
+class UserUpdate(BaseModel):
+    display_name: str | None = Field(default=None, max_length=120)
+    role: ROLE_LITERAL | None = None
+    status: Literal["active", "disabled"] | None = None
 
 
 class ProviderCreate(BaseModel):
@@ -41,6 +57,9 @@ class ProviderTestRequest(BaseModel):
 
 class KeyCreate(BaseModel):
     name: str = Field(min_length=2, max_length=120)
+    user_id: str | None = Field(default=None, max_length=32)
+    role: ROLE_LITERAL | None = None
+    expires_at: datetime | None = None
 
 
 class EvalCaseIn(BaseModel):
@@ -220,6 +239,13 @@ class ToolCheckIn(BaseModel):
     allowed_tools: list[str] | None = Field(default=None, max_length=200)
     approval_id: str | None = Field(default=None, max_length=32)
     execution_token: str | None = Field(default=None, max_length=64)
+
+
+class TraceQualityLabelIn(BaseModel):
+    passed: bool
+    labeler: str = Field(default="operator", max_length=120)
+    source: str = Field(default="manual", max_length=60)
+    note: str = Field(default="", max_length=2000)
 
 
 class ToolExecutionIn(BaseModel):

@@ -4,7 +4,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from ..models import AuditEvent, AuditFinding, EvalResult, EvalRun, ProbeResult, ProbeRun, Trace, iso
+from ..models import AuditEvent, AuditFinding, EvalResult, EvalRun, ProbeResult, ProbeRun, Trace, iso, utcnow
+from ..schemas import TraceQualityLabelIn
 from ..serializers import (
     audit_event_public,
     audit_finding_public,
@@ -276,6 +277,27 @@ def list_traces(
         "limit": limit,
         "offset": offset,
     }
+
+
+@router.post("/{trace_id}/quality-label")
+def label_trace_quality(trace_id: str, payload: TraceQualityLabelIn, db: Session = Depends(get_db)):
+    """Attach an explicit verified task-quality label used by online A/B task metrics and promotion gates."""
+    trace = db.get(Trace, trace_id)
+    if not trace:
+        raise HTTPException(status_code=404, detail="Trace not found")
+    label = {
+        "passed": bool(payload.passed),
+        "labeler": payload.labeler.strip() or "operator",
+        "source": payload.source.strip() or "manual",
+        "note": payload.note.strip(),
+        "labeled_at": iso(utcnow()),
+    }
+    metadata = dict(trace.metadata_json or {})
+    metadata["quality"] = label
+    metadata["task_passed"] = bool(payload.passed)
+    trace.metadata_json = metadata
+    db.commit()
+    return {"trace_id": trace.id, "task_passed": label["passed"], "quality": label}
 
 
 @router.get("/{trace_id}")

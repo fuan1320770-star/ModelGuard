@@ -41,8 +41,13 @@ def make_engine(settings: Settings | None = None) -> Engine:
     return create_engine(url, **pool_options)
 
 
-def make_session_factory(engine: Engine) -> sessionmaker[Session]:
-    return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+def make_session_factory(engine: Engine, settings: Settings | None = None) -> sessionmaker[Session]:
+    session_class: type[Session] = Session
+    if settings is not None and settings.rbac_enabled:
+        from .services.workspace_scope import WorkspaceScopedSession
+
+        session_class = WorkspaceScopedSession
+    return sessionmaker(bind=engine, class_=session_class, autoflush=False, expire_on_commit=False)
 
 
 def session_scope(factory: sessionmaker[Session]) -> Iterator[Session]:
