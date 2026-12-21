@@ -4,6 +4,7 @@ import base64
 import binascii
 import contextlib
 import hashlib
+import io
 import json
 import mimetypes
 import os
@@ -11,6 +12,7 @@ import re
 import secrets
 import shutil
 import time
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -166,6 +168,83 @@ def build_manifest(files: list[PackageFile]) -> tuple[list[dict[str, Any]], str]
             }
         )
     return manifest, canonical_json_sha256(manifest)
+
+
+def _is_ignored_zip_member(name: str) -> bool:
+    parts = name.split("/")
+    return parts[0] == "__MACOSX" or parts[-1] in {".DS_Store", "Thumbs.db"}
+
+
+def _strip_common_zip_prefix(names: list[str]) -> list[str]:
+    if not names or any("/" not in name for name in names):
+        return names
+    first = names[0].split("/", 1)[0]
+    if not first or any(name.split("/", 1)[0] != first for name in names):
+        return names
+    return [name.split("/", 1)[1] for name in names]
+
+
+def package_files_from_zip(data: bytes, settings: Settings) -> list[dict[str, Any]]:
+    """Parse a ZIP upload into validated package file entries without writing to disk."""
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as exc:
+        raise PromptPackageError("uploaded file is not a valid ZIP archive") from exc
+
+    entries: list[tuple[zipfile.ZipInfo, str]] = []
+    total = 0
+    with archive:
+        for info in archive.infolist():
+            if info.is_dir() or _is_ignored_zip_member(info.filename):
+                continue
+            if info.flag_bits & 0x1:
+                raise PromptPackageError(f"encrypted ZIP member is not supported: {info.filename!r}")
+            mode = (info.external_attr >> 16) & 0o170000
+            if mode == 0o120000:
+                raise PromptPackageError(f"symbolic links are not allowed in skill packages: {info.filename!r}")
+            normalize_package_path(info.filename, max_length=settings.prompt_package_max_path_length)
+            if len(entries) >= settings.prompt_package_max_files:
+                raise PromptPackageError(f"package contains more than {settings.prompt_package_max_files} files")
+            if info.file_size > settings.prompt_package_max_file_bytes:
+                raise PromptPackageError(
+                    f"package file {info.filename!r} exceeds {settings.prompt_package_max_file_bytes} bytes"
+                )
+            total += int(info.file_size)
+            if total > settings.prompt_package_max_total_bytes:
+                raise PromptPackageError(f"package total size exceeds {settings.prompt_package_max_total_bytes} bytes")
+            entries.append((info, info.filename))
+        if not entries:
+            raise PromptPackageError("skill package must contain at least one file")
+
+        stripped = _strip_common_zip_prefix([name for _, name in entries])
+        files: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        actual_total = 0
+        for (info, _), member_name in zip(entries, stripped, strict=True):
+            path = normalize_package_path(member_name, max_length=settings.prompt_package_max_path_length)
+            if path in seen:
+                raise PromptPackageError(f"duplicate package file path: {path!r}")
+            seen.add(path)
+            content = archive.read(info)
+            if len(content) > settings.prompt_package_max_file_bytes:
+                raise PromptPackageError(
+                    f"package file {path!r} exceeds {settings.prompt_package_max_file_bytes} bytes"
+                )
+            actual_total += len(content)
+            if actual_total > settings.prompt_package_max_total_bytes:
+                raise PromptPackageError(f"package total size exceeds {settings.prompt_package_max_total_bytes} bytes")
+            files.append(
+                {
+                    "path": path,
+                    "content_base64": base64.b64encode(content).decode("ascii"),
+                    "size": len(content),
+                    "sha256": _sha256_bytes(content),
+                    "kind": "file",
+                    "executable": bool((info.external_attr >> 16) & 0o111),
+                }
+            )
+    files.sort(key=lambda item: item["path"])
+    return files
 
 
 def _package_dir(settings: Settings, package_ref: str) -> Path:

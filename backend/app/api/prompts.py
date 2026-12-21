@@ -31,7 +31,7 @@ from ..services.prompt_experiments import (
     create_prompt_experiment,
     run_experiment,
 )
-from ..services.prompt_packages import PromptPackageError, export_package
+from ..services.prompt_packages import PromptPackageError, export_package, package_files_from_zip
 from ..services.prompt_routing import (
     clear_override_prompt,
     find_asset_by_ref,
@@ -98,6 +98,27 @@ def create_prompt(payload: PromptAssetCreate, db: Session = Depends(get_db)):
     except PromptValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return prompt_asset_public(asset)
+
+
+@router.post("/package-files/parse")
+async def parse_package_archive(
+    request: Request,
+    settings: Settings = Depends(get_runtime_settings),
+):
+    data = await request.body()
+    if not data:
+        raise HTTPException(status_code=422, detail="ZIP archive body is empty")
+    if len(data) > max(settings.prompt_package_max_total_bytes * 2, 1_000_000):
+        raise HTTPException(status_code=413, detail="ZIP archive is too large")
+    try:
+        files = package_files_from_zip(data, settings)
+    except PromptPackageError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {
+        "files": files,
+        "count": len(files),
+        "total_bytes": sum(int(item.get("size") or 0) for item in files),
+    }
 
 
 @router.get("/{asset_id}")

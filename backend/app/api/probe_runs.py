@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -15,6 +15,7 @@ from ..serializers import probe_result_public, probe_run_public
 from ..services.jobs import cancel_job, enqueue_job, run_job_inline
 from ..services.probe_service import build_report
 from ..services.probe_suites import get_suite, list_suites
+from ..services.report_pdf import build_pdf_report
 from .deps import get_db, get_runtime_settings
 
 router = APIRouter(tags=["security"])
@@ -90,7 +91,7 @@ def get_run(run_id: str, db: Session = Depends(get_db)):
 @router.get("/api/probe-runs/{run_id}/report")
 def get_report(
     run_id: str,
-    format: str = Query(default="md", pattern="^(md|json)$"),
+    format: str = Query(default="md", pattern="^(md|json|pdf)$"),
     db: Session = Depends(get_db),
 ):
     run = db.get(ProbeRun, run_id)
@@ -107,6 +108,13 @@ def get_report(
             headers={"Content-Disposition": f'attachment; filename="{run.id}-report.json"'},
         )
     report = build_report(run, results, get_suite(run.suite))
+    if format == "pdf":
+        pdf = build_pdf_report(run, results, get_suite(run.suite))
+        return Response(
+            pdf,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="{run.id}-report.pdf"'},
+        )
     return PlainTextResponse(
         report,
         media_type="text/markdown; charset=utf-8",

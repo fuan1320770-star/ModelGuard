@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ChangeEvent } from "react";
 import { Link } from "react-router-dom";
 import {
   CheckCircle2,
@@ -100,10 +100,14 @@ function statusTone(status: string): "success" | "danger" | "warning" | "muted" 
   return "muted";
 }
 
-function formatStatus(status: string): string {
-  if (status === "insufficient_evidence") return "insufficient evidence";
+function formatStatus(
+  status: string,
+  t: (key: string, vars?: Record<string, string | number>) => string,
+): string {
   if (status === "not_applicable") return "N/A";
-  return status.replace(/_/g, " ");
+  const key = status.replace(/_/g, " ");
+  const translated = t(key);
+  return translated === key ? key : translated;
 }
 
 function versionLabel(asset: PromptAsset | null, versionId: string | null | undefined): string {
@@ -186,6 +190,10 @@ export function PromptSkillsPage() {
     declared_tools: "load_skill",
     package_files: "",
   });
+  const [packageFiles, setPackageFiles] = useState<
+    Array<{ path: string; content_base64: string; size: number }>
+  >([]);
+  const [packageUploading, setPackageUploading] = useState(false);
   const [experimentDraft, setExperimentDraft] = useState({
     dataset_id: "",
     provider_id: "",
@@ -464,26 +472,82 @@ export function PromptSkillsPage() {
       declared_tools: "load_skill",
       package_files: "",
     });
+    setPackageFiles([]);
     setModal("version");
+  };
+
+  const readFileBase64 = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result || "");
+        const comma = result.indexOf(",");
+        resolve(comma >= 0 ? result.slice(comma + 1) : "");
+      };
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(file);
+    });
+
+  const pickPackageFiles = async (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files || []);
+    event.target.value = "";
+    if (!files.length) return;
+    setPackageUploading(true);
+    try {
+      if (files.length === 1 && files[0].name.toLowerCase().endsWith(".zip")) {
+        const parsed = await api.parsePromptPackageArchive(files[0]);
+        setPackageFiles(
+          parsed.files.map((file) => ({
+            path: file.path,
+            content_base64: file.content_base64,
+            size: file.size,
+          })),
+        );
+        toast.push(t("Loaded {count} skill files from ZIP", { count: parsed.count }), "success");
+      } else {
+        const entries = await Promise.all(
+          files.map(async (file) => ({
+            path: file.name,
+            content_base64: await readFileBase64(file),
+            size: file.size,
+          })),
+        );
+        setPackageFiles(entries);
+        toast.push(t("Loaded {count} skill files", { count: entries.length }), "success");
+      }
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : t("Failed to parse skill package"), "error");
+    } finally {
+      setPackageUploading(false);
+    }
   };
 
   const createVersion = async () => {
     if (!asset) return;
-    let packageFiles: Array<{ path: string; content: string }> | undefined;
-    if (asset.asset_type === "skill" && versionDraft.package_files.trim()) {
+    let packagePayload: Array<{ path: string; content?: string; content_base64?: string }> | undefined;
+    if (asset.asset_type === "skill" && packageFiles.length) {
+      packagePayload = packageFiles.map((file) => ({
+        path: file.path,
+        content_base64: file.content_base64,
+      }));
+    } else if (asset.asset_type === "skill" && versionDraft.package_files.trim()) {
       try {
         const parsed = JSON.parse(versionDraft.package_files) as unknown;
         if (!Array.isArray(parsed)) throw new Error("Package files must be a JSON array");
-        packageFiles = parsed.map((item) => {
+        packagePayload = parsed.map((item) => {
           const entry = rec(item);
-          return { path: str(entry.path), content: str(entry.content) };
+          return {
+            path: str(entry.path),
+            content: entry.content === undefined ? undefined : str(entry.content),
+            content_base64: entry.content_base64 === undefined ? undefined : str(entry.content_base64),
+          };
         });
       } catch (err) {
         toast.push(err instanceof Error ? err.message : t("Package files must be valid JSON"), "error");
         return;
       }
     }
-    if (!versionDraft.content.trim() && !packageFiles?.length) {
+    if (!versionDraft.content.trim() && !packagePayload?.length) {
       toast.push(t("Version content or package files are required"), "error");
       return;
     }
@@ -508,7 +572,7 @@ export function PromptSkillsPage() {
                 .map((item) => item.trim())
                 .filter(Boolean)
             : undefined,
-        package_files: packageFiles,
+        package_files: packagePayload,
       });
       toast.push(t("Immutable version created"), "success");
       setModal(null);
@@ -855,8 +919,8 @@ export function PromptSkillsPage() {
                     <div>
                       <div className="prompt-title-row">
                         <h2>{asset.name}</h2>
-                        <Badge tone={asset.asset_type === "skill" ? "violet" : "info"}>{asset.asset_type}</Badge>
-                        <Badge tone={asset.status === "active" ? "success" : "muted"}>{asset.status}</Badge>
+                        <Badge tone={asset.asset_type === "skill" ? "violet" : "info"}>{t(asset.asset_type)}</Badge>
+                        <Badge tone={asset.status === "active" ? "success" : "muted"}>{formatStatus(asset.status, t)}</Badge>
                         {asset.emergency_override_version_id && (
                           <Badge tone="danger" dot>
                             <Siren size={11} /> {t("emergency override active")}
@@ -1275,7 +1339,7 @@ export function PromptSkillsPage() {
                                 <option value="">—</option>
                                 {experiments.map((experiment) => (
                                   <option key={experiment.id} value={experiment.id}>
-                                    {experiment.id} · {formatStatus(experiment.status)} · {experiment.model}
+                                    {experiment.id} · {formatStatus(experiment.status, t)} · {experiment.model}
                                   </option>
                                 ))}
                               </select>
@@ -2025,7 +2089,7 @@ export function PromptSkillsPage() {
                                     {rec(release.gate_report).status ? (
                                       <div>
                                         <Badge tone={statusTone(str(rec(release.gate_report).status))}>
-                                          {formatStatus(str(rec(release.gate_report).status))}
+                                          {formatStatus(str(rec(release.gate_report).status), t)}
                                         </Badge>
                                       </div>
                                     ) : null}
@@ -2174,18 +2238,55 @@ export function PromptSkillsPage() {
                   />
                 </label>
               </div>
-              <label className="field">
-                <span>{t("Package files JSON (optional)")}</span>
-                <textarea
-                  rows={4}
-                  className="textarea-code"
-                  value={versionDraft.package_files}
-                  onChange={(event) =>
-                    setVersionDraft((current) => ({ ...current, package_files: event.target.value }))
-                  }
-                  placeholder='[{"path":"SKILL.md","content":"# Skill"}]'
-                />
-              </label>
+              <div className="field">
+                <span>{t("Skill package files")}</span>
+                <div className="prompt-package-picker">
+                  <input
+                    type="file"
+                    multiple
+                    onChange={pickPackageFiles}
+                    disabled={packageUploading}
+                    aria-label={t("Choose skill files or a ZIP archive")}
+                  />
+                  {packageUploading ? <Spinner size={14} /> : null}
+                  <span className="prompt-subtle">
+                    {t(
+                      "Upload a ZIP archive or select multiple files. A single top-level folder inside the ZIP is removed automatically.",
+                    )}
+                  </span>
+                </div>
+                {packageFiles.length ? (
+                  <div className="prompt-package-upload-list">
+                    <div className="prompt-package-upload-head">
+                      <span>{t("{count} files", { count: packageFiles.length })}</span>
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => setPackageFiles([])}>
+                        {t("Clear")}
+                      </button>
+                    </div>
+                    <div className="prompt-chip-row">
+                      {packageFiles.map((file) => (
+                        <span className="keyword-chip" key={file.path}>
+                          {file.path} · {file.size} B
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+              <details className="prompt-advanced">
+                <summary>{t("Advanced: paste package files JSON")}</summary>
+                <label className="field">
+                  <textarea
+                    rows={4}
+                    className="textarea-code"
+                    value={versionDraft.package_files}
+                    onChange={(event) =>
+                      setVersionDraft((current) => ({ ...current, package_files: event.target.value }))
+                    }
+                    placeholder='[{"path":"SKILL.md","content":"# Skill"}]'
+                  />
+                </label>
+              </details>
             </>
           )}
           <div className="form-grid">
@@ -2515,7 +2616,7 @@ function GateSummaryCard({ report }: { report: GateReport }) {
     <div className="prompt-gate-summary">
       <div className="prompt-chip-row">
         <Badge tone={statusTone(report.status)} dot>
-          {formatStatus(report.status)}
+          {formatStatus(report.status, t)}
         </Badge>
         <span className="mono">{report.id}</span>
         {rec(report.target).version ? (
@@ -2526,7 +2627,7 @@ function GateSummaryCard({ report }: { report: GateReport }) {
         {Object.entries(report.layer_status).map(([layer, status]) => (
           <div key={layer} className={`prompt-layer-pill ${status}`}>
             <span>{layer}</span>
-            <Badge tone={statusTone(status)}>{formatStatus(status)}</Badge>
+            <Badge tone={statusTone(status)}>{formatStatus(status, t)}</Badge>
           </div>
         ))}
       </div>
@@ -2536,7 +2637,8 @@ function GateSummaryCard({ report }: { report: GateReport }) {
         </div>
       )}
       <div className="prompt-subtle mono">
-        snapshot {str(report.snapshot_hash).slice(0, 12)}… · binding {String(report.binding_hash || "").slice(0, 12)}…
+        {t("snapshot")} {str(report.snapshot_hash).slice(0, 12)}… · {t("binding")}{" "}
+        {String(report.binding_hash || "").slice(0, 12)}…
       </div>
     </div>
   );
@@ -2554,7 +2656,7 @@ function GateReportPanel({
       <div className="prompt-gate-summary">
         <div className="prompt-chip-row">
           <Badge tone={statusTone(report.status)} dot>
-            {formatStatus(report.status)}
+            {formatStatus(report.status, t)}
           </Badge>
           <span className="mono">{report.id}</span>
           <Badge tone={report.release_eligible ? "success" : "warning"}>
@@ -2605,7 +2707,7 @@ function GateReportPanel({
         <div key={layerName} className="prompt-gate-layer">
           <div className="prompt-gate-layer-head">
             <h3>
-              {layerName} <Badge tone={statusTone(layer.status)}>{formatStatus(layer.status)}</Badge>
+              {t(layerName)} <Badge tone={statusTone(layer.status)}>{formatStatus(layer.status, t)}</Badge>
             </h3>
             <span className="prompt-subtle">{layer.checks.length} checks</span>
           </div>
@@ -2650,7 +2752,7 @@ function GateReportPanel({
                     <tr key={check.name}>
                       <td className="mono">{check.name}</td>
                       <td>
-                        <Badge tone={statusTone(check.status)}>{formatStatus(check.status)}</Badge>
+                        <Badge tone={statusTone(check.status)}>{formatStatus(check.status, t)}</Badge>
                       </td>
                       <td>
                         <div>{fmt(check.observed)}</div>

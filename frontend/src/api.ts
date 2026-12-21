@@ -424,7 +424,12 @@ export const api = {
       trigger_description?: string;
       trigger_keywords?: string[];
       declared_tools?: string[];
-      package_files?: Array<{ path: string; content: string; executable?: boolean }>;
+      package_files?: Array<{
+        path: string;
+        content?: string;
+        content_base64?: string;
+        executable?: boolean;
+      }>;
     },
   ) =>
     http<{ version: PromptVersion; asset: PromptAsset }>(`/api/prompts/${encodeURIComponent(assetId)}/versions`, {
@@ -435,6 +440,23 @@ export const api = {
     http<PromptPackage>(
       `/api/prompts/${encodeURIComponent(assetId)}/versions/${encodeURIComponent(version)}/package`,
     ),
+  parsePromptPackageArchive: (file: File) =>
+    http<{
+      files: Array<{
+        path: string;
+        content_base64: string;
+        size: number;
+        sha256: string;
+        kind: string;
+        executable: boolean;
+      }>;
+      count: number;
+      total_bytes: number;
+    }>("/api/prompts/package-files/parse", {
+      method: "POST",
+      headers: { "Content-Type": "application/zip" },
+      body: file,
+    }),
   promptDiff: (assetId: string, fromVersion?: string, toVersion?: string) =>
     http<PromptDiff>(
       `/api/prompts/${encodeURIComponent(assetId)}/diff${queryString({

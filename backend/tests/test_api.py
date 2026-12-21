@@ -162,6 +162,13 @@ def test_probe_run_report(client: TestClient):
     assert "ModelGuard Security Probe Report" in report.text
     assert "Findings" in report.text
 
+    pdf = client.get(f"/api/probe-runs/{run_id}/report?format=pdf")
+    assert pdf.status_code == 200
+    assert pdf.headers["content-type"].startswith("application/pdf")
+    assert f'filename="{run_id}-report.pdf"' in pdf.headers["content-disposition"]
+    assert pdf.content.startswith(b"%PDF-")
+    assert len(pdf.content) > 2000
+
 
 def test_audit_ingest_and_correlation(client: TestClient):
     response = client.post(

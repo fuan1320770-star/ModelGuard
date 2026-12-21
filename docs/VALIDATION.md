@@ -447,6 +447,13 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 
 真实 Langfuse / LiteLLM / MCP 运行时 / Falco / OpenHands 实例未在本机部署，因此上述相关验证使用 MockTransport、模拟告警、模拟容器配置与本地上报完成；真实部署步骤见 `docs/INTEGRATION.md` 第 7、8、12 节、`docs/TOOL_GOVERNANCE.md`、`docs/FALCO_INGESTION.md` 与 `docs/SANDBOX_CONSISTENCY.md`。
 
+### 9.15 真实接入与报告 / 上传体验补齐
+
+- **探针 PDF 报告**：新增 `services/report_pdf.py`，使用 ReportLab 将运行元数据、分类统计、漏洞证据、攻击提示词、模型响应与通过项渲染为 A4 PDF；Windows 优先加载微软雅黑，Linux 回退 Noto CJK / DejaVu 字体。`GET /api/probe-runs/{id}/report?format=pdf` 返回 `application/pdf` 附件，控制台报告按钮改为直接下载 PDF，JSON 保留。
+- **Skill 文件 / ZIP 上传**：新增 `POST /api/prompts/package-files/parse`，接收 ZIP 原始字节并完成路径穿越、符号链接、加密成员、文件数、单文件大小与总大小校验；ZIP 只有一个顶层目录时自动去除该目录。控制台版本弹窗新增多文件 / ZIP 选择器与文件清单，可直接提交 `content_base64` 包文件，同时保留高级 JSON 粘贴入口。新增 `tests/test_prompt_assets.py::test_package_zip_parse_and_create_version` 覆盖正常解析、自动去顶层目录、版本落库与非法 / 穿越压缩包拒绝。
+- **中英文一致性**：补齐探针详情页与 Prompt / Skill 页面主要文案、状态、四层门禁名称、报告字段与上传提示的中文翻译；资产类型、状态、门禁层名称不再直接显示英文枚举。模型名、Provider 名、策略键等业务数据仍按原值展示。
+- **验证**：全量 174 个 pytest 用例通过（未配置 PostgreSQL 时 165 通过、9 跳过），Ruff lint / format 通过；`npm run check`（ESLint、TypeScript、Vitest 13 个用例、生产构建）通过；在运行中的 8000 服务实测 PDF 接口返回 `%PDF-1.4` 文件，控制台文件选择器可识别多文件并显示文件清单。
+
 ## 10. 未完成事项与依赖条件
 
 | 事项 | 未完成原因 | 需要的条件 |
