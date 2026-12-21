@@ -158,7 +158,7 @@ def test_cancel_pending_job_marks_run_cancelled(tmp_path: Path):
 
 
 def test_cancel_running_eval_stops_and_resumes_per_case(tmp_path: Path):
-    settings = make_settings(tmp_path, embedded_worker_enabled=False)
+    settings = make_settings(tmp_path, embedded_worker_enabled=False, eval_case_concurrency=1)
     app = create_app(settings)
     factory = app.state.session_factory
     with TestClient(app) as client:

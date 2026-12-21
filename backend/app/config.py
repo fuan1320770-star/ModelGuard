@@ -153,6 +153,7 @@ class Settings(BaseSettings):
     # How managed gateway system messages merge with caller-supplied system messages: prepend | replace.
     prompt_system_merge: str = "prepend"
     # Bounded multi-step Agent evaluation executor.
+    eval_case_concurrency: int = 4
     agent_eval_max_steps: int = 5
     agent_eval_max_tool_calls: int = 10
     agent_eval_token_budget: int = 0  # 0 disables the per-trial token cutoff
