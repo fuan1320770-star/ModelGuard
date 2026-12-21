@@ -469,6 +469,15 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 - **控制台与文档**：集成页 OTLP 卡片改为 Trace / Logs / Metrics 三信号展示，列出三个 HTTP 地址、gRPC 地址、三类计数与最近接收时间，SDK / Collector 片段同时给出 HTTP 与 gRPC 配置；`GET /api/integrations` 的 `otlp_ingest` 增加 `logs_path`、`metrics_path`、`max_logs`、`max_metric_points`、`logs`、`metrics`、`grpc` 字段。`docs/INTEGRATION.md` 7.4 节、`.env.example` 与 `requirements.txt`（`grpcio`）同步更新。
 - **自动化测试**：新增 `tests/test_otlp_logs_metrics_grpc.py`（5 个用例）覆盖 JSON / protobuf 日志、工具日志审计与规则命中、日志幂等、JSON / protobuf 指标、指标查询接口与幂等、gRPC 三信号导出、trailing metadata 计数与未授权拒绝；Alembic 迁移测试校验 `otlp_metric_points` 表结构。全量 182 个 pytest 用例通过（未配置 PostgreSQL 时 173 通过、9 跳过），Ruff lint / format 通过；`npm run check`（ESLint、TypeScript、Vitest 13 个用例、生产构建）通过。
 
+### 9.18 生产级 RBAC 与数据保留
+
+- **RBAC**：新增 `users` 表与 `api_keys.user_id / role / expires_at`，角色为 `viewer < operator < admin < owner`。中间件按方法与路径强制角色，支持 API Key 过期、吊销与用户停用；最后一个 active owner 不可降级或停用，`admin` 不能授予 `owner` / `admin`。控制台新增「用户与权限」页、API Key 登录门与角色化导航。
+- **工作空间隔离**：请求作用域会话对所有含 `workspace_id` 的 ORM 查询自动追加租户条件，`Session.get` 同样校验；插入时继承当前工作空间，特权跨租户操作通过 `skip_workspace_scope` 显式放行。新增 `GET /api/auth/me`、`GET/POST/PATCH/DELETE /api/users` 与用户密钥列表。
+- **数据保留清理**：`services/retention.py` 按表批量删除过期数据，覆盖 traces / trace_exports / integration_records / OTLP metrics / audit events+findings+sessions / notification events+deliveries / 终态 jobs / eval+probe runs 与结果 / asset_usage / skill_events；每次运行写入 `retention_runs` 并生成 `system.retention` 审计事件。后台循环通过 PostgreSQL advisory lock 单实例执行，新增 `GET/POST /api/system/retention*` 与集成页「数据保留」卡片。
+- **迁移**：`0005_otlp_metric_points`、`0006_rbac_users_and_retention`；SQLite 旧库通过 `ensure_schema_columns` 自动补列，PostgreSQL 自动执行 Alembic。首次启用 RBAC 时自动创建本地 owner 并绑定历史密钥。
+- **自动化测试**：新增 `tests/test_rbac_retention.py`（4 个用例）覆盖角色矩阵、过期 / 停用密钥、最后 owner 保护、跨工作空间读写隔离、保留清理 dry-run / 实删 / 依赖清理 / 历史与 API 权限。全量 186 个 pytest 用例通过（未配置 PostgreSQL 时 177 通过、9 跳过），Ruff lint / format 通过；`npm run check`（ESLint、TypeScript、Vitest 13 个用例、生产构建）通过。
+- **文档**：新增 [RBAC_AND_RETENTION.md](RBAC_AND_RETENTION.md)，并同步 `README.md`、`.env.example` 与控制台。
+
 ## 10. 未完成事项与依赖条件
 
 | 事项 | 未完成原因 | 需要的条件 |

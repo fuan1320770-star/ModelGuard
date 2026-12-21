@@ -16,6 +16,8 @@ from .db import make_engine, make_session_factory
 from .gateway import router as gateway_router
 from .services.notifications import NotificationDispatcher
 from .services.otlp_grpc import OtlpGrpcServer
+from .services.rbac import rbac_middleware
+from .services.retention import RetentionWorker
 from .services.telemetry_export import OtlpExporter
 from .services.upstream_http import close_upstream_clients
 
@@ -26,7 +28,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     engine = make_engine(settings)
-    factory = make_session_factory(engine)
+    factory = make_session_factory(engine, settings)
 
     info = bootstrap(engine, factory, settings)
     key_file = settings.data_dir / "gateway_key.txt"
@@ -42,6 +44,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     dispatcher = NotificationDispatcher(factory, settings)
     exporter = OtlpExporter(factory, settings)
     grpc_receiver = OtlpGrpcServer(factory, settings)
+    retention_worker = RetentionWorker(factory, settings)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -49,10 +52,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if settings.embedded_worker_enabled:
             dispatcher.start()
             exporter.start()
+            retention_worker.start()
         try:
             yield
         finally:
             if settings.embedded_worker_enabled:
+                await retention_worker.stop()
                 await exporter.stop()
                 await dispatcher.stop()
             await grpc_receiver.stop()
@@ -70,6 +75,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.notification_dispatcher = dispatcher
     app.state.otlp_exporter = exporter
     app.state.otlp_grpc_server = grpc_receiver
+    app.state.retention_worker = retention_worker
 
     app.add_middleware(
         CORSMiddleware,
@@ -92,6 +98,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         return response
+
+    @app.middleware("http")
+    async def enforce_rbac(request, call_next):
+        return await rbac_middleware(request, call_next, settings=settings, factory=factory)
 
     @app.exception_handler(SQLAlchemyTimeoutError)
     async def database_pool_timeout_handler(request: Request, exc: SQLAlchemyTimeoutError):

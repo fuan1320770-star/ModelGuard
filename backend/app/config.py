@@ -43,8 +43,21 @@ class Settings(BaseSettings):
     secret_key: str | None = None
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     allow_anonymous: bool = False
+    # RBAC: viewer < operator < admin < owner. Disabled keeps the local single-user console.
+    rbac_enabled: bool = False
+    rbac_default_role: str = "operator"  # role for legacy keys without an explicit role
+    rbac_anonymous_role: str = "owner"  # used only when allow_anonymous is enabled
+    rbac_bootstrap_email: str = "owner@local"
     mock_fallback: bool = True
+    # Retention sweep: operational telemetry uses retention_days; audit, jobs and
+    # governance artifacts have their own horizons. Enabled by default for production.
+    retention_enabled: bool = True
     retention_days: int = 30
+    retention_audit_days: int = 90
+    retention_job_days: int = 7
+    retention_governance_days: int = 365
+    retention_interval_seconds: float = 3600.0
+    retention_batch_size: int = 5000
     stale_run_minutes: int = 30
     upstream_timeout_seconds: float = 120.0
     frontend_dist: Path = BASE_DIR.parent / "frontend" / "dist"

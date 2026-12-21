@@ -2,7 +2,7 @@ import { useEffect, useState, type ChangeEvent } from "react";
 import { Link } from "react-router-dom";
 import { ArrowRight, Copy, Plug, RefreshCw, RotateCcw, Upload } from "lucide-react";
 import { api } from "../api";
-import type { EvalRun, IntegrationStatus, ProbeRun, TraceExportRecord } from "../types";
+import type { EvalRun, IntegrationStatus, ProbeRun, RetentionStatus, TraceExportRecord } from "../types";
 import { formatDateTime, formatPercent, relativeTime } from "../format";
 import { PageHeader } from "../components/Layout";
 import { Badge, Notice, StatusBadge } from "../components/Badge";
@@ -31,20 +31,24 @@ export function IntegrationsPage() {
   const [falcoImporting, setFalcoImporting] = useState(false);
   const [loading, setLoading] = useState(true);
   const [retrying, setRetrying] = useState(false);
+  const [retention, setRetention] = useState<RetentionStatus | null>(null);
+  const [retentionBusy, setRetentionBusy] = useState<"dry" | "run" | null>(null);
 
   const load = async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const [statusResult, exportsResult, runsResult, evalRunsResult] = await Promise.all([
+      const [statusResult, exportsResult, runsResult, evalRunsResult, retentionResult] = await Promise.all([
         api.integrations(),
         api.integrationExports(50),
         api.probeRuns(),
         api.evalRuns(),
+        api.retention(),
       ]);
       setStatus(statusResult);
       setExports(exportsResult.items);
       setGarakRuns(runsResult.items.filter((run) => run.suite === "garak").slice(0, 5));
       setDeepEvalRuns(evalRunsResult.items.filter((run) => run.provider_id === "deepeval").slice(0, 5));
+      setRetention(retentionResult);
     } catch (err) {
       toast.push(err instanceof Error ? err.message : t("Failed to load integrations"), "error");
     } finally {
@@ -72,6 +76,25 @@ export function IntegrationsPage() {
       toast.push(err instanceof Error ? err.message : t("Retry failed"), "error");
     } finally {
       setRetrying(false);
+    }
+  };
+
+  const runRetention = async (dryRun: boolean) => {
+    setRetentionBusy(dryRun ? "dry" : "run");
+    try {
+      const result = await api.runRetention(dryRun);
+      const total = Object.values(result.deleted || {}).reduce((sum, value) => sum + value, 0);
+      toast.push(
+        dryRun
+          ? t("{count} rows would be deleted", { count: total })
+          : t("{count} rows deleted", { count: total }),
+        "success",
+      );
+      setRetention(await api.retention());
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : t("Retention sweep failed"), "error");
+    } finally {
+      setRetentionBusy(null);
     }
   };
 
@@ -532,6 +555,75 @@ python backend/scripts/import_falco_alerts.py falco_alerts.jsonl \\
               </div>
             </div>
           </div>
+
+          {retention && (
+            <div className="card integration-panel">
+              <div className="card-head">
+                <div>
+                  <h2>{t("Data retention")}</h2>
+                  <p className="card-sub">
+                    {t(
+                      "Operational telemetry is deleted after its horizon; audit, job and governance artifacts keep longer windows. The sweep runs in the background and can be previewed or triggered manually.",
+                    )}
+                  </p>
+                </div>
+                <Badge tone={retention.enabled ? "success" : "muted"} dot>
+                  {retention.enabled ? t("Automatic cleanup on") : t("Automatic cleanup off")}
+                </Badge>
+              </div>
+              <div className="mini-stats">
+                <div className="mini-stat">
+                  <span className="mini-stat-value">{retention.policy_days.traces}</span>
+                  <span className="mini-stat-label">{t("Trace days")}</span>
+                </div>
+                <div className="mini-stat">
+                  <span className="mini-stat-value">{retention.policy_days.audit_events}</span>
+                  <span className="mini-stat-label">{t("Audit days")}</span>
+                </div>
+                <div className="mini-stat">
+                  <span className="mini-stat-value">{retention.policy_days.jobs}</span>
+                  <span className="mini-stat-label">{t("Job days")}</span>
+                </div>
+                <div className="mini-stat">
+                  <span className="mini-stat-value">{retention.policy_days.eval_runs}</span>
+                  <span className="mini-stat-label">{t("Governance days")}</span>
+                </div>
+              </div>
+              <div className="detail-row">
+                <span className="muted">{t("Last sweep")}</span>
+                <span>
+                  {retention.last_run
+                    ? `${retention.last_run.status} · ${formatDateTime(retention.last_run.started_at)}`
+                    : t("Never")}
+                </span>
+              </div>
+              <div className="detail-row">
+                <span className="muted">{t("Schedule")}</span>
+                <span className="mono">
+                  {t("Every {minutes} min · batch {batch}", {
+                    minutes: Math.round(retention.interval_seconds / 60),
+                    batch: retention.batch_size,
+                  })}
+                </span>
+              </div>
+              <div className="page-actions">
+                <button
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => runRetention(true)}
+                  disabled={retentionBusy !== null}
+                >
+                  {retentionBusy === "dry" && <Spinner size={13} />} {t("Dry run")}
+                </button>
+                <button
+                  className="btn btn-primary btn-sm"
+                  onClick={() => runRetention(false)}
+                  disabled={retentionBusy !== null}
+                >
+                  {retentionBusy === "run" && <Spinner size={13} />} {t("Run cleanup now")}
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="integration-grid">
             <div className="card integration-panel">

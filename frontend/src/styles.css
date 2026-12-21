@@ -6469,3 +6469,25 @@ a.signal-row:hover {
     grid-template-columns: 1fr;
   }
 }
+
+.auth-gate {
+  max-width: 560px;
+  margin: 48px auto;
+}
+.key-reveal {
+  display: block;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-soft, rgba(127, 127, 127, 0.12));
+  word-break: break-all;
+}
+.cell-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.field-error {
+  color: var(--danger, #f87171);
+  font-size: 13px;
+}

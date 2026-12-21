@@ -316,6 +316,7 @@ Falco 侧可在 `falco.yaml` 中通过 `program_output` 把每条告警 POST 到
 | 工具权限治理 | OLO ToolGate | 网关完整记录 `tool_calls`；探针含工具滥用用例；审计规则检查 `agent.tool_call` + **工具策略引擎 / 人工审批 / 决策审计 / 权限档位 / 一次性执行令牌 / 执行回执 / 闭环风险结论**（`services/tool_policy.py`、`tool_execution.py`、`closed_loop_service.py`、`governance_service.py`，`/api/tool-gate`、`/api/tool-approvals` 与 `/api/closed-loop`） | 外部 MCP / 工具执行器在执行前调用 `POST /api/tool-gate/check` 并遵守决策，执行后上报 `POST /api/tool-gate/executions`；见 [docs/TOOL_GOVERNANCE.md](docs/TOOL_GOVERNANCE.md) 与 [docs/CLOSED_LOOP_GOVERNANCE_ROADMAP.md](docs/CLOSED_LOOP_GOVERNANCE_ROADMAP.md) |
 | 运行时安全 | Falco / cAdvisor / Docker | Docker 事件采集器 + 资源统计 + 规则引擎 + **Falco 告警接入适配器**（`POST /api/integrations/falco/alerts` 与 `import_falco_alerts.py`，`source=falco` → 审计时间线 + `falco-alert` 发现，按 `mg.session` / `?session_id=` 关联 Trace 与会话） | 真实 Falco 通过 `program_output` Webhook 转发运行时告警；见 [docs/FALCO_INGESTION.md](docs/FALCO_INGESTION.md) |
 | 沙箱一致性 | 自研（基于 Docker inspect + 基线 + 泄露探针） | 容器环境快照 / 值脱敏 / 按 Agent 基线比对（`services/sandbox_service.py`、`/api/sandbox`、`sandbox_inventory.py`）+ `sandbox-leak` 沙箱泄露探针套件，漂移写入审计时间线 | 真实 Agent 沙箱周期性采集与真实模型上的泄露探针验证；见 [docs/SANDBOX_CONSISTENCY.md](docs/SANDBOX_CONSISTENCY.md) |
+| 多用户与数据治理 | 自研（RBAC + 工作空间隔离 + 保留策略） | `users` + `api_keys.user_id/role/expires_at`，角色 `viewer < operator < admin < owner`；请求作用域自动按 `workspace_id` 过滤；后台按表批量清理并按 `retention_runs` 留痕；控制台「用户与权限」「数据保留」 | 生产部署设置 `MODELGUARD_RBAC_ENABLED=true`；清理周期与各表保留天数可配置；见 [docs/RBAC_AND_RETENTION.md](docs/RBAC_AND_RETENTION.md) |
 
 推荐的阶段实施顺序、开源项目去重结论与自主开发的“连接层”边界见 [docs/OPENSOURCE_MAPPING.md](docs/OPENSOURCE_MAPPING.md)。核心自研价值集中在：**数据关联层（Trace ↔ Session ↔ Sandbox）、统一监督分析、检测任务编排、综合风险视图、报告整合**。
 
@@ -467,11 +468,11 @@ ModelGuard/
 
 - 演示默认使用内置 Mock Target；真实 vLLM / OpenAI Provider 的流式、工具调用与多模态兼容性取决于上游实现，尚未在真实 GPU 环境实测。
 - 评分默认是确定性关键词覆盖；LLM Judge 对 Mock 目标会回退到确定性评分，需要接入真实模型后才有意义。
-- 控制台 API 未内置多用户登录与 RBAC，定位为本机/内网工具；生产化需要接入统一身份与反向代理。
-- 默认单机 SQLite + 进程内后台任务，适合单机与小团队；已支持 PostgreSQL（Alembic 迁移）、多 worker API 与独立 Worker 进程（`python -m app.worker`：评估 / 探针通过持久化 `jobs` 队列 + `FOR UPDATE SKIP LOCKED` + 租约心跳执行，支持取消与按用例幂等续跑；通知 / OTLP outbox 循环可在独立 Worker 中运行并通过 advisory lock 单实例执行）。规模化下一步是网关、检测面与 Worker 按需独立扩缩容及任务优先级/配额。
-- 数据保留天数（`retention_days`）目前仅为配置项，自动清理任务尚未实现；Prompt/Response 明文落库，生产需加密与脱敏。
+- 控制台支持 API Key 登录与 RBAC（`viewer < operator < admin < owner`），并透明隔离工作空间；生产仍建议在反向代理层接入统一身份（SSO / OIDC）与 HTTPS。
+- 默认单机 SQLite + 进程内后台任务，适合单机与小团队；已支持 PostgreSQL（Alembic 迁移）、多 worker API 与独立 Worker 进程（`python -m app.worker`：评估 / 探针通过持久化 `jobs` 队列 + `FOR UPDATE SKIP LOCKED` + 租约心跳执行，支持取消与按用例幂等续跑；通知 / OTLP outbox / 数据保留循环可在独立 Worker 中运行并通过 advisory lock 单实例执行）。规模化下一步是网关、检测面与 Worker 按需独立扩缩容及任务优先级/配额。
+- 数据保留清理已实现（默认 30 天运行期遥测、90 天审计、7 天终态任务、365 天治理证据，可按表配置）；Prompt/Response 仍为明文落库，生产需结合数据库加密与脱敏策略。
 - 闭环治理的 kill switch 默认只吊销会话、不操作 Docker 容器（`MODELGUARD_KILL_SWITCH_DOCKER_ENABLED=false`）；容器级 `pause` / `kill` 与真实 Agent Hook（`agent_hook.py`）尚未在真实 OpenHands / MCP 环境中验证，边界实验默认使用模拟数据。
-- 路线图：多工作区与 RBAC。Langfuse / OpenTelemetry 导出、LiteLLM 双向集成、Garak 报告导入、DeepEval 结果导入、工具权限治理（策略引擎 / 人工审批 / 权限档位 / 一次性令牌 / 执行回执）、闭环治理（风险时间线 / 准入拦截 / 会话锁 / kill switch / 边界对比实验）、用户用量分析、Agent 轨迹评估与沙箱一致性探测（环境快照 / 基线比对 / 泄露探针）已实现。
+- 路线图：真实平台联调与生产流量复验。Langfuse / OpenTelemetry 导出、LiteLLM 双向集成、Garak 报告导入、DeepEval 结果导入、工具权限治理（策略引擎 / 人工审批 / 权限档位 / 一次性令牌 / 执行回执）、闭环治理（风险时间线 / 准入拦截 / 会话锁 / kill switch / 边界对比实验）、用户用量分析、Agent 轨迹评估、沙箱一致性探测（环境快照 / 基线比对 / 泄露探针）、RBAC 与数据保留已实现。
 
 ---
 

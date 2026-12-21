@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..config import Settings
-from ..models import ApiKey, AuditSession, utcnow
+from ..models import ApiKey, AuditSession, User, utcnow
 from ..security import hash_api_key
 from .invoke import ProviderNotFound, resolve_provider
 from .provider_view import ProviderView
@@ -64,6 +64,14 @@ def authenticate_api_key(
     key = db.scalar(select(ApiKey).where(ApiKey.key_hash == hash_api_key(raw), ApiKey.revoked.is_(False)))
     if not key:
         raise HTTPException(status_code=401, detail="Invalid or revoked API key")
+    if key.expires_at is not None and key.expires_at <= utcnow():
+        raise HTTPException(status_code=401, detail="API key expired")
+    if key.user_id:
+        user = db.get(User, key.user_id)
+        if user is not None:
+            if user.status != "active":
+                raise HTTPException(status_code=403, detail="User is disabled")
+            user.last_seen_at = utcnow()
     touch_api_key_usage(db, key, settings)
     return key
 

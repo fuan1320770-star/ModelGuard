@@ -28,6 +28,7 @@ from .models import (
     ToolIntent,
     ToolPolicy,
     Trace,
+    User,
     iso,
 )
 
@@ -332,11 +333,29 @@ def audit_finding_public(finding: AuditFinding) -> dict[str, Any]:
 def api_key_public(key: ApiKey) -> dict[str, Any]:
     return {
         "id": key.id,
+        "workspace_id": key.workspace_id,
+        "user_id": key.user_id,
         "name": key.name,
         "prefix": key.prefix,
+        "role": key.role,
+        "expires_at": iso(key.expires_at),
         "created_at": iso(key.created_at),
         "last_used_at": iso(key.last_used_at),
         "revoked": key.revoked,
+    }
+
+
+def user_public(user: User) -> dict[str, Any]:
+    return {
+        "id": user.id,
+        "workspace_id": user.workspace_id,
+        "email": user.email,
+        "display_name": user.display_name,
+        "role": user.role,
+        "status": user.status,
+        "created_at": iso(user.created_at),
+        "updated_at": iso(user.updated_at),
+        "last_seen_at": iso(user.last_seen_at),
     }
 
 

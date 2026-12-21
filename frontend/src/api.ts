@@ -2,6 +2,7 @@ import type {
   ApiKey,
   AuditEvent,
   AuditSession,
+  AuthContext,
   BoundaryExperiment,
   ClosedLoopOverview,
   CompareResponse,
@@ -39,6 +40,9 @@ import type {
   Provider,
   GateReport,
   ProviderUsageItem,
+  RetentionRun,
+  RetentionStatus,
+  Role,
   SandboxBaseline,
   SandboxOverview,
   SandboxSnapshot,
@@ -58,8 +62,33 @@ import type {
   ToolProfile,
   TraceBundle,
   TraceSummary,
+  User,
   UserUsageItem,
 } from "./types";
+
+const API_KEY_STORAGE = "modelguard_api_key";
+
+export function getApiKey(): string {
+  try {
+    return localStorage.getItem(API_KEY_STORAGE) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function setApiKey(value: string): void {
+  try {
+    if (value.trim()) localStorage.setItem(API_KEY_STORAGE, value.trim());
+    else localStorage.removeItem(API_KEY_STORAGE);
+  } catch {
+    /* localStorage unavailable */
+  }
+}
+
+function authHeaders(): Record<string, string> {
+  const key = getApiKey();
+  return key ? { Authorization: `Bearer ${key}` } : {};
+}
 
 export class ApiError extends Error {
   status: number;
@@ -72,6 +101,7 @@ export class ApiError extends Error {
 async function http<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
+    ...authHeaders(),
     ...((options.headers as Record<string, string>) || {}),
   };
   let response: Response;
@@ -104,7 +134,7 @@ function queryString(params: Record<string, string | number | boolean | null | u
 }
 
 export async function downloadFile(path: string, filename: string): Promise<void> {
-  const response = await fetch(path);
+  const response = await fetch(path, { headers: authHeaders() });
   if (!response.ok) throw new ApiError(`Download failed: ${response.status}`, response.status);
   const blob = await response.blob();
   const url = URL.createObjectURL(blob);
@@ -152,9 +182,26 @@ export const api = {
     ),
 
   keys: () => http<{ items: ApiKey[] }>("/api/keys"),
-  createKey: (name: string) =>
-    http<ApiKey>("/api/keys", { method: "POST", body: JSON.stringify({ name }) }),
+  createKey: (name: string, options: { user_id?: string; role?: Role; expires_at?: string } = {}) =>
+    http<ApiKey>("/api/keys", { method: "POST", body: JSON.stringify({ name, ...options }) }),
   revokeKey: (id: string) => http<{ revoked: string }>(`/api/keys/${id}`, { method: "DELETE" }),
+
+  authMe: () => http<AuthContext>("/api/auth/me"),
+  users: () => http<{ items: User[] }>("/api/users"),
+  createUser: (body: { email: string; display_name?: string; role: Role; workspace_id?: string }) =>
+    http<User>("/api/users", { method: "POST", body: JSON.stringify(body) }),
+  updateUser: (id: string, body: { display_name?: string; role?: Role; status?: "active" | "disabled" }) =>
+    http<User>(`/api/users/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  disableUser: (id: string) => http<{ disabled: string }>(`/api/users/${id}`, { method: "DELETE" }),
+  userKeys: (id: string) => http<{ items: ApiKey[] }>(`/api/users/${id}/keys`),
+
+  retention: () => http<RetentionStatus>("/api/system/retention"),
+  retentionRuns: (limit = 20) => http<{ items: RetentionRun[] }>(`/api/system/retention/runs?limit=${limit}`),
+  runRetention: (dryRun = false) =>
+    http<RetentionRun & { cutoffs: Record<string, string | null> }>(
+      `/api/system/retention/run?dry_run=${dryRun ? "true" : "false"}`,
+      { method: "POST" },
+    ),
 
   datasets: () => http<{ items: EvalDataset[] }>("/api/datasets"),
   dataset: (id: string) => http<EvalDataset>(`/api/datasets/${id}`),

@@ -20,6 +20,7 @@ import { ToolGovernancePage } from "./pages/ToolGovernancePage";
 import { PromptSkillsPage } from "./pages/PromptSkillsPage";
 import { ClosedLoopPage } from "./pages/ClosedLoopPage";
 import { KeysPage } from "./pages/KeysPage";
+import { UsersPage } from "./pages/UsersPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 
 function ScrollToTop() {
@@ -55,6 +56,7 @@ export default function App() {
             <Route path="notifications" element={<NotificationsPage />} />
             <Route path="integrations" element={<IntegrationsPage />} />
             <Route path="keys" element={<KeysPage />} />
+            <Route path="users" element={<UsersPage />} />
             <Route path="*" element={<NotFoundPage />} />
           </Route>
         </Routes>
