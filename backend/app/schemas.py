@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field, field_validator
 
 class ProviderCreate(BaseModel):
     name: str = Field(min_length=2, max_length=80, pattern=r"^[a-zA-Z0-9._-]+$")
-    kind: Literal["openai", "mock"] = "openai"
+    kind: Literal["openai", "mock", "anthropic"] = "openai"
     base_url: str | None = None
     api_key: str | None = None
     models: list[str] = Field(default_factory=list)
@@ -27,6 +27,16 @@ class ProviderUpdate(BaseModel):
     input_cost_per_1m: float | None = None
     output_cost_per_1m: float | None = None
     enabled: bool | None = None
+
+
+class ProviderTestRequest(BaseModel):
+    kind: Literal["openai", "mock", "anthropic"] = "openai"
+    base_url: str | None = None
+    api_key: str | None = None
+    models: list[str] = Field(default_factory=list)
+    model: str | None = None
+    stream: bool = False
+    provider_id: str | None = None
 
 
 class KeyCreate(BaseModel):

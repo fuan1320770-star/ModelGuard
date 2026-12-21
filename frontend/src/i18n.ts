@@ -1231,6 +1231,18 @@ const ZH: Record<string, string> = {
   "Selection match & skill events": "选择匹配与 Skill 事件",
   "Security evidence": "安全证据",
   "Process metrics & resource usage": "过程指标与资源使用",
+  "Verified": "已验证",
+  "Sync models": "同步模型",
+  "Use discovered models": "使用发现的模型",
+  "Test connection": "测试连接",
+  "Also test streaming": "同时测试流式",
+  "Uses the stored API key": "使用已保存的 API Key",
+  "Connect a provider using a preset (OpenAI, DeepSeek, Anthropic, vLLM, Ollama, LiteLLM and more), or use the built-in mock target.":
+    "通过预设接入 Provider（OpenAI、DeepSeek、Anthropic、vLLM、Ollama、LiteLLM 等），或使用内置 Mock Target。",
+  "Runs model discovery plus a real minimal chat call against the values above. Nothing is saved.":
+    "使用上方配置执行模型发现与一次真实的最小对话调用，不会保存任何内容。",
+  "Runs GET /models and a real minimal /chat/completions call against the values above. Nothing is saved.":
+    "使用上方配置执行 GET /models 与一次真实的最小 /chat/completions 调用，不会保存任何内容。",
 };
 
 export const MESSAGES: Record<Language, Record<string, string>> = {

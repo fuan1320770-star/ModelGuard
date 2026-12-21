@@ -585,7 +585,7 @@ def emit_trace_error(
         "http_status": http_status,
         "error": error_text[:2000],
         "source": source or "gateway",
-        "recommendation": "检查供应商端点、API Key/配额、限流与超时配置；必要时切换备用模型或启用 mock_fallback。",
+        "recommendation": "检查供应商端点、API Key/配额、限流与超时配置；必要时切换备用模型并核对路由配置。",
     }
     return publish_event(
         factory,

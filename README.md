@@ -90,12 +90,14 @@ flowchart LR
 
 ### 3.1 模型网关（Data Plane）
 
-- OpenAI 兼容 `POST /v1/chat/completions` 与 `GET /v1/models`，支持 **非流式与 SSE 流式**。
-- 多 Provider 路由：`provider-name/model` 显式路由，或按 Provider 声明的模型列表匹配。
+- OpenAI 兼容 `POST /v1/chat/completions` 与 `GET /v1/models`，支持 **非流式与 SSE 流式**；上游 Provider 支持 OpenAI-compatible 与 **Anthropic Messages API**（含 DeepSeek `https://api.deepseek.com/anthropic`），网关对外统一转换为 OpenAI 格式。
+- 多 Provider 路由：`provider-name/model` 显式路由，或按 Provider 声明的模型列表匹配；未知模型默认严格返回 OpenAI 风格 `404`，只有显式开启 Provider 的 `accept_any_model` 才透传。`MODELGUARD_MOCK_FALLBACK` 默认关闭。
+- Provider 接入向导：内置 OpenAI、DeepSeek（OpenAI / Anthropic 两种端点）、Anthropic、通义千问、Moonshot、智谱、SiliconFlow、OpenRouter、Ollama、vLLM、LiteLLM 等预设；支持草稿状态“测试连接”（模型发现 + 一次真实最小对话调用，可选流式）、自动发现模型并一键填入、保存后同步模型列表。
 - Provider 凭据使用 Fernet 加密存储；网关调用方使用独立的 `mg_` API Key（只保存 SHA-256 哈希）。
 - 完整采集：messages、tools schema、温度等参数、响应文本、`tool_calls`、usage、首 token 耗时、总延迟、HTTP 状态、错误、客户端信息。
 - 流式响应在转发给客户端的同时逐块累计内容、工具调用与 usage，结束后回写 Trace；Token 缺失时自动估算并标记 `tokens_estimated`。
 - 内置两个 Mock Target（`mock-lab` / `mock-lab-mini`），让整条链路离线可跑、可演示；它们被刻意设计为“部分易受攻击 / 质量有差异”，**不是真实模型**。
+- 网关错误统一为 OpenAI 兼容 `{"error": {"message", "type", "code"}}`（同时保留 `detail` 兼容旧客户端）。
 
 ### 3.2 质量评估
 
@@ -216,17 +218,21 @@ docker compose exec modelguard cat /data/gateway_key.txt
 
 ## 5. 接入真实模型 / OpenHands / LiteLLM
 
-### 5.1 添加 vLLM 或其他 OpenAI 兼容 Provider
+### 5.1 添加真实 Provider（预设 + 真实推理测试）
 
-在 **Model gateway → Add provider** 中填写：
+1. 打开 **Model gateway → Add provider**，在 **Provider preset** 中选择厂商或协议：OpenAI、DeepSeek（OpenAI API）、DeepSeek（Anthropic API）、Anthropic、通义千问、Moonshot、智谱、SiliconFlow、OpenRouter、Ollama、vLLM、LiteLLM 或 Custom。
+2. 预设会填入协议类型、Base URL 与常见模型；按需修改 Name / Base URL / Models，填写 API key（本地 vLLM、Ollama 可留空，服务端加密保存）。
+3. 点击 **Test connection**：向导先尝试发现模型（OpenAI 路径为 `GET {base_url}/models`，Anthropic 路径为 `GET {base_url}/v1/models`），再使用第一个声明模型（或自动挑选的聊天模型）发起一次真实最小对话调用（OpenAI `/chat/completions` 或 Anthropic `/v1/messages`）；可勾选 **Also test streaming** 验证 SSE。界面逐步显示 HTTP 状态、延迟、上游错误或回复预览，未保存的草稿测试不会写入任何配置。DeepSeek 的 Anthropic 兼容端点没有 `/v1/models`，发现步骤会提示不可用并继续使用已声明模型完成真实对话验证。
+4. 如果模型发现可用，点击 **Use discovered models** 一键填入模型列表；保存后可在 Provider 卡片上点 **Sync models** 重新发现并替换模型列表。
+5. 在任意 OpenAI 客户端把 `base_url` 指向 `http://127.0.0.1:8000/v1`，模型名使用 `provider-name/model`（例如 `deepseek-prod/deepseek-chat`）；若请求的模型名已声明在某个启用 Provider 的 `models` 列表中，也可以直接使用模型名。
 
-- Name：例如 `vllm-a100`
-- Type：`OpenAI-compatible`
-- Base URL：例如 `http://10.0.0.12:8000/v1`
-- Models：vLLM 实际服务的模型名，例如 `qwen2.5-coder-32b-instruct`
-- API key：可留空（本地 vLLM）；上游需要时填写，服务端加密保存
+> DeepSeek 两套端点都可作为上游：`https://api.deepseek.com`（OpenAI API，支持 `/models`）与 `https://api.deepseek.com/anthropic`（Anthropic Messages API，不支持 `/models`，需保留声明的模型列表）。两者在网关对外都表现为 OpenAI 兼容接口，并同样记录 Trace、Token 与流式首 token 耗时。
 
-然后在任意 OpenAI 客户端把 `base_url` 指向 `http://127.0.0.1:8000/v1`，模型名使用 `vllm-a100/qwen2.5-coder-32b-instruct`（或直接使用声明的模型名）。
+路由是严格模式：模型名未声明时不猜测唯一的 Provider，也不会静默落到 Mock，而是返回 OpenAI 格式 `404`。如果确实需要把任意模型名透传给某个自建端点（如 vLLM 动态上线模型），可在该 Provider 上勾选 **Allow undeclared models**（对应 `options.accept_any_model=true`）。演示环境如确实需要旧行为，可显式设置 `MODELGUARD_MOCK_FALLBACK=true`。
+
+> 注意：本地同时运行 ModelGuard 与 vLLM 时，ModelGuard 占用 8000 端口，请把 vLLM 起在 8001 等端口，并把 Provider Base URL 改为对应地址。
+
+更完整的接入说明与 API 示例见 `docs/MODEL_GATEWAY_ONBOARDING.md`。
 
 ### 5.2 OpenHands / LiteLLM
 
@@ -296,6 +302,7 @@ Falco 侧可在 `falco.yaml` 中通过 `program_output` 把每条告警 POST 到
 ## 7. 安全与数据治理
 
 - 上游 Provider 凭据：Fernet 加密存储（密钥来自 `MODELGUARD_SECRET_KEY` 或本地 `secret.key`）。
+- Provider Base URL 仅允许 `http(s)`、禁止内嵌凭据与 URL fragment；测试连接与同步模型会主动访问该地址，生产部署应限制可配置 Provider 的角色并配合出站网络策略（当前尚未内置网段白名单）。
 - 网关密钥：`mg_` 前缀 + 32 位随机字符，仅存储 SHA-256 哈希，创建时展示一次；支持吊销与最后使用时间。
 - 网关默认要求 `Authorization: Bearer <key>`（`MODELGUARD_ALLOW_ANONYMOUS=false`）；控制台 API 面向本机运行设计，生产部署请置于反向代理与统一身份认证之后。
 - 采集内容包含 Prompt 与 Response 原文，属于潜在敏感数据：默认仅落本地 SQLite；跨团队部署时应启用数据库加密、字段脱敏与访问控制，并设置数据保留策略。
@@ -465,7 +472,10 @@ ModelGuard/
 
 ## 12. 已知限制与路线图
 
-- 演示默认使用内置 Mock Target；真实 vLLM / OpenAI Provider 的流式、工具调用与多模态兼容性取决于上游实现，尚未在真实 GPU 环境实测。
+- 演示默认使用内置 Mock Target；真实 vLLM / OpenAI 兼容 Provider 可经预设、真实连接测试与模型发现接入，但流式、工具调用与多模态兼容性仍取决于上游实现，尚未在真实 GPU 环境实测。
+- 当前支持 OpenAI-compatible（Bearer 鉴权 + `/models` + `/chat/completions`）与 Anthropic Messages API（`x-api-key` + `anthropic-version` + `/v1/messages`）两类上游；网关对外只暴露 OpenAI 兼容的 `/v1/chat/completions` 与 `/v1/models`。Azure OpenAI 的 `api-key` / `api-version`、Gemini 原生接口以及 `/v1/responses`、embeddings、rerank、图片/音频端点尚未内置，可先通过 LiteLLM / OpenRouter 等兼容层接入。
+- Anthropic 兼容上游的模型发现依赖 `/v1/models`；DeepSeek 的 Anthropic 端点不提供该接口，需要手动/通过预设保留模型列表，同步模型会返回失败但不会清空现有列表。
+- 网关尚未内置重试、备用模型 Fallback 链、熔断、按 Key/模型的速率限制与预算；Provider 层面已改为严格路由并默认关闭 `mock_fallback`，不会再把未知模型静默转发到 Mock。
 - 评分默认是确定性关键词覆盖；LLM Judge 对 Mock 目标会回退到确定性评分，需要接入真实模型后才有意义。
 - 控制台 API 未内置多用户登录与 RBAC，定位为本机/内网工具；生产化需要接入统一身份与反向代理。
 - 默认单机 SQLite + 进程内后台任务，适合单机与小团队；已支持 PostgreSQL（Alembic 迁移）、多 worker API 与独立 Worker 进程（`python -m app.worker`：评估 / 探针通过持久化 `jobs` 队列 + `FOR UPDATE SKIP LOCKED` + 租约心跳执行，支持取消与按用例幂等续跑；通知 / OTLP outbox 循环可在独立 Worker 中运行并通过 advisory lock 单实例执行）。规模化下一步是网关、检测面与 Worker 按需独立扩缩容及任务优先级/配额。

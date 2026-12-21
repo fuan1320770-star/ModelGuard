@@ -43,10 +43,12 @@ class Settings(BaseSettings):
     secret_key: str | None = None
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     allow_anonymous: bool = False
-    mock_fallback: bool = True
+    # Keep unknown models strict by default; opt into silent mock fallback only in demos.
+    mock_fallback: bool = False
     retention_days: int = 30
     stale_run_minutes: int = 30
     upstream_timeout_seconds: float = 120.0
+    provider_probe_timeout_seconds: float = 20.0
     frontend_dist: Path = BASE_DIR.parent / "frontend" / "dist"
 
     # Feishu integration (credentials follow the same Feishu Open API app model as the local bitable skill).

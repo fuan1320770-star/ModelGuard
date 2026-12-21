@@ -447,6 +447,18 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 
 真实 Langfuse / LiteLLM / MCP 运行时 / Falco / OpenHands 实例未在本机部署，因此上述相关验证使用 MockTransport、模拟告警、模拟容器配置与本地上报完成；真实部署步骤见 `docs/INTEGRATION.md` 第 7、8、12 节、`docs/TOOL_GOVERNANCE.md`、`docs/FALCO_INGESTION.md` 与 `docs/SANDBOX_CONSISTENCY.md`。
 
+### 9.15 模型网关 Provider 接入向导、真实探测与 Anthropic 适配
+
+- **Provider 预设与校验**：新增 `services/provider_presets.py` 与 `GET /api/providers/presets`，内置 OpenAI、DeepSeek（OpenAI / Anthropic 两种端点）、Anthropic、通义千问、Moonshot、智谱、SiliconFlow、OpenRouter、Ollama、vLLM、LiteLLM 与 Custom；`normalize_base_url` 仅允许 `http(s)`、禁止内嵌凭据与 URL fragment、统一去除尾部斜杠，创建/更新 Provider 时校验并清洗模型列表（去重、最多 200 个）。
+- **真实连接测试与模型发现**：`POST /api/providers/test-connection` 支持未保存草稿测试，先做模型发现再发起一次真实最小对话（OpenAI 路径 `/chat/completions` 与 Anthropic 路径 `/v1/messages`），可勾选 SSE 流式检查；OpenAI 推理模型不支持 `max_tokens` / `temperature` 时自动简化参数重试一次；编辑已有 Provider 时可在 API key 留空的情况下复用已保存的加密密钥。`services/provider_probe.py` 返回逐步 `steps`（状态码、延迟、错误、回复预览、usage、首 token 耗时）。已保存 Provider 的 `POST /api/providers/{id}/test` 复用同一探测链路；`POST /api/providers/{id}/sync-models` 用上游 `/models` 结果替换模型列表，发现失败或返回空列表时保留原列表。
+- **严格路由与 OpenAI 错误格式**：`resolve_provider` 移除“只有一个真实 Provider 就接受任意模型名”的隐式行为，改为显式 `options.accept_any_model=true` 才透传；`MODELGUARD_MOCK_FALLBACK` 默认由 `true` 改为 `false`；`/v1/*` 的 HTTP 错误统一为 `{"error": {"message", "type", "code"}}`，同时保留 `detail` 兼容旧客户端。
+- **Anthropic Messages 适配**：新增 `services/anthropic_adapter.py`，支持 OpenAI Chat Completions（含 system、多轮历史、tool_calls / tool 结果、tools、tool_choice、stop、temperature/top_p、图片 data URL）与 Anthropic Messages API 的双向转换；非流式响应与 SSE 事件（`message_start`、`content_block_start/delta`、`message_delta`、`message_stop`、流内 `error`）统一转为 OpenAI `chat.completion` / `chat.completion.chunk` 与 usage，接入网关 Trace、DLP 和评估调用链。DeepSeek 的 `https://api.deepseek.com/anthropic` 无 `/v1/models` 时，探测结果把发现步骤标记为不可用但继续用已声明模型完成真实对话与流式验证。
+- **控制台**：`ModelsPage.tsx` 新增 Provider 预设选择、草稿态 Test connection（步骤明细、发现模型、Use discovered models）、已保存 Provider 的 Sync models、Anthropic 类型选项与 `accept_any_model` 开关；修正新建 Provider 时默认 Base URL 指回自身的误导性默认值；中英文文案补齐。
+- **自动化测试**：新增 `tests/test_provider_onboarding.py`（13 个用例）覆盖预设、URL/模型校验、草稿与保存后测试、存储密钥复用、模型同步成功/失败保留、严格路由、`accept_any_model`、`mock_fallback` 开关、OpenAI 错误格式与 MockTransport 探测；新增 `tests/test_anthropic_adapter.py`（9 个用例）覆盖请求/响应转换、工具调用与图片、SSE 文本与工具流、流内错误、Anthropic 探测（`/v1/models` 404 不阻塞）、Provider 创建与网关非流式/流式端到端。全量 195 个 pytest 用例在未配置 PostgreSQL 时 186 通过、9 跳过；Ruff lint 与 113 个文件 format 检查通过。临时 PostgreSQL 16 下 `test_postgres_support.py` 除既有 `test_gateway_40_concurrent_requests_on_postgres` 的 p99 时延断言外 8 个用例通过（与 9.14 已记录的既有负载敏感用例一致）。
+- **前端门禁**：`npm run check`（ESLint、TypeScript、Vitest 13 个用例、生产构建）全部通过。
+- **冒烟与真实 DeepSeek 联调**：`smoke_test.py` 新增 5 项检查（预设覆盖 OpenAI/Anthropic、DeepSeek 双 Base URL、草稿测试步骤、已保存 Provider 测试、未知模型严格 404），全新 SQLite 数据目录下 16 个阶段共 177 项检查全部通过。另使用临时数据目录、临时进程与真实 DeepSeek 凭据完成两次端到端联调（凭据未写入仓库或测试夹具）：`https://api.deepseek.com` 与 `https://api.deepseek.com/anthropic` 均通过草稿 Test connection（含流式）、创建 Provider、保存后 Test，并通过 ModelGuard `/v1/chat/completions` 非流式与 SSE 流式调用得到真实回复，Trace 状态为 `success`、Token 非估算值、流式首 token 耗时已记录；未知模型名返回本地 404 而非 Mock 回退。
+- **边界**：真实联调仅在 DeepSeek 两种端点上执行；官方 Anthropic、Azure OpenAI、Gemini 原生、`/v1/responses`、embeddings/rerank/图片/音频、自动重试 / Fallback / 熔断 / 限流 / 预算 / RBAC 仍未实现，见 `docs/MODEL_GATEWAY_ONBOARDING.md` 第 5 节。
+
 ## 10. 未完成事项与依赖条件
 
 | 事项 | 未完成原因 | 需要的条件 |

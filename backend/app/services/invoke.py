@@ -16,6 +16,12 @@ from ..ids import new_id
 from ..models import Provider, Trace, utcnow
 from ..security import decrypt_secret
 from . import mock_model
+from .anthropic_adapter import (
+    anthropic_headers,
+    anthropic_messages_url,
+    anthropic_response_to_openai,
+    openai_to_anthropic_payload,
+)
 from .notifications import emit_trace_error, kick_dispatchers
 from .prompt_routing import record_injection_usage
 from .provider_view import ProviderView, as_provider_view
@@ -46,7 +52,7 @@ def resolve_provider(
     model: str,
     *,
     provider_id: str | None = None,
-    mock_fallback: bool = True,
+    mock_fallback: bool = False,
 ) -> tuple[Provider, str]:
     """Return (provider, upstream_model). Model can be 'provider-name/model'."""
     if provider_id:
@@ -55,7 +61,9 @@ def resolve_provider(
             raise ProviderNotFound("Provider is missing or disabled")
         return provider, model
 
-    providers = list(db.scalars(select(Provider).where(Provider.enabled.is_(True))))
+    providers = list(
+        db.scalars(select(Provider).where(Provider.enabled.is_(True)).order_by(Provider.created_at, Provider.id))
+    )
     if "/" in model:
         prefix, remainder = model.split("/", 1)
         for provider in providers:
@@ -69,9 +77,10 @@ def resolve_provider(
         if provider.kind == "mock" and model in (provider.models or []):
             return provider, model
 
-    real = [provider for provider in providers if provider.kind != "mock"]
-    if len(real) == 1:
-        return real[0], model
+    # Pass-through is explicit per provider; never infer it from "only one provider exists".
+    for provider in providers:
+        if provider.kind != "mock" and bool((provider.options or {}).get("accept_any_model")):
+            return provider, model
 
     if mock_fallback:
         mock = next((provider for provider in providers if provider.kind == "mock"), None)
@@ -79,7 +88,10 @@ def resolve_provider(
             upstream = mock.models[0] if mock.models else model
             return mock, upstream
 
-    raise ProviderNotFound(f"No provider is configured to serve model '{model}'")
+    raise ProviderNotFound(
+        f"No provider is configured to serve model '{model}'. Declare the model on a provider, "
+        f"use 'provider-name/{model}', or enable 'accept_any_model' on a pass-through provider."
+    )
 
 
 def _message_text(content: Any) -> str:
@@ -340,6 +352,40 @@ async def invoke_chat(
         status_code = 200
         text, tool_calls, usage = extract_response(body)
         usage["_reported"] = 1  # mock reports a computed usage
+    elif view.kind == "anthropic":
+        api_key = decrypt_secret(settings, view.api_key_ciphertext)
+        headers = anthropic_headers(api_key)
+        url = anthropic_messages_url(view.base_url or "")
+        request_payload = openai_to_anthropic_payload(payload, upstream_model=upstream_model)
+        try:
+            http = client_for_url(url)
+            response = await http.post(
+                url,
+                json=request_payload,
+                headers=headers,
+                timeout=settings.upstream_timeout_seconds,
+            )
+            status_code = response.status_code
+            try:
+                raw_body = response.json()
+            except ValueError:
+                raw_body = {"error": {"message": response.text[:2000]}}
+            if response.status_code >= 400:
+                error = response.text[:4000]
+                body = raw_body if isinstance(raw_body, dict) else {"error": {"message": response.text[:2000]}}
+            else:
+                if not isinstance(raw_body, dict):
+                    raw_body = {"error": {"message": "Upstream returned a non-object response"}}
+                    status_code = 502
+                    error = "Upstream returned a non-object response"
+                else:
+                    body = anthropic_response_to_openai(raw_body, model_fallback=upstream_model)
+                    text, tool_calls, usage = extract_response(body)
+                    if usage.get("total_tokens"):
+                        usage["_reported"] = 1
+        except httpx.HTTPError as exc:
+            error = f"Upstream request failed: {exc}"
+            body = {"error": {"message": error, "type": "upstream_error"}}
     else:
         api_key = decrypt_secret(settings, view.api_key_ciphertext)
         headers = {"Content-Type": "application/json"}
