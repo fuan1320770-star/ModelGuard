@@ -309,7 +309,7 @@ Falco 侧可在 `falco.yaml` 中通过 `program_output` 把每条告警 POST 到
 
 | 能力 | 社区方案 | ModelGuard 中的对应实现 | 演进方式 |
 | --- | --- | --- | --- |
-| 模型调用追踪 | Langfuse / Phoenix / OTel | `traces` + 控制台 Traces / Overview + **OTLP / Langfuse 导出适配器**（`trace_exports` Outbox，`gen_ai.*` / `langfuse.*` 属性，设置 `MODELGUARD_LANGFUSE_HOST` 或 `MODELGUARD_OTLP_ENDPOINT` 即启用） | 已实现导出适配器；真实 Langfuse 部署时直接指向其 OTLP 入口 |
+| 模型调用追踪 | Langfuse / Phoenix / OTel | `traces` + 控制台 Traces / Overview + **OTLP 三信号入站**（`/v1/traces`、`/v1/logs`、`/v1/metrics`，HTTP/JSON、HTTP/protobuf 与 gRPC `4317`，任意 OTel exporter 只改地址即可接入）+ **OTLP / Langfuse 导出适配器**（`trace_exports` Outbox，`gen_ai.*` / `langfuse.*` 属性，设置 `MODELGUARD_LANGFUSE_HOST` 或 `MODELGUARD_OTLP_ENDPOINT` 即启用） | 入站用于解耦外部平台，导出用于对接 Langfuse / Collector；见 [docs/INTEGRATION.md](docs/INTEGRATION.md) 7.4 节 |
 | 模型 API 网关 | LiteLLM | `/v1` 网关 + Provider 路由 + 密钥 + **LiteLLM 日志回调采集**（`POST /api/integrations/litellm/logs`，source=`litellm`，调用 ID 去重） | 双向：LiteLLM 指向本网关，或把 LiteLLM 作为上游 Provider / 回调上报 |
 | 安全探针 | Garak / PyRIT / Promptfoo | `probe_suites` + 确定性检测器 + 报告 + **Garak 报告导入适配器**（兼容 0.10 / 0.18，`suite=garak`，attempt → `probe_results`，失败触发漏洞事件） | Garak 本体在独立虚拟环境 `.venv-garak` 运行（已安装 0.18.0 并对 Mock 目标完成真实扫描），结果通过 API / CLI / 控制台上传导入 |
 | 质量评估 | DeepEval / RAGAS / Inspect AI | 评估数据集 + 关键词评分 + LLM Judge + **DeepEval 结果导入适配器**（`provider_id=deepeval`，`test_results` → `eval_results`，指标分 / 通过率 / 数据集复用与运行对比） | DeepEval 本体在外部环境运行，结果通过 API / CLI / 控制台上传导入 |
