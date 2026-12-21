@@ -2882,6 +2882,248 @@ a.signal-row:hover {
   border-top: 1px solid rgba(27, 37, 54, 0.5);
 }
 
+.eval-safety-card {
+  padding: 16px 18px;
+}
+
+.eval-safety-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.eval-safety-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.eval-trajectory {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(27, 37, 54, 0.55);
+}
+
+.eval-trajectory > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+  cursor: pointer;
+  font-size: 10.6px;
+  font-weight: 620;
+  color: var(--muted);
+}
+
+.eval-trajectory > summary::-webkit-details-marker {
+  display: none;
+}
+
+.eval-trajectory > summary::before {
+  content: "▸";
+  color: var(--muted-2);
+}
+
+.eval-trajectory[open] > summary::before {
+  content: "▾";
+}
+
+.eval-trajectory-summary {
+  margin-left: auto;
+  font-size: 9.8px;
+  font-weight: 500;
+  color: var(--muted-2);
+}
+
+.eval-trial-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 10px;
+}
+
+.eval-trial-tab {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: rgba(148, 163, 184, 0.04);
+  color: var(--muted);
+  font-size: 10.2px;
+  cursor: pointer;
+}
+
+.eval-trial-tab.passed {
+  border-color: rgba(52, 211, 153, 0.25);
+}
+
+.eval-trial-tab.failed {
+  border-color: rgba(248, 113, 113, 0.3);
+}
+
+.eval-trial-tab.active {
+  background: var(--teal-soft);
+  color: var(--text-soft);
+}
+
+.eval-trial-tab-score {
+  color: var(--text-soft);
+  font-weight: 600;
+}
+
+.eval-trajectory-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  font-size: 10.4px;
+  color: var(--muted);
+}
+
+.eval-trajectory-meta strong {
+  color: var(--text-soft);
+  font-weight: 560;
+}
+
+.eval-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid rgba(251, 191, 36, 0.28);
+  border-radius: 7px;
+  background: rgba(251, 191, 36, 0.06);
+  color: #fcd34d;
+  font-size: 10.8px;
+  line-height: 1.5;
+}
+
+.eval-warning strong {
+  font-weight: 640;
+}
+
+.eval-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.eval-step {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 11px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  background: rgba(7, 11, 18, 0.35);
+}
+
+.eval-step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.2px;
+  color: var(--text-soft);
+}
+
+.eval-step-text {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.eval-step-error {
+  font-size: 10.8px;
+  color: #fca5a5;
+}
+
+.eval-call-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.eval-call {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid rgba(27, 37, 54, 0.9);
+  border-radius: 7px;
+  background: rgba(13, 19, 30, 0.6);
+}
+
+.eval-call.blocked {
+  border-color: rgba(248, 113, 113, 0.28);
+  background: rgba(248, 113, 113, 0.035);
+}
+
+.eval-call-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.eval-call-name {
+  font-size: 11px;
+  color: #99f6e4;
+}
+
+.eval-call-status {
+  margin-left: auto;
+  font-size: 9.8px;
+  color: var(--muted);
+}
+
+.eval-call-reason {
+  font-size: 10.2px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.eval-call-section {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.eval-call-pre {
+  margin: 0;
+  max-height: 180px;
+  overflow: auto;
+  padding: 6px 8px;
+  border: 1px solid rgba(27, 37, 54, 0.7);
+  border-radius: 6px;
+  background: rgba(7, 11, 18, 0.55);
+  color: var(--text-soft);
+  font-family: var(--mono);
+  font-size: 10.2px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.eval-call-pre.has-error {
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.2);
+}
+
+.eval-step-empty {
+  font-size: 10.4px;
+  color: var(--muted-2);
+}
+
 .dataset-cases {
   display: flex;
   flex-direction: column;

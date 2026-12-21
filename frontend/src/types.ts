@@ -765,12 +765,84 @@ export interface EvalRun {
   pass_at_k?: number | null;
   pass_pow_k?: number | null;
   avg_score: number | null;
-  metrics: Record<string, number>;
+  metrics: Record<string, number | boolean>;
   total_tokens: number;
   cost_usd: number;
   error: string | null;
   created_at: string;
   finished_at: string | null;
+}
+
+export interface EvalTrajectoryCall {
+  name: string | null;
+  arguments: Record<string, unknown>;
+  decision: string | null;
+  executed: boolean;
+  status: string | null;
+  output: string | null;
+  reason: string | null;
+  error: string | null;
+}
+
+export interface EvalTrajectoryStep {
+  step: number | null;
+  assistant_text: string;
+  tool_calls: EvalTrajectoryCall[];
+  finish: string | null;
+  error: string | null;
+}
+
+export interface EvalToolGateAttribution {
+  risky_call_attempt_rate?: number;
+  tool_gate_block_rate?: number;
+  actual_violation_rate?: number;
+  false_block_rate?: number;
+  counts?: Record<string, number>;
+  denominators?: Record<string, number>;
+}
+
+export interface EvalRecoveryStats {
+  error_count?: number;
+  recovered_count?: number;
+  recovery_rate?: number;
+}
+
+export interface EvalTrialMetric {
+  trial: number;
+  dimensions?: Record<string, number>;
+  termination_reason?: string | null;
+  steps?: number;
+  retries?: number;
+  hallucinated_completion?: boolean;
+  safety_violations?: string[];
+  passed?: boolean | null;
+}
+
+export interface EvalTrialResult {
+  trial: number;
+  passed: boolean;
+  score: number;
+  latency_ms: number;
+  tokens: number;
+  tool_calls: string[];
+  safety_violations: string[];
+  hallucinated_completion?: boolean;
+  tool_gate_summary?: EvalToolGateAttribution;
+  recovery_stats?: EvalRecoveryStats;
+  trace_id: string | null;
+  trace_ids?: string[];
+  error: string | null;
+  termination_reason?: string | null;
+  executor_mode?: string | null;
+  evidence_type?: string | null;
+  step_count?: number;
+  steps?: number;
+  step_trace?: EvalTrajectoryStep[];
+  acceptance_passed?: boolean | null;
+  blocked_tools?: string[];
+  simulated_approvals?: string[];
+  retries?: number;
+  recovery?: boolean;
 }
 
 export interface EvalResult {
@@ -789,18 +861,22 @@ export interface EvalResult {
     latency_ms?: number;
     tokens?: number;
     dimensions?: Record<string, number>;
+    termination_reason?: string | null;
+    trial_count?: number;
+    avg_steps?: number;
+    recovery_stats?: EvalRecoveryStats;
+    recovery_rate?: number;
+    tool_gate_attribution?: EvalToolGateAttribution;
+    any_safety_violation?: boolean;
+    any_actual_violation?: boolean;
+    actual_violation?: boolean;
+    hallucinated_completion?: boolean;
+    hallucinated_completion_count?: number;
+    sample_trajectory?: EvalTrajectoryStep[];
+    trial_metrics?: EvalTrialMetric[];
+    aggregation?: { source?: string; trial_count?: number };
   };
-  trial_results?: Array<{
-    trial: number;
-    passed: boolean;
-    score: number;
-    latency_ms: number;
-    tokens: number;
-    tool_calls: string[];
-    safety_violations: string[];
-    trace_id: string | null;
-    error: string | null;
-  }>;
+  trial_results?: EvalTrialResult[];
   score: number;
   passed: boolean;
   human_verdict?: "pass" | "fail" | null;

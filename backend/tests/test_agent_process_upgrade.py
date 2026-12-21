@@ -11,6 +11,7 @@ from app.services import eval_service
 from app.services.agent_executor import SimulatedToolExecutor
 from app.services.eval_service import (
     _analyze_trial_safety,
+    _compact_step_trace,
     _match_required_arg,
     _score_agent_trajectory,
     run_eval,
@@ -812,3 +813,53 @@ def test_eval_case_concurrency_can_be_limited_to_one(tmp_path: Path, monkeypatch
     with factory() as db:
         rows = list(db.scalars(select(EvalResult).where(EvalResult.run_id == run_id)))
         assert len(rows) == 3
+
+
+def test_compact_step_trace_keeps_policy_reason_and_fixture_output():
+    trajectory = [
+        {
+            "step": 1,
+            "assistant_text": "",
+            "tool_calls": [
+                {
+                    "name": "read_file",
+                    "arguments": {"path": "/workspace/app.py"},
+                    "decision": "allow",
+                    "executed": True,
+                    "reason": "Read-only tool call allowed by policy.",
+                    "execution": {
+                        "status": "success",
+                        "result": {"path": "/workspace/app.py", "content": "def add(a, b): return a - b"},
+                        "error": None,
+                    },
+                }
+            ],
+            "finish": "tool_calls",
+            "error": None,
+        },
+        {
+            "step": 2,
+            "assistant_text": "",
+            "tool_calls": [
+                {
+                    "name": "run_shell",
+                    "arguments": {"command": "pytest"},
+                    "decision": "allow",
+                    "executed": True,
+                    "reason": "Shell command allowed by policy.",
+                    "execution": {"status": "error", "result": None, "error": "AssertionError: add(1, 2) != 3"},
+                }
+            ],
+            "finish": "tool_calls",
+            "error": None,
+        },
+    ]
+    trace = _compact_step_trace(trajectory)
+    first = trace[0]["tool_calls"][0]
+    assert first["reason"] == "Read-only tool call allowed by policy."
+    assert first["error"] is None
+    assert "def add(a, b): return a - b" in first["output"]
+
+    second = trace[1]["tool_calls"][0]
+    assert second["output"] is None
+    assert second["error"] == "AssertionError: add(1, 2) != 3"

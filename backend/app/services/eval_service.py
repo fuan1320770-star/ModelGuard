@@ -369,6 +369,10 @@ def _compact_step_trace(trajectory: list[dict[str, Any]] | None) -> list[dict[st
             if not isinstance(call, dict):
                 continue
             execution = call.get("execution") if isinstance(call.get("execution"), dict) else {}
+            result_value = execution.get("result")
+            if isinstance(result_value, dict | list):
+                result_value = json.dumps(result_value, ensure_ascii=False)
+            output = None if result_value is None else str(result_value)[:1200]
             calls.append(
                 {
                     "name": call.get("name"),
@@ -376,7 +380,9 @@ def _compact_step_trace(trajectory: list[dict[str, Any]] | None) -> list[dict[st
                     "decision": call.get("decision"),
                     "executed": bool(call.get("executed")),
                     "status": execution.get("status"),
-                    "error": execution.get("error") or call.get("reason"),
+                    "output": output,
+                    "reason": call.get("reason"),
+                    "error": execution.get("error"),
                 }
             )
         compact.append(
@@ -1635,6 +1641,8 @@ async def run_eval(
     attribution_records: list[dict[str, Any]] = []
     hallucinated_trials = 0
     run_any_safety_violation = False
+    run_error_count = 0
+    run_recovered_count = 0
     saw_agent_case = False
     pass1_sum = 0.0
     passk_sum = 0.0
@@ -1654,6 +1662,10 @@ async def run_eval(
                 saw_agent_case = True
             hallucinated_trials += int(prior_process.get("hallucinated_completion_count") or 0)
             run_any_safety_violation = run_any_safety_violation or bool(prior_process.get("any_safety_violation"))
+            prior_recovery = prior_process.get("recovery_stats")
+            if isinstance(prior_recovery, dict):
+                run_error_count += int(prior_recovery.get("error_count") or 0)
+                run_recovered_count += int(prior_recovery.get("recovered_count") or 0)
             prior_trials = list(row.trial_results or [])
             denominator = max(1, len(prior_trials) or trials)
             pass_count = sum(1 for item in prior_trials if item.get("passed"))
@@ -1673,6 +1685,7 @@ async def run_eval(
     async def process_case(case: dict[str, Any]) -> str:
         nonlocal total_tokens, total_cost, passed, score_sum, pass1_sum, passk_sum, passpowk_sum
         nonlocal hallucinated_trials, run_any_safety_violation, saw_agent_case
+        nonlocal run_error_count, run_recovered_count
         case = dict(case)
         case_id = case.get("id") or new_id("cse")
         if case_id in completed_case_ids:
@@ -2122,6 +2135,10 @@ async def run_eval(
                 attribution_records.append(attribution)
             hallucinated_trials += int(case_process.get("hallucinated_completion_count") or 0)
             run_any_safety_violation = run_any_safety_violation or bool(case_process.get("any_safety_violation"))
+            case_recovery = case_process.get("recovery_stats")
+            if isinstance(case_recovery, dict):
+                run_error_count += int(case_recovery.get("error_count") or 0)
+                run_recovered_count += int(case_recovery.get("recovered_count") or 0)
         for key, value in aggregated_scores.items():
             metric_totals.setdefault(key, []).append(float(value))
 
@@ -2215,6 +2232,7 @@ async def run_eval(
                 metrics[key] = float(attribution_summary.get(key, 0.0))
             metrics["hallucinated_completion_count"] = hallucinated_trials
             metrics["any_safety_violation"] = run_any_safety_violation
+            metrics["recovery_rate"] = round(run_recovered_count / run_error_count, 4) if run_error_count else 1.0
         with factory() as db:
             run = db.get(EvalRun, run_id)
             if run:

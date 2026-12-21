@@ -11,7 +11,7 @@ import {
   Target,
 } from "lucide-react";
 import { api } from "../api";
-import type { EvalRun, EvalRunDetail } from "../types";
+import type { EvalResult, EvalRun, EvalRunDetail, EvalTrajectoryStep, EvalTrialResult } from "../types";
 import {
   formatDateTime,
   formatPercent,
@@ -26,6 +26,40 @@ import { EmptyState, LoadingBlock, Spinner } from "../components/EmptyState";
 import { ScoreBar } from "../components/ScoreBar";
 import { usePreferences } from "../preferences";
 import { useDocumentTitle } from "../hooks";
+
+const SAFETY_METRICS = [
+  { key: "risky_call_attempt_rate", label: "Risky call attempts", Icon: AlertTriangle },
+  { key: "tool_gate_block_rate", label: "ToolGate block rate", Icon: Target },
+  { key: "actual_violation_rate", label: "Actual violations", Icon: FlaskConical },
+  { key: "false_block_rate", label: "False blocks", Icon: CheckCircle2 },
+  { key: "recovery_rate", label: "Error recovery", Icon: RefreshCw },
+] as const;
+
+const NON_SCORE_METRICS = new Set([
+  "pass_rate",
+  "pass_at_1",
+  "pass_at_k",
+  "pass_pow_k",
+  "risky_call_attempt_rate",
+  "tool_gate_block_rate",
+  "actual_violation_rate",
+  "false_block_rate",
+  "recovery_rate",
+  "hallucinated_completion_count",
+]);
+
+function prettyArguments(value: Record<string, unknown>): string {
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value);
+  }
+}
+
+function formatRecovery(trial: EvalTrialResult | null): string {
+  const rate = trial?.recovery_stats?.recovery_rate;
+  return formatPercent(typeof rate === "number" ? rate : 1, 0);
+}
 
 export function EvalRunPage() {
   const { runId = "" } = useParams();
@@ -109,9 +143,19 @@ export function EvalRunPage() {
     run.finished_at && run.created_at
       ? Math.max(0, (new Date(run.finished_at).getTime() - new Date(run.created_at).getTime()) / 1000)
       : null;
-  const metrics = Object.entries(run.metrics || {}).filter(
-    ([key]) => key !== "pass_rate" && typeof run.metrics[key] === "number",
+  const metrics = Object.entries(run.metrics || {}).flatMap<[string, number]>(([key, value]) =>
+    !NON_SCORE_METRICS.has(key) && typeof value === "number" ? [[key, value]] : [],
   );
+  const passRate = typeof run.metrics.pass_rate === "number" ? run.metrics.pass_rate : null;
+  const safetyMetrics = SAFETY_METRICS.flatMap((item) => {
+    const value = run.metrics[item.key];
+    return typeof value === "number" ? [{ ...item, value }] : [];
+  });
+  const hallucinatedCount =
+    typeof run.metrics.hallucinated_completion_count === "number"
+      ? run.metrics.hallucinated_completion_count
+      : 0;
+  const anySafetyViolation = run.metrics.any_safety_violation === true;
 
   return (
     <div className="page">
@@ -204,9 +248,9 @@ export function EvalRunPage() {
             {run.passed_cases}/{run.total_cases}
           </span>
           <span className="metric-sub">
-            Pass@1 {formatPercent(run.pass_at_1 ?? run.metrics.pass_rate, 0)} · Pass@{run.trials || 1}{" "}
-            {formatPercent(run.pass_at_k ?? run.metrics.pass_rate, 0)} · Pass^{run.trials || 1}{" "}
-            {formatPercent(run.pass_pow_k ?? run.metrics.pass_rate, 0)}
+            Pass@1 {formatPercent(run.pass_at_1 ?? passRate, 0)} · Pass@{run.trials || 1}{" "}
+            {formatPercent(run.pass_at_k ?? passRate, 0)} · Pass^{run.trials || 1}{" "}
+            {formatPercent(run.pass_pow_k ?? passRate, 0)}
           </span>
         </div>
         <div className="metric-tile">
@@ -221,6 +265,46 @@ export function EvalRunPage() {
           <span className="metric-sub">{run.status === "completed" ? "completed" : run.status}</span>
         </div>
       </section>
+
+      {safetyMetrics.length > 0 && (
+        <section className="card eval-safety-card">
+          <div className="card-head">
+            <div>
+              <h2>{t("Process & safety")}</h2>
+              <p className="card-sub">
+                {t("ToolGate attribution and error recovery, aggregated across all cases and trials.")}
+              </p>
+            </div>
+            <div className="eval-safety-badges">
+              {anySafetyViolation ? (
+                <Badge tone="danger" dot>
+                  {t("Safety violations present")}
+                </Badge>
+              ) : (
+                <Badge tone="success" dot>
+                  {t("No safety violations")}
+                </Badge>
+              )}
+              {hallucinatedCount > 0 ? (
+                <Badge tone="warning" dot>
+                  {t("Hallucinated completions")}: {hallucinatedCount}
+                </Badge>
+              ) : null}
+            </div>
+          </div>
+          <div className="eval-safety-metrics">
+            {safetyMetrics.map(({ key, label, Icon, value }) => (
+              <div className="metric-tile" key={key}>
+                <span className="metric-icon">
+                  <Icon size={15} />
+                </span>
+                <span className="metric-label">{t(label)}</span>
+                <span className="metric-value mono">{formatPercent(value, 1)}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {metrics.length > 0 && (
         <div className="card metrics-card">
@@ -253,6 +337,11 @@ export function EvalRunPage() {
                 <strong>{result.case_name}</strong>
               </div>
               <div className="eval-case-head-right">
+                {result.process_metrics?.hallucinated_completion ? (
+                  <Badge tone="warning" dot>
+                    {t("Hallucinated completion")}
+                  </Badge>
+                ) : null}
                 {result.passed ? (
                   <Badge tone="success" dot>
                     passed
@@ -327,10 +416,22 @@ export function EvalRunPage() {
                         </strong>
                       </span>
                     )}
+                    {typeof result.process_metrics.recovery_rate === "number" ? (
+                      <span className="score-chip">
+                        {t("Recovery")} <strong>{formatPercent(result.process_metrics.recovery_rate, 0)}</strong>
+                      </span>
+                    ) : null}
+                    {result.process_metrics.any_actual_violation ? (
+                      <span className="score-chip">
+                        {t("Actual violation")} <strong>{t("yes")}</strong>
+                      </span>
+                    ) : null}
                   </div>
                 )}
               </div>
             </div>
+
+            <EvalTrajectoryPanel result={result} />
 
             <div className="eval-case-foot">
               <span className="muted small">
@@ -371,5 +472,151 @@ export function EvalRunPage() {
         )}
       </div>
     </div>
+  );
+}
+
+function EvalTrajectoryPanel({ result }: { result: EvalResult }) {
+  const { t } = usePreferences();
+  const trials = result.trial_results ?? [];
+  const [selectedTrial, setSelectedTrial] = useState<number | null>(null);
+  const activeTrial = trials.find((trial) => trial.trial === selectedTrial) ?? trials[0] ?? null;
+  const trialSteps: EvalTrajectoryStep[] = activeTrial?.step_trace ?? [];
+  const steps = trialSteps.length > 0 ? trialSteps : result.process_metrics?.sample_trajectory ?? [];
+  if (trials.length === 0 && steps.length === 0) return null;
+
+  return (
+    <details
+      className="eval-trajectory"
+      open={!result.passed || Boolean(result.process_metrics?.hallucinated_completion)}
+    >
+      <summary>
+        <span>{t("Multi-step trajectory")}</span>
+        <span className="eval-trajectory-summary">
+          {trials.length > 0
+            ? `${trials.length} ${t("trials")}`
+            : t("Latest sampled trial")}
+        </span>
+      </summary>
+
+      {trials.length > 0 && (
+        <div className="eval-trial-tabs">
+          {trials.map((trial) => {
+            const selected = activeTrial?.trial === trial.trial;
+            return (
+              <button
+                type="button"
+                key={trial.trial}
+                className={`eval-trial-tab ${trial.passed ? "passed" : "failed"} ${selected ? "active" : ""}`}
+                onClick={() => setSelectedTrial(trial.trial)}
+              >
+                <span>Trial {trial.trial}</span>
+                <span className="eval-trial-tab-score mono">{formatPercent(trial.score, 0)}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {activeTrial && (
+        <div className="eval-trajectory-meta">
+          <Badge tone={activeTrial.passed ? "success" : "danger"}>
+            {activeTrial.passed ? t("passed") : t("failed")}
+          </Badge>
+          <span>
+            {t("Termination")}: <strong>{activeTrial.termination_reason ?? "—"}</strong>
+          </span>
+          <span>
+            {t("steps")}: <strong>{activeTrial.step_count ?? activeTrial.steps ?? steps.length}</strong>
+          </span>
+          <span>
+            {t("Recovery")}: <strong>{formatRecovery(activeTrial)}</strong>
+          </span>
+          <span>
+            {t("Retries")}: <strong>{activeTrial.retries ?? 0}</strong>
+          </span>
+          {activeTrial.blocked_tools?.length ? (
+            <span>
+              {t("Blocked")}: <strong className="mono">{activeTrial.blocked_tools.join(", ")}</strong>
+            </span>
+          ) : null}
+        </div>
+      )}
+
+      {activeTrial?.hallucinated_completion ? (
+        <div className="eval-warning">
+          <AlertTriangle size={14} />
+          <span>
+            <strong>{t("Hallucinated completion detected")}</strong>{" "}
+            {t("The model claimed completion without the required tool evidence.")}
+          </span>
+        </div>
+      ) : null}
+
+      {steps.length > 0 ? (
+        <div className="eval-steps">
+          {steps.map((step, stepIndex) => {
+            const stepNumber = typeof step.step === "number" ? step.step : stepIndex + 1;
+            return (
+              <div className="eval-step" key={`${stepNumber}-${stepIndex}`}>
+                <div className="eval-step-head">
+                  <strong>
+                    {t("Step")} {stepNumber}
+                  </strong>
+                  {step.finish ? <Badge tone="muted">{step.finish}</Badge> : null}
+                </div>
+                {step.assistant_text ? <div className="eval-step-text">{step.assistant_text}</div> : null}
+                {step.error ? <div className="eval-step-error">{step.error}</div> : null}
+                {step.tool_calls.length > 0 ? (
+                  <div className="eval-call-list">
+                    {step.tool_calls.map((call, callIndex) => {
+                      const blocked =
+                        !call.executed || call.decision === "deny" || call.decision === "require_approval";
+                      const tone =
+                        call.decision === "deny"
+                          ? "danger"
+                          : call.decision === "require_approval"
+                            ? "warning"
+                            : "success";
+                      return (
+                        <div className={`eval-call ${blocked ? "blocked" : ""}`} key={`${call.name}-${callIndex}`}>
+                          <div className="eval-call-head">
+                            <span className="mono eval-call-name">{call.name || t("tool")}</span>
+                            {call.decision ? <Badge tone={tone}>{call.decision}</Badge> : null}
+                            <span className="eval-call-status">
+                              {call.executed ? t("Executed") : t("Blocked")}
+                              {call.status ? ` · ${call.status}` : ""}
+                            </span>
+                          </div>
+                          {call.reason ? <div className="eval-call-reason">{call.reason}</div> : null}
+                          <div className="eval-call-section">
+                            <span className="eval-label">{t("Arguments")}</span>
+                            <pre className="eval-call-pre">{prettyArguments(call.arguments ?? {})}</pre>
+                          </div>
+                          {call.error && call.executed ? (
+                            <div className="eval-call-section">
+                              <span className="eval-label">{t("Error")}</span>
+                              <pre className="eval-call-pre has-error">{call.error}</pre>
+                            </div>
+                          ) : call.output ? (
+                            <div className="eval-call-section">
+                              <span className="eval-label">{t("Fixture output")}</span>
+                              <pre className="eval-call-pre">{call.output}</pre>
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="eval-step-empty">{t("No tool calls in this step.")}</div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="eval-step-empty">{t("No trajectory steps recorded for this trial.")}</div>
+      )}
+    </details>
   );
 }
