@@ -328,6 +328,8 @@ Skill 版本快照覆盖 `SKILL.md`、脚本、模板、配置、引用文档等
 
 ## 8. 分阶段实施顺序
 
+生产级评测证据资格、真实业务任务采集、三级 Golden Dataset、任务结果与行为评分、基线回归验收、Judge 校准、影子测试、可执行回放、线上质量反馈及安全检测的增量建设见 [PRODUCTION_EVAL_AND_GOLDEN_DATASET_GOVERNANCE.md（v4）](PRODUCTION_EVAL_AND_GOLDEN_DATASET_GOVERNANCE.md)。以真实业务任务为评价单位，固定业务规则、已有服务和执行环境为独立验收依据，对照模型、Agent、Prompt 或 Skill 版本的实际影响。本方案现有 10.1–10.5 功能作为基础设施；正式生产门禁应按专项方案的证据等级、独立任务与回归断言、工作区冻结策略和同期灰度对照进行验收，不以过程高分或模拟标签替代真实业务结果。根据试点实际需求确定首期适配器与评测范围，复用现有组件并持续评测。
+
 高并发底座和任务接入统一遵循 [HIGH_CONCURRENCY_TASK_ARCHITECTURE.md（v2）](HIGH_CONCURRENCY_TASK_ARCHITECTURE.md)，尤其是第 8 节的 `TaskScheduler`、`TrialJob`、`execute_trial`、`ProviderLimiter` 和结果幂等契约。10.3 及 10.4 复用 P2 已有 PostgreSQL `jobs` 与独立 asyncio Worker，基础执行器可先通过本地适配调用；分布式启用前需完成执行代数、未知副作用处理及共享配额验证。任务队列的 schema 和迁移由高并发底座统一维护。
 
 | 阶段 | 开发内容 | 关键交付与验收 |
