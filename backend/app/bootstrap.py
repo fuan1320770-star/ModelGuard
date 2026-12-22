@@ -11,6 +11,7 @@ from .config import Settings
 from .ids import new_api_key, new_id
 from .models import ApiKey, Base, EvalDataset, EvalRun, Job, ProbeRun, Provider, Trace, User, Workspace, utcnow
 from .security import api_key_prefix, hash_api_key
+from .services.dataset_governance import ensure_dataset_revisions
 from .services.tool_policy import seed_default_tool_policies
 
 logger = logging.getLogger("modelguard.bootstrap")
@@ -470,6 +471,7 @@ def _bootstrap_locked(engine: Engine, factory: sessionmaker[Session], settings: 
         ensure_workspace(db)
         providers = ensure_providers(db)
         datasets = ensure_datasets(db)
+        ensure_dataset_revisions(db)
         policies = seed_default_tool_policies(db)
         key = ensure_bootstrap_key(db, settings)
         ensure_rbac_assignments(db, settings)

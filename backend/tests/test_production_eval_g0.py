@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from app.config import Settings
@@ -307,14 +308,32 @@ def test_evidence_qualification_and_gate_checks(tmp_path: Path):
 
     gate = normalize_gate_config({"evidence": {"environment": "production"}}, make_settings(tmp_path))
     assert gate["evidence"]["environment"] == "production"
-    snapshot = {
-        "dataset": {"dataset_role": "smoke", "source_kind": "unknown", "content_hash": "abc"},
-        "provider": {"kind": "mock"},
-        "execution": {"executor_mode": "simulated"},
-    }
-    checks = {item["name"]: item for item in _evidence_checks(None, gate, snapshot)}
+    app = create_app(make_settings(tmp_path))
+    with TestClient(app) as client:
+        dataset = _create_dataset(
+            client,
+            "evidence-dataset",
+            [{"id": "case-1", "input": "What is 2 plus 2?", "expected": "4"}],
+        )
+        revision = client.get(f"/api/datasets/{dataset['id']}/revisions").json()["items"][0]
+        snapshot = {
+            "dataset": {
+                "dataset_role": "smoke",
+                "source_kind": "unknown",
+                "content_hash": "abc",
+                "revision_id": revision["id"],
+                "revision_content_hash": revision["content_hash"],
+                "split_config": revision["split_config"],
+            },
+            "provider": {"kind": "mock"},
+            "execution": {"executor_mode": "simulated"},
+        }
+        fake_experiment = SimpleNamespace(asset_id="asset-x", dataset_id=dataset["id"])
+        with client.app.state.session_factory() as db:
+            checks = {item["name"]: item for item in _evidence_checks(db, fake_experiment, gate, snapshot)}
     assert checks["evidence.environment"]["status"] == "pass"
     assert checks["evidence.dataset_role"]["status"] == "insufficient_evidence"
+    assert checks["evidence.dataset_revision"]["status"] == "insufficient_evidence"
     assert checks["evidence.provider_kind"]["status"] == "insufficient_evidence"
     assert checks["evidence.executor_mode"]["status"] == "insufficient_evidence"
 

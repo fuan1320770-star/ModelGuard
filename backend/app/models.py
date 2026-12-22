@@ -156,8 +156,84 @@ class EvalDataset(Base):
     dataset_role: Mapped[str] = mapped_column(String(30), default="smoke")
     source_kind: Mapped[str] = mapped_column(String(30), default="unknown")
     cases: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    current_revision_id: Mapped[str | None] = mapped_column(String(32))
+    approved_revision_id: Mapped[str | None] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class DatasetRevision(Base):
+    """Immutable-by-freeze dataset revision with provenance, split and evidence metadata."""
+
+    __tablename__ = "dataset_revisions"
+    __table_args__ = (
+        UniqueConstraint("dataset_id", "revision", name="uq_dataset_revision_number"),
+        Index("ix_dataset_revisions_dataset_status", "dataset_id", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    dataset_id: Mapped[str] = mapped_column(ForeignKey("eval_datasets.id"), index=True)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    status: Mapped[str] = mapped_column(String(20), default="draft", index=True)
+    cases: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    case_count: Mapped[int] = mapped_column(Integer, default=0)
+    content_hash: Mapped[str] = mapped_column(String(64), default="")
+    label_hash: Mapped[str] = mapped_column(String(64), default="")
+    source_summary: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    split_config: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    origin: Mapped[str] = mapped_column(String(30), default="manual")
+    created_by: Mapped[str] = mapped_column(String(120), default="")
+    approved_by: Mapped[str | None] = mapped_column(String(120))
+    frozen_by: Mapped[str | None] = mapped_column(String(120))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime)
+    frozen_at: Mapped[datetime | None] = mapped_column(DateTime)
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime)
+    retirement_reason: Mapped[str | None] = mapped_column(Text)
+
+
+class DatasetCaseReview(Base):
+    """Per-case review evidence required before a revision can be frozen."""
+
+    __tablename__ = "dataset_case_reviews"
+    __table_args__ = (
+        UniqueConstraint("dataset_revision_id", "case_id", "reviewer", name="uq_dataset_case_review"),
+        Index("ix_dataset_case_reviews_revision_status", "dataset_revision_id", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    dataset_revision_id: Mapped[str] = mapped_column(ForeignKey("dataset_revisions.id"), index=True)
+    case_id: Mapped[str] = mapped_column(String(64))
+    reviewer: Mapped[str] = mapped_column(String(120))
+    review_rule_version: Mapped[str] = mapped_column(String(40), default="v1")
+    status: Mapped[str] = mapped_column(String(20), default="approved", index=True)
+    evidence: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class AssetEvalBinding(Base):
+    """Versioned binding between a Prompt/Skill asset and an approved dataset revision."""
+
+    __tablename__ = "asset_eval_bindings"
+    __table_args__ = (Index("ix_asset_eval_bindings_asset", "asset_id", "active"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    asset_id: Mapped[str] = mapped_column(String(32), index=True)
+    asset_type: Mapped[str] = mapped_column(String(20), default="prompt")
+    application_id: Mapped[str] = mapped_column(String(80), default="")
+    dataset_id: Mapped[str] = mapped_column(ForeignKey("eval_datasets.id"), index=True)
+    dataset_revision_id: Mapped[str] = mapped_column(ForeignKey("dataset_revisions.id"), index=True)
+    roles: Mapped[list[str]] = mapped_column(JSON, default=list)
+    risk_level: Mapped[str] = mapped_column(String(20), default="medium")
+    policy: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_by: Mapped[str] = mapped_column(String(120), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
 
 
 class EvalRun(Base):

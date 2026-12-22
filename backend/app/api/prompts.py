@@ -7,9 +7,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import Settings
-from ..models import PromptAsset, PromptRelease
+from ..models import AssetEvalBinding, EvalDataset, PromptAsset, PromptRelease
 from ..schemas import (
     AblationEvalIn,
+    AssetEvalBindingIn,
     PromptAssetCreate,
     PromptClearOverrideIn,
     PromptPromoteIn,
@@ -23,6 +24,14 @@ from ..serializers import (
     prompt_release_public,
     prompt_resolution_public,
     prompt_version_public,
+)
+from ..services.dataset_governance import (
+    DatasetGovernanceError,
+    DatasetGovernanceNotFound,
+    approved_revision,
+    binding_public,
+    create_asset_binding,
+    get_revision,
 )
 from ..services.online_stats import compute_ab_stats
 from ..services.prompt_experiments import (
@@ -306,6 +315,65 @@ def prompt_ab_stats(
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/{asset_id}/eval-bindings")
+def list_asset_eval_bindings(
+    asset_id: str,
+    workspace_id: str = "ws_default",
+    db: Session = Depends(get_db),
+):
+    asset = _asset_or_404(db, asset_id, workspace_id)
+    bindings = list(
+        db.scalars(
+            select(AssetEvalBinding)
+            .where(AssetEvalBinding.asset_id == asset.id)
+            .order_by(AssetEvalBinding.created_at.desc())
+        )
+    )
+    return {"items": [binding_public(binding) for binding in bindings]}
+
+
+@router.post("/{asset_id}/eval-bindings", status_code=201)
+def create_asset_eval_binding(
+    asset_id: str,
+    payload: AssetEvalBindingIn,
+    workspace_id: str = "ws_default",
+    db: Session = Depends(get_db),
+):
+    asset = _asset_or_404(db, asset_id, workspace_id)
+    dataset = db.get(EvalDataset, payload.dataset_id)
+    if dataset is None or dataset.workspace_id != asset.workspace_id:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    revision = None
+    if payload.dataset_revision_id:
+        try:
+            revision = get_revision(db, dataset, payload.dataset_revision_id)
+        except DatasetGovernanceNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+    else:
+        revision = approved_revision(db, dataset)
+    if revision is None:
+        raise HTTPException(
+            status_code=409,
+            detail="Dataset has no approved or frozen revision; freeze a revision before binding it",
+        )
+    try:
+        binding = create_asset_binding(
+            db,
+            asset=asset,
+            dataset=dataset,
+            revision=revision,
+            roles=payload.roles,
+            application_id=payload.application_id,
+            risk_level=payload.risk_level,
+            policy=payload.policy,
+            created_by=payload.created_by,
+        )
+    except DatasetGovernanceError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    db.commit()
+    return binding_public(binding)
 
 
 @router.post("/{asset_id}/rollout")

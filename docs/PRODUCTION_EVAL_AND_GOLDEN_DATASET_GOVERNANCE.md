@@ -910,3 +910,18 @@ G.1、G.2 可在 G.0 完成后并行推进；现有 Prompt/Skill 版本与高并
 - **配置分离**：`.env.example` 增加评估环境说明；开发/演示流程保持可运行，生产资格由显式配置触发。
 
 对应迁移：`backend/alembic/versions/0007_eval_evidence_and_scoring_contract.py`。下一步按 G.1 实现数据集 revision、审核、冻结与三级资产绑定。
+
+### 13.2 G.1：数据集修订、审核冻结、真实 Trace 候选与资产绑定（2026-12-23 完成）
+
+本阶段按 10.0 的 G.1 要求完成后端增量，并通过 `backend/tests/test_dataset_governance_g1.py`、迁移测试及全量后端测试验证：
+
+- **修订生命周期**：新增 `dataset_revisions`、`dataset_case_reviews`、`asset_eval_bindings` 三张表与 `current_revision_id` / `approved_revision_id` 指针。新建数据集、基准导入、失败演化、DeepEval 合并都会生成 draft revision；正式评测只读冻结或已批准 revision，不会随 `datasets.cases` 的后续草稿漂移。
+- **审核与冻结**：`POST /api/datasets/{id}/revisions` 创建下一版草稿；`GET .../revisions` 与 `GET .../revisions/{revision_id}` 查看版本、逐 case 审核记录与内容/标签哈希；`POST .../review` 按 reviewer + case 幂等记录 `approved` / `rejected` / `disputed`；全部 case 有批准且无拒绝时自动进入 `approved`。`POST .../freeze` 对 `golden` / `regression` / `public_benchmark` / `replay_candidate` / `challenge` 要求所有 case 已批准，`smoke` 允许未审核冻结为演示证据；冻结后禁止再审，记录冻结人、时间与不可变哈希。`POST .../retire` 退役版本并清除数据集批准指针，保留审计历史。
+- **开发/holdout 隔离**：每个 case 可标注 `split`（`development` / `validation` / `holdout` / `regression`）与 `group_key`；修订校验按任务簇去重，同一任务组不得同时出现在 development 与 holdout，违规返回 422。`split_config` 随修订保存并进入实验快照。
+- **真实 Trace 候选**：`POST /api/datasets/import-traces` 可按 `trace_ids` 或 `session_id` 从已授权 Trace 创建 `replay_candidate` 数据集和 draft revision。输入按 DLP 规则脱敏，输出同步脱敏；以 `source_trace_id` 与输入文本双重去重；用例记录 `source_trace_id` / `source_session_id` / `group_key` / `source_kind=production`，重复导入返回 `added_cases=0`、`skipped_duplicates` 且不新增 revision。未授权、无匹配 Trace 返回明确错误。
+- **资产评测绑定**：`POST /api/prompts/{asset_id}/eval-bindings` 将资产/应用绑定到指定的已批准或已冻结 revision（显式 `dataset_revision_id` 或默认 `approved_revision`），支持 `golden` / `regression` / `challenge` / `public_benchmark` 等角色与 `low`~`critical` 风险等级；未冻结时返回 409。`GET .../eval-bindings` 列出绑定。数据集被评测运行或绑定引用时禁止删除。
+- **实验与门禁接入**：`_snapshot_dataset` 读取已批准 revision（没有则回退当前 revision），快照记录 `revision_id`、版本号、状态、内容/标签哈希与 split 配置；新增 `label_hash`、`source_summary` 与可复现字段。门禁统计层新增 `evidence.dataset_revision`（版本存在、未退役、生产要求已批准、冻结哈希一致）、`evidence.holdout_split`（生产要求存在 holdout 用例）、`evidence.asset_eval_binding`（生产要求存在指向该 revision 的有效绑定）三项检查；已退役 revision 在开发环境也会被判证据不足。实验快照、门禁报告的 `dataset_revision` / `split_config` / `asset_eval_binding_ids` 均可追溯。
+- **历史迁移**：`0008_dataset_revisions_and_bindings.py` 为每个历史数据集回填 revision 1（`origin=legacy_import`、`status=frozen`、内容/标签哈希），并设置 current/approved 指针，不自动升级数据集角色。运行时 `ensure_dataset_revisions` 为启动时缺失修订的数据集补齐 frozen revision。
+- **测试覆盖**：修订创建/部分审核阻止冻结/全部批准后冻结/冻结后禁止再审/退役清理指针；smoke 未审核冻结且哈希稳定；同任务组跨 split 拒绝与 split_config 计数；Trace 导入脱敏、来源字段、会话分组、重复导入幂等；绑定必须基于冻结 revision 并成为门禁通过证据；实验读取冻结 revision 而非后续草稿，退役后被门禁判为证据不足；历史 SQLite 迁移回填 frozen revision 与指针。
+
+对应迁移：`backend/alembic/versions/0008_dataset_revisions_and_bindings.py`；核心服务：`backend/app/services/dataset_governance.py`。尚未完成：前端修订/审核/绑定操作台、修订提交的权限与双人复核策略、真实业务候选集的实际审核记录。下一步按 G.2 实现独立业务验收、O/R/B/E 诊断评分与 pass-to-pass 回归。

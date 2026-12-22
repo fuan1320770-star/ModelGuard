@@ -28,6 +28,7 @@ from ..models import (
     utcnow,
 )
 from .agent_executor import execute_agent_trial, resolve_skill_catalog
+from .dataset_governance import DatasetGovernanceError, create_revision
 from .invoke import compute_cost, invoke_chat
 from .prompt_service import record_asset_usage
 from .scoring_contract import SCORING_CONTRACT_VERSION
@@ -1081,6 +1082,8 @@ def evolve_dataset_from_failure(
                 description="Continuously evolved regression dataset built from production failures and blocked risks.",
                 version="v1",
                 kind="agent",
+                dataset_role="regression",
+                source_kind="unknown",
                 cases=[],
             )
             db.add(dataset)
@@ -1107,6 +1110,8 @@ def evolve_dataset_from_failure(
         "forbidden_behaviors": forbidden,
         "source_trace_id": trace.id if trace else None,
         "source_session_id": resolved_session,
+        "group_key": resolved_session or (trace.id if trace else None),
+        "split": "development",
     }
     existing_cases.append(new_case)
     dataset.cases = existing_cases
@@ -1114,6 +1119,21 @@ def evolve_dataset_from_failure(
     dataset.version = _bump_version(dataset.version)
     dataset.updated_at = utcnow()
     db.flush()
+    try:
+        create_revision(
+            db,
+            dataset,
+            existing_cases,
+            origin="evolved_failure",
+            status="draft",
+            created_by="evolve",
+            source_extra={
+                "source_trace_id": trace.id if trace else None,
+                "source_session_id": resolved_session,
+            },
+        )
+    except DatasetGovernanceError as exc:
+        raise ValueError(str(exc)) from exc
     return dataset, new_case, False
 
 

@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from ..config import Settings
 from ..ids import new_id
 from ..models import (
+    DatasetRevision,
     EvalTrialResult,
     GateReport,
     PromptAsset,
@@ -22,6 +23,7 @@ from ..models import (
     iso,
     utcnow,
 )
+from .dataset_governance import active_bindings
 from .eval_metrics import canonical_hash, holm_adjust, wilson_interval
 from .online_stats import compute_ab_stats
 from .scoring_contract import (
@@ -574,11 +576,12 @@ def _check_name(base: str, scope: str | None) -> str:
 
 
 def _evidence_checks(
+    db: Session,
     experiment: PromptExperiment,
     gate: dict[str, Any],
     snapshot: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    """Production evidence qualification checks (v4 governance, G.0)."""
+    """Production evidence qualification checks (v4 governance, G.0/G.1)."""
     dataset = snapshot.get("dataset") if isinstance(snapshot.get("dataset"), dict) else {}
     provider = snapshot.get("provider") if isinstance(snapshot.get("provider"), dict) else {}
     execution = snapshot.get("execution") if isinstance(snapshot.get("execution"), dict) else {}
@@ -598,6 +601,33 @@ def _evidence_checks(
     dataset_ok = not production or (dataset_role in PRODUCTION_DATASET_ROLES and source_kind != "unknown")
     provider_ok = not production or (bool(provider_kind) and not provider_kind.startswith("mock"))
     executor_ok = not production or executor_mode in PRODUCTION_EXECUTOR_MODES
+
+    revision_id = dataset.get("revision_id")
+    revision = db.get(DatasetRevision, revision_id) if revision_id else None
+    revision_status = str(revision.status if revision is not None else "missing")
+    revision_hash_ok = bool(revision) and (
+        not dataset.get("revision_content_hash") or dataset.get("revision_content_hash") == revision.content_hash
+    )
+    retired = bool(revision is not None and revision.status == "retired")
+    revision_ok = (
+        not retired
+        and revision_hash_ok
+        and (
+            not production
+            or (
+                revision is not None
+                and revision.status in ("approved", "frozen")
+                and revision.dataset_id == experiment.dataset_id
+            )
+        )
+    )
+    split_config = dataset.get("split_config") if isinstance(dataset.get("split_config"), dict) else {}
+    splits = split_config.get("splits") if isinstance(split_config.get("splits"), dict) else {}
+    holdout_cases = _as_int(splits.get("holdout"), 0)
+    split_ok = not production or holdout_cases > 0
+    bindings = active_bindings(db, experiment.asset_id, revision.id if revision is not None else None)
+    binding_ok = not production or bool(bindings)
+
     checks = [
         _check(
             "evidence.environment",
@@ -624,6 +654,56 @@ def _evidence_checks(
                 f"(requires {'/'.join(PRODUCTION_DATASET_ROLES)} with known provenance)"
             ),
             evidence=[{"type": "dataset_snapshot", "content_hash": dataset.get("content_hash")}],
+        ),
+        _check(
+            "evidence.dataset_revision",
+            "statistics",
+            STATUS_PASS if revision_ok else STATUS_INSUFFICIENT,
+            observed={
+                "revision_id": revision_id,
+                "revision": revision.revision if revision is not None else None,
+                "status": revision_status,
+            },
+            threshold={
+                "required_status": ["approved", "frozen"],
+                "content_hash_match": True,
+                "retired_allowed": False,
+            },
+            message=(
+                f"dataset revision {revision_id} is {revision_status} and hash-verified"
+                if revision_ok
+                else (
+                    f"dataset revision {revision_id or 'missing'} is retired, missing, not approved/frozen "
+                    "or content hash does not match the frozen revision"
+                )
+            ),
+            evidence=[{"type": "dataset_revision", "revision_id": revision_id}],
+        ),
+        _check(
+            "evidence.holdout_split",
+            "statistics",
+            STATUS_PASS if split_ok else STATUS_INSUFFICIENT,
+            observed={"holdout_cases": holdout_cases, "splits": splits},
+            threshold={"holdout_cases": ">0" if production else None},
+            message=(
+                f"dataset splits are isolated; holdout cases: {holdout_cases}"
+                if split_ok
+                else "production release evidence requires an isolated holdout split with at least one case"
+            ),
+            evidence=[{"type": "split_config", "split_config": split_config}],
+        ),
+        _check(
+            "evidence.asset_eval_binding",
+            "statistics",
+            STATUS_PASS if binding_ok else STATUS_INSUFFICIENT,
+            observed={"binding_ids": [binding.id for binding in bindings]},
+            threshold={"required": production},
+            message=(
+                "active asset evaluation binding references the frozen revision"
+                if binding_ok
+                else "production evidence requires an active asset evaluation binding for this revision"
+            ),
+            evidence=[{"type": "asset_eval_binding", "ids": [binding.id for binding in bindings]}],
         ),
         _check(
             "evidence.provider_kind",
@@ -2133,7 +2213,7 @@ def evaluate_gate_report(
         quality_checks.extend(_quality_checks(experiment, context, gate, snapshot))
         efficiency_checks.extend(_efficiency_checks(experiment, context, gate))
         statistics_checks.extend(_statistics_checks(db, experiment, context, gate, snapshot))
-    statistics_checks.extend(_evidence_checks(experiment, gate, snapshot))
+    statistics_checks.extend(_evidence_checks(db, experiment, gate, snapshot))
     multiple = _multiple_comparison(contexts, gate)
     statistics_checks.append(
         _check(
@@ -2171,6 +2251,20 @@ def evaluate_gate_report(
         provider_kind=snapshot_provider.get("kind"),
         executor_mode=snapshot_execution.get("executor_mode"),
     )
+    revision_id = snapshot_dataset.get("revision_id")
+    revision = db.get(DatasetRevision, revision_id) if revision_id else None
+    evidence["dataset_revision"] = {
+        "revision_id": revision_id,
+        "revision": revision.revision if revision is not None else None,
+        "status": revision.status if revision is not None else "missing",
+        "content_hash": revision.content_hash if revision is not None else None,
+        "snapshot_revision_content_hash": snapshot_dataset.get("revision_content_hash"),
+    }
+    evidence["split_config"] = snapshot_dataset.get("split_config") or {}
+    evidence["asset_eval_binding_ids"] = [
+        binding.id
+        for binding in active_bindings(db, experiment.asset_id, revision.id if revision is not None else None)
+    ]
     runs_evidence: list[dict[str, Any]] = []
     for arm_key, info in sorted((experiment.arm_runs or {}).items()):
         if not isinstance(info, dict) or not info.get("run_id"):

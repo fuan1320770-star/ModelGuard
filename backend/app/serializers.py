@@ -133,6 +133,8 @@ def dataset_public(dataset: EvalDataset, *, with_cases: bool = True) -> dict[str
         "kind": dataset.kind or "qa",
         "dataset_role": dataset.dataset_role or "smoke",
         "source_kind": dataset.source_kind or "unknown",
+        "current_revision_id": dataset.current_revision_id,
+        "approved_revision_id": dataset.approved_revision_id,
         "case_count": len(dataset.cases or []),
         "created_at": iso(dataset.created_at),
         "updated_at": iso(dataset.updated_at),

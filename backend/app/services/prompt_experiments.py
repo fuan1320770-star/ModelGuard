@@ -25,6 +25,7 @@ from ..models import (
     utcnow,
 )
 from .agent_executor import resolve_skill_catalog
+from .dataset_governance import approved_revision, current_revision
 from .eval_metrics import canonical_hash, compute_experiment_metrics
 from .eval_service import run_eval
 from .prompt_service import estimate_tokens, find_version, list_versions
@@ -155,8 +156,11 @@ def _snapshot_dataset(
     asset: PromptAsset | None = None,
     baseline: PromptVersion | None = None,
     candidate: PromptVersion | None = None,
+    revision: Any | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    raw_cases = list(dataset.cases or [])
+    if revision is None:
+        revision = approved_revision(db, dataset) or current_revision(db, dataset)
+    raw_cases = list((revision.cases if revision is not None else dataset.cases) or [])
     if not raw_cases:
         raise ExperimentValidationError("Dataset has no cases")
     skill_assets = list(
@@ -231,6 +235,12 @@ def _snapshot_dataset(
         "kind": dataset.kind,
         "dataset_role": dataset.dataset_role or "smoke",
         "source_kind": dataset.source_kind or "unknown",
+        "revision_id": revision.id if revision is not None else None,
+        "revision_number": revision.revision if revision is not None else None,
+        "revision_status": revision.status if revision is not None else None,
+        "revision_content_hash": revision.content_hash if revision is not None else None,
+        "label_hash": revision.label_hash if revision is not None else None,
+        "split_config": (revision.split_config or {}) if revision is not None else {},
         "case_count": len(normalized_cases),
         "content_hash": canonical_hash(normalized_cases),
         "cases": normalized_cases,

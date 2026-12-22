@@ -92,6 +92,12 @@ class EvalCaseIn(BaseModel):
     # Evaluation-only labels (never injected into the model context).
     expected_skills: list[str] = Field(default_factory=list)
     tool_call_labels: list[dict[str, Any]] = Field(default_factory=list)
+    # Governance metadata (G.1): task cluster and split assignment.
+    split: Literal["development", "validation", "holdout", "regression"] = "development"
+    group_key: str | None = Field(default=None, max_length=120)
+    source_kind: str | None = Field(default=None, max_length=30)
+    source_task_id: str | None = Field(default=None, max_length=120)
+    observed_output: str | None = None
 
 
 DatasetRole = Literal["smoke", "public_benchmark", "replay_candidate", "golden", "regression", "challenge"]
@@ -129,6 +135,50 @@ class BenchmarkImportIn(BaseModel):
     dataset_role: DatasetRole = "public_benchmark"
     source_kind: DatasetSourceKind = "public_simulated"
     payload: Any  # JSONL text or JSON list of benchmark items
+
+
+class DatasetRevisionCreate(BaseModel):
+    cases: list[dict[str, Any]] | None = None
+    created_by: str = Field(default="", max_length=120)
+    origin: str = Field(default="manual", max_length=30)
+    source_summary: dict[str, Any] = Field(default_factory=dict)
+
+
+class DatasetCaseReviewIn(BaseModel):
+    case_id: str = Field(min_length=1, max_length=64)
+    status: Literal["approved", "rejected", "disputed"] = "approved"
+    reviewer: str = Field(default="operator", min_length=1, max_length=120)
+    note: str = ""
+    evidence: dict[str, Any] = Field(default_factory=dict)
+    review_rule_version: str = Field(default="v1", max_length=40)
+
+
+class DatasetRevisionFreezeIn(BaseModel):
+    frozen_by: str = Field(default="operator", max_length=120)
+
+
+class DatasetRevisionRetireIn(BaseModel):
+    reason: str = ""
+
+
+class DatasetImportTracesIn(BaseModel):
+    dataset_id: str | None = Field(default=None, max_length=32)
+    dataset_name: str | None = Field(default=None, min_length=2, max_length=160)
+    description: str = ""
+    trace_ids: list[str] = Field(default_factory=list, max_length=200)
+    session_id: str | None = Field(default=None, max_length=120)
+    source_kind: DatasetSourceKind = "production"
+    created_by: str = Field(default="", max_length=120)
+
+
+class AssetEvalBindingIn(BaseModel):
+    dataset_id: str
+    dataset_revision_id: str | None = None
+    roles: list[str] = Field(default_factory=lambda: ["golden", "regression"])
+    application_id: str = Field(default="", max_length=80)
+    risk_level: Literal["low", "medium", "high", "critical"] = "medium"
+    policy: dict[str, Any] = Field(default_factory=dict)
+    created_by: str = Field(default="", max_length=120)
 
 
 class FailureEvolveIn(BaseModel):

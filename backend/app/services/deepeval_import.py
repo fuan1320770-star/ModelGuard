@@ -25,6 +25,7 @@ Mapping rules:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import re
@@ -38,6 +39,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from ..config import Settings
 from ..ids import new_id
 from ..models import EvalDataset, EvalResult, EvalRun, iso, utcnow
+from .dataset_governance import DatasetGovernanceError, create_revision
 from .scoring_contract import SCORING_CONTRACT_VERSION
 
 DEEPEVAL_SOURCE = "deepeval"
@@ -523,6 +525,17 @@ def import_deepeval_report(
     with factory() as db:
         dataset = _get_or_create_dataset(db, report.dataset_name)
         _merge_cases(dataset, report)
+        with contextlib.suppress(DatasetGovernanceError):
+            # Import remains usable as a run record; revision governance is opt-in for legacy imports.
+            create_revision(
+                db,
+                dataset,
+                dataset.cases or [],
+                origin="deepeval_import",
+                status="draft",
+                created_by="deepeval",
+                source_extra={"model": report.model},
+            )
         db.add(
             EvalRun(
                 id=run_id,
