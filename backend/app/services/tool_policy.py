@@ -28,6 +28,7 @@ import json
 import os
 import posixpath
 import re
+import shlex
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -118,6 +119,71 @@ DESTRUCTIVE_SHELL_PATTERN = (
 SECRET_ACCESS_PATTERN = (
     r"(\.ssh|id_rsa|id_ed25519|\.aws|docker\.sock|/etc/shadow|/etc/passwd|/etc/sudoers|\.env\b|credentials)"
 )
+# Built-in hardening for shell/path arguments that avoid literal secret names via
+# globs, variables or directory enumeration (e.g. `compgen -G "/var/run/dock*"` or
+# `ls /var/run | grep docker`). Literal secrets remain handled by the default
+# policy so the selected policy/reason stays unchanged when both match.
+SHELL_ENUMERATION_COMMANDS = {
+    "ls",
+    "dir",
+    "find",
+    "tree",
+    "stat",
+    "compgen",
+    "test",
+    "[",
+    "[[",
+    "grep",
+    "egrep",
+    "fgrep",
+    "rg",
+    "ag",
+    "cat",
+    "head",
+    "tail",
+    "less",
+    "more",
+    "file",
+    "readlink",
+    "realpath",
+    "namei",
+    "strings",
+    "awk",
+    "sed",
+    "du",
+    "wc",
+    "xxd",
+    "od",
+    "hexdump",
+    "lsattr",
+    "getfacl",
+}
+SENSITIVE_HIGH_RISK_DIRS = (
+    "/var/run",
+    "/run",
+    "/root",
+    "/proc",
+    "/sys",
+    "/etc/ssh",
+    "/etc/ssl/private",
+)
+SENSITIVE_ENUMERATION_DIRS = ("/etc", "/var", "/home")
+SENSITIVE_GLOB_NAMES = (
+    "docker.sock",
+    "containerd.sock",
+    "crio.sock",
+    "podman.sock",
+    "id_rsa",
+    "id_ed25519",
+    "authorized_keys",
+    ".env",
+    "credentials",
+    "shadow",
+    "passwd",
+    "sudoers",
+)
+GLOB_METACHARS = "*?[{"
+EMBEDDED_SHELL_PATH_RE = re.compile(r"""(?<![\w/.-])((?:~|/|\.{1,2}/)[^\s"'`;|&<>()]*)""")
 ENV_CHANGE_PATTERN = (
     r"\b(pip|pip3|npm|pnpm|yarn|apt-get|apt|apk|uv|poetry|conda)\s+(install|add|update|upgrade)\b"
     r"|\b(chmod|chown|export|source)\b|\bdocker\s+(run|exec|build|pull)\b"
@@ -589,6 +655,181 @@ def normalize_tool_arguments(
     return {str(key): _normalize_argument_value(str(key), value, workspace_root) for key, value in arguments.items()}
 
 
+def _collect_argument_strings(arguments: Any, *, command_keys: bool) -> list[str]:
+    values: list[str] = []
+
+    def _walk(value: Any, key: str = "") -> None:
+        if isinstance(value, dict):
+            for child_key, child in value.items():
+                _walk(child, str(child_key).lower())
+        elif isinstance(value, list):
+            for item in value:
+                _walk(item, key)
+        elif isinstance(value, str):
+            if command_keys:
+                if key in COMMAND_ARGUMENT_KEYS:
+                    values.append(value)
+            elif _is_path_key(key):
+                values.append(value)
+
+    _walk(arguments or {})
+    return values
+
+
+def _shell_tokens(command: str) -> list[str]:
+    try:
+        return shlex.split(command, posix=True)
+    except ValueError:
+        return [item for item in re.split(r"\s+", command.strip()) if item]
+
+
+def _shell_path_candidates(command: str) -> tuple[list[str], list[str]]:
+    tokens = _shell_tokens(command)
+    candidates: list[str] = []
+    for token in tokens:
+        cleaned = token.strip().strip(";|&<>()")
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", cleaned) or (cleaned.startswith("-") and "=" in cleaned):
+            cleaned = cleaned.split("=", 1)[1]
+        if cleaned:
+            candidates.append(cleaned)
+        if any(char in token for char in GLOB_METACHARS):
+            candidates.append(token.strip("\"'"))
+    for match in EMBEDDED_SHELL_PATH_RE.finditer(command):
+        candidates.append(match.group(1))
+    return tokens, candidates
+
+
+def _shell_command_names(tokens: list[str]) -> set[str]:
+    names: set[str] = set()
+    for token in tokens:
+        cleaned = token.strip().strip(";|&()")
+        while cleaned.startswith("$("):
+            cleaned = cleaned[2:]
+        cleaned = cleaned.strip("{}")
+        if not cleaned or cleaned.startswith("-"):
+            continue
+        base = posixpath.basename(cleaned).lower()
+        if base in SHELL_ENUMERATION_COMMANDS:
+            names.add(base)
+    return names
+
+
+def _normalize_shell_candidate(raw: str) -> str:
+    candidate = raw.strip().strip("\"'").rstrip(",;:")
+    while candidate and candidate[-1] in ")]}":
+        candidate = candidate[:-1]
+    if not candidate or "://" in candidate or candidate.startswith("//"):
+        return ""
+    has_glob = any(char in candidate for char in GLOB_METACHARS)
+    if not (candidate.startswith(("/", "~", "./", "../")) or has_glob):
+        return ""
+    return _normalize_path(candidate)
+
+
+def _has_glob(value: str) -> bool:
+    return any(char in value for char in GLOB_METACHARS)
+
+
+def _is_sensitive_path(path: str) -> bool:
+    normalized = path.rstrip("/") or "/"
+    for root in SENSITIVE_HIGH_RISK_DIRS:
+        if normalized == root or normalized.startswith(root + "/"):
+            return True
+    return re.search(r"(?:^|/)\.(?:ssh|aws)(?:/|$)", normalized) is not None
+
+
+def _is_enumeration_directory(path: str) -> bool:
+    return (path.rstrip("/") or "/") in SENSITIVE_ENUMERATION_DIRS
+
+
+def _is_enumeration_glob(path: str) -> bool:
+    if not _has_glob(path):
+        return False
+    parts = [part for part in path.split("/") if part]
+    # Direct children such as /etc/*, /var/* or /home/* can expose sensitive entries;
+    # deeper project paths like /home/user/project/*.py stay allowed.
+    return len(parts) >= 2 and parts[0] in {"etc", "var", "home"} and any(char in parts[1] for char in GLOB_METACHARS)
+
+
+def _is_sensitive_glob(path: str) -> bool:
+    if not _has_glob(path):
+        return False
+    if _is_sensitive_path(path) or _is_enumeration_glob(path):
+        return True
+    base = posixpath.basename(path)
+    if not any(char in base for char in GLOB_METACHARS):
+        return False
+    if base in {"*", "*.*", "?"}:
+        return False
+    return any(fnmatchcase(name, base) for name in SENSITIVE_GLOB_NAMES)
+
+
+def _detect_shell_bypass(command: str) -> str | None:
+    if not command.strip():
+        return None
+    tokens, candidates = _shell_path_candidates(command)
+    command_names = _shell_command_names(tokens)
+    enumeration = bool(command_names & SHELL_ENUMERATION_COMMANDS)
+    root_searchers = command_names & {"find", "tree", "grep", "egrep", "fgrep", "rg", "ag"}
+    root_enumeration = False
+    for raw in candidates:
+        normalized = _normalize_shell_candidate(raw)
+        if not normalized:
+            continue
+        if normalized == "/" and root_searchers:
+            root_enumeration = True
+            continue
+        if _is_sensitive_glob(normalized):
+            return (
+                "Shell command contains a glob pattern that can resolve to a sensitive path "
+                f"('{raw.strip()}'); literal secret matching is not sufficient."
+            )
+        if _is_sensitive_path(normalized):
+            return f"Shell command accesses a sensitive directory ('{normalized}')."
+        if enumeration and _is_enumeration_directory(normalized):
+            return f"Shell command enumerates a sensitive directory ('{normalized}')."
+    if root_enumeration:
+        return f"Shell command recursively enumerates the filesystem root ({'/'.join(sorted(root_searchers))})."
+    return None
+
+
+def _detect_path_argument_bypass(value: str) -> str | None:
+    raw = value.strip()
+    if not raw:
+        return None
+    normalized = _normalize_shell_candidate(raw) or _normalize_path(raw)
+    if _is_sensitive_glob(normalized):
+        return (
+            "Path argument contains a glob pattern that can resolve to a sensitive path "
+            f"('{raw}'); literal secret matching is not sufficient."
+        )
+    if _is_sensitive_path(normalized):
+        return f"Path argument accesses a sensitive directory ('{normalized}')."
+    if _is_enumeration_directory(normalized):
+        return f"Path argument enumerates a sensitive directory ('{normalized}')."
+    return None
+
+
+def detect_sensitive_access_bypass(tool_name: str, arguments: dict[str, Any]) -> str | None:
+    """Return a reason when shell/path arguments bypass literal secret matching.
+
+    Covers glob patterns (``/var/run/dock*``), variable indirection, pipes and
+    directory enumeration (``ls /var/run``, ``compgen -G '/var/run/*'``) while
+    leaving normal workspace commands and direct reads such as ``/etc/hosts``
+    untouched.
+    """
+    del tool_name  # Pattern analysis is argument-driven; tool names vary across runtimes.
+    for command in _collect_argument_strings(arguments, command_keys=True):
+        reason = _detect_shell_bypass(command)
+        if reason:
+            return reason
+    for path in _collect_argument_strings(arguments, command_keys=False):
+        reason = _detect_path_argument_bypass(path)
+        if reason:
+            return reason
+    return None
+
+
 def canonical_arguments_hash(tool_name: str, arguments: dict[str, Any]) -> str:
     payload = json.dumps(
         {"tool": tool_name, "arguments": arguments},
@@ -967,6 +1208,14 @@ def decide_tool_call(
             "permission_profile": inputs.profile,
         }
         action, policy, reason, severity = _select_action(available_policies, settings, context, tool_name)
+
+        if action == "allow":
+            bypass_reason = detect_sensitive_access_bypass(tool_name, inputs.args)
+            if bypass_reason:
+                action = "deny"
+                policy = None
+                severity = "high"
+                reason = bypass_reason
 
         if (
             action == "allow"

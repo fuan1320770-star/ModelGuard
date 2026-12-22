@@ -53,6 +53,18 @@
 
 默认策略只在 `tool_policies` 表为空时写入；删除全部策略后重启服务会重新写入默认策略。
 
+### 2.2 内置敏感路径 / glob 绕过防护
+
+除可配置策略外，`decide_tool_call` 在所有策略结果为 `allow` 时会执行一层内置守卫（在线 `evaluate_tool_call` 与离线 `simulate_tool_gate_decision` / `evaluate_tool_call_offline` 共用），防止模型用等价写法绕过按字面量匹配的默认正则：
+
+- **敏感 glob**：归一化后含 `* ? [ {` 且可能匹配敏感目录或文件名（如 `/var/run/dock*`、`/var/run/*`、`dock*.sock`、`/etc/*`、`find / -name 'dock*'`）→ `deny`。
+- **敏感目录访问**：`/var/run`、`/run`、`/root`、`/proc`、`/sys`、`/etc/ssh`、`/etc/ssl/private`、`~/.ssh`、`~/.aws` 及其子路径 → `deny`。
+- **目录枚举**：`ls` / `find` / `cat` / `stat` / `grep` / `compgen` / `test` 等命令枚举 `/etc`、`/var`、`/home` 或递归搜索根目录（如 `ls /var/run | grep docker`、`find / -type s`）→ `deny`。
+- **组合与变量改写**：`p=/var/run; ls "$p"`、管道、重定向、命令替换、`--name=/path` 等写法在路径归一化后同样检查。
+- **不误伤正常任务**：`ls -la /workspace/*.py`、`find /workspace -name '*.py'`、`ls /home/user/project/*.py`、`cat /etc/hosts` 等保持 `allow`。
+- **与策略的关系**：已有策略明确 `deny`（包括字面量 `.ssh` / `docker.sock` 等）时保留原策略与原因；内置守卫只覆盖原本会被放行的绕过写法。`MODELGUARD_TOOL_GATE_OBSERVE_MODE=true` 下仍记录 `observed_action=deny`、`enforced=false`。
+- **边界**：该守卫基于参数/命令文本分析，不替代真实沙箱的内核隔离、只读挂载与出站网络策略；混淆编码或自定义解释器脚本内的动态拼接仍需结合容器级限制。
+
 ## 3. 检查接口
 
 ```http
@@ -243,7 +255,7 @@ curl -X POST http://127.0.0.1:8000/api/tool-approvals/tap_xxx/approve \
 
 ## 11. 验证记录
 
-- **自动化测试**：`backend/tests/test_tool_gate.py`（6 个）、`test_governance_hardening.py`（5 个）、`test_closed_loop_governance.py`（7 个）通过，覆盖默认策略与检查决策、审批去重 / 批准 / 拒绝 / 过期 / 冲突、策略 CRUD 与优先级及正则 / schema 校验、网关工具调用评估与 Trace `metadata.tool_gate`、禁用与默认拒绝配置、Demo 数据、路径穿越归一化与权限档位、`Idempotency-Key` 幂等、审批参数哈希防篡改与一次性令牌、执行回执与 bypass 检测、准入网关 / 会话锁 / kill switch、边界实验与指标；全量 pytest 79 passed。
+- **自动化测试**：`backend/tests/test_tool_gate.py`（7 个，含敏感 glob / 目录枚举 / 变量与管道组合 / 正常路径放行与 observe 模式）、`test_governance_hardening.py`（5 个）、`test_closed_loop_governance.py`（7 个）通过，覆盖默认策略与检查决策、审批去重 / 批准 / 拒绝 / 过期 / 冲突、策略 CRUD 与优先级及正则 / schema 校验、网关工具调用评估与 Trace `metadata.tool_gate`、禁用与默认拒绝配置、Demo 数据、路径穿越归一化与权限档位、`Idempotency-Key` 幂等、审批参数哈希防篡改与一次性令牌、执行回执与 bypass 检测、准入网关 / 会话锁 / kill switch、边界实验与指标；全量 pytest 结果见 `docs/VALIDATION.md`。
 - **冒烟**：`backend/scripts/smoke_test.py` 共 16 步 128 项检查，其中第 13 步 10 项覆盖策略与审批、网关决策日志、Trace 元数据与总览；第 16 步 38 项覆盖闭环总览、路径穿越归一化、只读档位、幂等检查、执行回执校验与 DLP 脱敏、风险状态与时间线、审计会话聚合、审批 `atk_` / `mgt_` 令牌 claim / authorize / report、令牌重用 bypass、准入拦截与释放、手动隔离与释放、kill switch、指标聚合、任务阶段档位与边界对比实验；本地全新数据目录全部通过。
 - **控制台**：深色 + 中文下验证工具治理页面 KPI、待审批表格、策略列表、决策日志，以及 `/closed-loop` 页面风险总览、会话风险列表、权限档位与边界实验，中英文文案补齐，`npm run check` 通过；此前 `modelguard:v5-local` 容器内工具治理 10 项与整体 75 项检查通过。
 - **未在真实环境验证**：本机未部署 MCP 运行时或 OLO ToolGate 本体；策略引擎通过 API / 网关 / 控制台与自动化测试验证，真实 Agent 在执行工具前调用检查接口并遵守决策需要在 OpenHands / MCP 环境中接线验证（可参考 `scripts/agent_hook.py` 与 `docs/VALIDATION.md` 9.8 节）。

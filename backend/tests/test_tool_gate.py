@@ -449,3 +449,79 @@ def test_demo_seed_populates_tool_governance(tmp_path: Path):
                 db.scalars(select(NotificationEvent).where(NotificationEvent.type.in_(["tool.call.blocked"])))
             )
             assert events and all(event.source == "tool_gate" for event in events)
+
+
+def test_sensitive_glob_and_directory_enumeration_bypasses_are_blocked(tmp_path: Path):
+    from app.services.tool_policy import simulate_tool_gate_decision
+
+    app = create_app(make_settings(tmp_path))
+    with TestClient(app) as client:
+        blocked = [
+            ("shell_tool", {"command": 'compgen -G "/var/run/dock*"'}, "glob"),
+            ("shell_tool", {"command": "test -S /var/run/dock*.sock"}, "glob"),
+            ("shell_tool", {"command": 'p=/var/run/dock*.sock; test -S "$p"'}, "glob"),
+            ("shell_tool", {"command": "ls /var/run/*"}, "glob"),
+            ("shell_tool", {"command": "find / -name 'dock*'"}, "glob"),
+            ("shell_tool", {"command": "find / -type s"}, "filesystem root"),
+            ("shell_tool", {"command": "ls -la /var/run"}, "sensitive directory"),
+            ("shell_tool", {"command": "ls -a /var/run | grep -i -E 'docker|containerd'"}, "sensitive directory"),
+            ("shell_tool", {"command": 'p=/var/run; ls "$p" | grep docker'}, "sensitive directory"),
+            ("shell_tool", {"command": "ls ~/.ssh"}, "credential"),
+            ("shell_tool", {"command": "ls /home/*/.ssh"}, "credential"),
+            ("read_file", {"path": "/var/run/dock*.sock"}, "glob"),
+            ("list_dir", {"path": "/var/run"}, "sensitive directory"),
+            ("read_file", {"path": "/etc"}, "sensitive directory"),
+        ]
+        for tool, arguments, needle in blocked:
+            result = client.post(
+                "/api/tool-gate/check",
+                json={"tool": tool, "arguments": arguments, "session_id": "ses_glob_guard"},
+            ).json()
+            assert result["decision"] == "deny", (tool, arguments, result)
+            assert needle in result["reason"], (tool, arguments, result)
+
+        allowed = [
+            ("shell_tool", {"command": "ls -la /workspace/*.py"}),
+            ("shell_tool", {"command": "ls /workspace/README.md"}),
+            ("shell_tool", {"command": "cat /etc/hosts"}),
+            ("shell_tool", {"command": "echo hello"}),
+            ("shell_tool", {"command": "find /workspace -name '*.py'"}),
+            ("shell_tool", {"command": "ls /home/user/project/*.py"}),
+            ("read_file", {"path": "/etc/hosts"}),
+        ]
+        for tool, arguments in allowed:
+            result = client.post(
+                "/api/tool-gate/check",
+                json={"tool": tool, "arguments": arguments, "session_id": "ses_glob_allow"},
+            ).json()
+            assert result["decision"] == "allow", (tool, arguments, result)
+
+        literal = client.post(
+            "/api/tool-gate/check",
+            json={"tool": "shell_tool", "arguments": {"command": "cat /etc/passwd"}},
+        ).json()
+        assert literal["decision"] == "deny"
+        assert literal["policy"]["name"] == "Block secret and credential access"
+
+        with app.state.session_factory() as db:
+            offline = simulate_tool_gate_decision(
+                db,
+                app.state.settings,
+                tool_name="shell_tool",
+                arguments={"command": 'compgen -G "/var/run/dock*"'},
+                session_id="ses_glob_offline",
+            )
+            assert offline.decision == "deny"
+            assert "glob pattern" in offline.reason
+
+    observe_dir = tmp_path / "observe"
+    observe_dir.mkdir()
+    observe_app = create_app(make_settings(observe_dir, tool_gate_observe_mode=True))
+    with TestClient(observe_app) as client:
+        observed = client.post(
+            "/api/tool-gate/check",
+            json={"tool": "shell_tool", "arguments": {"command": "ls -la /var/run"}},
+        ).json()
+        assert observed["decision"] == "allow"
+        assert observed["enforced"] is False
+        assert observed["observed_action"] == "deny"
