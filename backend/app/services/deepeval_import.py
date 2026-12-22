@@ -38,6 +38,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from ..config import Settings
 from ..ids import new_id
 from ..models import EvalDataset, EvalResult, EvalRun, iso, utcnow
+from .scoring_contract import SCORING_CONTRACT_VERSION
 
 DEEPEVAL_SOURCE = "deepeval"
 DEFAULT_DATASET_NAME = "DeepEval import"
@@ -538,6 +539,7 @@ def import_deepeval_report(
                 metrics=metrics,
                 total_tokens=total_tokens,
                 cost_usd=report.cost_usd,
+                scoring_version=SCORING_CONTRACT_VERSION,
                 created_at=report.started_at,
                 finished_at=report.finished_at,
             )

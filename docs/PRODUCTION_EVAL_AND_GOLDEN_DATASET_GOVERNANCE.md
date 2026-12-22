@@ -896,3 +896,17 @@ G.1、G.2 可在 G.0 完成后并行推进；现有 Prompt/Skill 版本与高并
 ## 12. 结论
 
 生产级 Prompt/Skill 治理需要同时具备稳定发布机制、可信数据、独立结果验收、旧能力保护及真实线上反馈。ModelGuard 当前已有版本和评测基础设施，本阶段继续建立可追溯的 Golden Dataset、行为评分器、边界回归、Judge 校准、影子测试、正式证据资格判断及任务级质量回流。任务目标与所有强制回归通过、安全约束满足、执行证据完整，构成真实质量验收的基础；行为评分为理解失败和优化版本提供独立诊断，不能将有问题的任务转为通过。真实线上业务数据、独立审核与正式环境验收由试点实际采集和执行。
+
+## 13. 实施状态记录
+
+### 13.1 G.0：评分契约与生产证据边界（2026-12-22 完成）
+
+本阶段按 10.0 的 G.0 要求完成以下增量，并通过 `backend/tests/test_production_eval_g0.py` 与全量后端测试验证：
+
+- **数据集角色与来源**：`eval_datasets` 新增 `dataset_role`（`smoke` / `public_benchmark` / `replay_candidate` / `golden` / `regression` / `challenge`）与 `source_kind`（`production` / `public_real_issue` / `public_simulated` / `synthetic` / `manual_constructed` / `unknown`）。创建与导入接口均显式记录；基准导入默认 `public_benchmark` + `public_simulated`；历史数据迁移后保持 `smoke` + `unknown`，不自动升级为 Golden。
+- **Skill 标签三态**：快照将用例标记为 `unlabeled` / `explicit_none` / `labeled_set`。缺少 `expected_skills` 的历史用例不再计为负样本，也不进入触发混淆矩阵的 TN/FPR；只有显式空列表才表示“不应触发”。
+- **生产证据资格**：新增 `MODELGUARD_EVALUATION_ENVIRONMENT`（默认 `development`）；门禁统计层新增 `evidence.environment` / `evidence.dataset_role` / `evidence.provider_kind` / `evidence.executor_mode` 四项检查。生产环境要求 `golden` 或 `regression` 数据集、已知来源、非 mock Provider 与生产级执行器；mock、模拟执行和 smoke 数据只作为开发证据，返回 `insufficient_evidence`。报告同时输出 `evidence` 与 `reasons`。
+- **评分契约冻结**：新增 `mgt-eval-v4.0` 契约版本与 `legacy-5dim-v1` 历史版本；`eval_runs` 与 `prompt_experiments` 记录 `scoring_version`，运行指标、Trial 过程证据和实验快照均携带版本号，旧五维过程分仅作诊断展示，不与新契约直接比较。
+- **配置分离**：`.env.example` 增加评估环境说明；开发/演示流程保持可运行，生产资格由显式配置触发。
+
+对应迁移：`backend/alembic/versions/0007_eval_evidence_and_scoring_contract.py`。下一步按 G.1 实现数据集 revision、审核、冻结与三级资产绑定。

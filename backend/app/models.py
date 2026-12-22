@@ -151,6 +151,10 @@ class EvalDataset(Base):
     description: Mapped[str] = mapped_column(Text, default="")
     version: Mapped[str] = mapped_column(String(32), default="v1")
     kind: Mapped[str] = mapped_column(String(30), default="qa")  # qa | agent | benchmark
+    # Evidence grade (v4 governance): smoke | public_benchmark | replay_candidate |
+    # golden | regression | challenge. Historical data stays smoke/unknown until reviewed.
+    dataset_role: Mapped[str] = mapped_column(String(30), default="smoke")
+    source_kind: Mapped[str] = mapped_column(String(30), default="unknown")
     cases: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
@@ -177,6 +181,8 @@ class EvalRun(Base):
     pass_pow_k: Mapped[float | None] = mapped_column(Float)
     avg_score: Mapped[float | None] = mapped_column(Float)
     metrics: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    # Frozen scoring contract version; legacy runs are never compared with newer contracts.
+    scoring_version: Mapped[str] = mapped_column(String(40), default="legacy-5dim-v1")
     total_tokens: Mapped[int] = mapped_column(Integer, default=0)
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
     experiment_id: Mapped[str | None] = mapped_column(String(64), index=True)
@@ -1019,6 +1025,7 @@ class PromptExperiment(Base):
     experiment_snapshot: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     snapshot_hash: Mapped[str] = mapped_column(String(64), default="")
     metrics: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    scoring_version: Mapped[str] = mapped_column(String(40), default="legacy-5dim-v1")
     error: Mapped[str | None] = mapped_column(Text)
     created_by: Mapped[str] = mapped_column(String(120), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)

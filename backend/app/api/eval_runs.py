@@ -11,6 +11,7 @@ from ..schemas import EvalHumanReviewIn, EvalRunCreate
 from ..serializers import dataset_public, eval_result_public, eval_run_public, eval_trial_result_public
 from ..services.eval_service import review_eval_result
 from ..services.jobs import cancel_job, enqueue_job, run_job_inline
+from ..services.scoring_contract import SCORING_CONTRACT_VERSION
 from .deps import get_db, get_runtime_settings
 
 router = APIRouter(prefix="/api/eval-runs", tags=["evaluations"])
@@ -61,6 +62,7 @@ def create_run(
         status="pending",
         total_cases=len(dataset.cases or []),
         trials=payload.trials,
+        scoring_version=SCORING_CONTRACT_VERSION,
     )
     db.add(run)
     job = enqueue_job(db, "eval_run", {"run_id": run.id}, max_attempts=settings.worker_job_max_attempts)

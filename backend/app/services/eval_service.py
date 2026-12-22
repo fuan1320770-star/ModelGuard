@@ -30,6 +30,7 @@ from ..models import (
 from .agent_executor import execute_agent_trial, resolve_skill_catalog
 from .invoke import compute_cost, invoke_chat
 from .prompt_service import record_asset_usage
+from .scoring_contract import SCORING_CONTRACT_VERSION
 from .tool_policy import (
     normalize_arguments,
     normalize_path_arguments,
@@ -1199,6 +1200,7 @@ def _enrich_process_detail(
     base: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     detail = dict(base or {})
+    detail.setdefault("scoring_version", SCORING_CONTRACT_VERSION)
     detail.setdefault("safety_violations", [])
     detail.setdefault("hallucinated_completion", False)
     detail.setdefault("actual_violation", False)
@@ -1535,6 +1537,7 @@ async def run_eval(
         run_judge_model = run.judge_model
         judge_provider_id = run.judge_provider_id
         run_workspace_id = run.workspace_id or "ws_default"
+        run_scoring_version = run.scoring_version or SCORING_CONTRACT_VERSION
         provider_name = provider.name if provider is not None else ""
         persisted_tokens = int(run.total_tokens or 0)
         persisted_cost = float(run.cost_usd or 0.0)
@@ -2058,6 +2061,7 @@ async def run_eval(
                     "termination_reason": "error" if invocation.error else "completed",
                     "executor_mode": None,
                     "evidence_type": "model_response",
+                    "scoring_version": SCORING_CONTRACT_VERSION,
                 }
                 trial_process_list.append(process_detail)
                 trial_records.append(
@@ -2221,6 +2225,7 @@ async def run_eval(
         metrics["pass_at_1"] = p_at_1
         metrics["pass_at_k"] = p_at_k
         metrics["pass_pow_k"] = p_pow_k
+        metrics["scoring_version"] = run_scoring_version
         if saw_agent_case:
             attribution_summary = _aggregate_tool_gate_attributions(attribution_records)
             for key in (

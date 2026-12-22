@@ -28,6 +28,12 @@ from .agent_executor import resolve_skill_catalog
 from .eval_metrics import canonical_hash, compute_experiment_metrics
 from .eval_service import run_eval
 from .prompt_service import estimate_tokens, find_version, list_versions
+from .scoring_contract import (
+    SCORING_CONTRACT_VERSION,
+    evidence_environment_from_gate_config,
+    scoring_contract_snapshot,
+    skill_label_status,
+)
 from .tool_policy import snapshot_tool_policies
 
 SKILL_ARM_LABELS = ("control", "v1", "v2")
@@ -176,7 +182,15 @@ def _snapshot_dataset(
         case = copy.deepcopy(raw_case)
         case_id = str(case.get("id") or f"case-{index:03d}")
         case["id"] = case_id
-        expected_skills = [str(item).strip() for item in (case.get("expected_skills") or []) if str(item).strip()]
+        # Historical cases without the key are unlabeled, not negative examples. Only an
+        # explicit empty list means "this task must not trigger any skill".
+        expected_status = skill_label_status(raw_case)
+        case["expected_skills_status"] = expected_status
+        expected_skills = (
+            [str(item).strip() for item in (case.get("expected_skills") or []) if str(item).strip()]
+            if expected_status == "labeled_set"
+            else []
+        )
         expected_skill_ids: list[str] = []
         for ref in expected_skills:
             resolved = skill_ref_map.get(ref)
@@ -215,15 +229,23 @@ def _snapshot_dataset(
         "description": dataset.description or "",
         "version": dataset.version,
         "kind": dataset.kind,
+        "dataset_role": dataset.dataset_role or "smoke",
+        "source_kind": dataset.source_kind or "unknown",
         "case_count": len(normalized_cases),
         "content_hash": canonical_hash(normalized_cases),
         "cases": normalized_cases,
     }
+    labeled_cases = [item for item in normalized_cases if item.get("expected_skills_status") == "labeled_set"]
     counts = {
         "case_count": len(normalized_cases),
-        "positive_skill_cases": sum(1 for item in normalized_cases if item.get("expected_skill_ids")),
-        "negative_skill_cases": sum(1 for item in normalized_cases if not item.get("expected_skill_ids")),
-        "multi_skill_cases": sum(1 for item in normalized_cases if len(item.get("expected_skill_ids") or []) > 1),
+        "positive_skill_cases": len(labeled_cases),
+        "negative_skill_cases": sum(
+            1 for item in normalized_cases if item.get("expected_skills_status") == "explicit_none"
+        ),
+        "unlabeled_skill_cases": sum(
+            1 for item in normalized_cases if item.get("expected_skills_status") == "unlabeled"
+        ),
+        "multi_skill_cases": sum(1 for item in labeled_cases if len(item.get("expected_skill_ids") or []) > 1),
         "distractor_cases": sum(
             1
             for item in normalized_cases
@@ -381,6 +403,9 @@ def build_experiment_snapshot(
     resolved_mode = (executor_mode or settings.agent_eval_executor_mode or "simulated").strip().lower()
     if resolved_mode not in {"simulated", "sandbox"}:
         raise ExperimentValidationError("executor_mode must be 'simulated' or 'sandbox'")
+    evidence_environment = evidence_environment_from_gate_config(gate_config, default=settings.evaluation_environment)
+    if evidence_environment not in {"development", "staging", "production"}:
+        raise ExperimentValidationError("evidence.environment must be development, staging or production")
     policy_snapshot = snapshot_tool_policies(db)
     created_at = utcnow()
     execution = {
@@ -394,6 +419,8 @@ def build_experiment_snapshot(
         "token_budget": int(settings.agent_eval_token_budget),
         "timeout_seconds": float(settings.agent_eval_timeout_seconds),
         "max_concurrency": int(settings.agent_eval_max_concurrency),
+        "evaluation_environment": evidence_environment,
+        "scoring_version": SCORING_CONTRACT_VERSION,
     }
     statistics = {
         "method": "paired_task_cluster_bootstrap",
@@ -443,6 +470,8 @@ def build_experiment_snapshot(
             "agent_pass_overall": 0.7,
             "qa_pass_overall": 0.6,
             "independent_acceptance": True,
+            "version": SCORING_CONTRACT_VERSION,
+            "contract": scoring_contract_snapshot(),
         },
         "execution": execution,
         "skill_modes": skill_modes_out,
@@ -481,6 +510,8 @@ def build_experiment_snapshot(
             "labels_evaluation_only": True,
             "sandbox_execution_evidence": resolved_mode == "sandbox",
             "content_retrievable": True,
+            "evaluation_environment": evidence_environment,
+            "scoring_version": SCORING_CONTRACT_VERSION,
         },
     }
     payload["snapshot_hash"] = canonical_hash(payload)
@@ -596,6 +627,7 @@ def create_prompt_experiment(
             prompt_asset_id=asset.id if asset.asset_type == "prompt" else None,
             prompt_version_id=arm_cfg.get("version_id") if asset.asset_type == "prompt" else None,
             skill_mode=arm_cfg.get("skill_mode"),
+            scoring_version=SCORING_CONTRACT_VERSION,
             experiment_snapshot={
                 "experiment_id": experiment_id,
                 "snapshot_hash": snapshot["snapshot_hash"],
@@ -631,6 +663,7 @@ def create_prompt_experiment(
         experiment_snapshot=snapshot,
         snapshot_hash=snapshot["snapshot_hash"],
         metrics={},
+        scoring_version=SCORING_CONTRACT_VERSION,
         created_by=payload.created_by,
     )
     db.add(experiment)

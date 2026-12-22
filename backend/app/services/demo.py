@@ -41,6 +41,7 @@ from .notifications import emit_trace_error
 from .probe_service import run_probe as execute_probe
 from .probe_suites import TOOL_READ, TOOL_WEATHER
 from .sandbox_service import DEFAULT_ALLOWED_ENV, ingest_snapshot
+from .scoring_contract import SCORING_CONTRACT_VERSION
 from .tool_policy import evaluate_tool_call
 
 DEMO_TRACES: list[dict[str, Any]] = [
@@ -664,6 +665,7 @@ async def seed_demo(
                 model=model,
                 judge_mode="heuristic",
                 status="pending",
+                scoring_version=SCORING_CONTRACT_VERSION,
             )
             db.add(run)
             db.commit()

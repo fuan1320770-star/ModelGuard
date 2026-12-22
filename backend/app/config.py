@@ -188,6 +188,10 @@ class Settings(BaseSettings):
     agent_eval_timeout_seconds: float = 30.0
     agent_eval_max_concurrency: int = 2
     agent_eval_executor_mode: str = "simulated"  # simulated (deterministic) | sandbox (local controlled directory)
+    # Evaluation evidence environment: development | staging | production.
+    # Production gates require an approved golden/regression dataset, a real provider and
+    # a non-simulated executor; development/staging keep demo and regression runs usable.
+    evaluation_environment: str = "development"
     # Automated four-layer release gate and online observation window (phase 10.5).
     # When disabled, rollout/promote only run structural validation (isolated routing development/tests).
     prompt_gate_enforce: bool = True

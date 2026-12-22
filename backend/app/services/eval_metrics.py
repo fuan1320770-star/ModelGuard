@@ -170,11 +170,19 @@ def build_case_summaries(
             continue
         case_rows = sorted(row_map.get(case_id, []), key=lambda row: int(row.trial_index or 0))
         expected_skill_ids = [str(item) for item in (case.get("expected_skill_ids") or [])]
+        expected_skill_status = str(case.get("expected_skills_status") or "").strip().lower()
+        if expected_skill_status not in {"unlabeled", "explicit_none", "labeled_set"}:
+            # Frozen snapshots created before the tri-state label landed cannot distinguish
+            # "explicitly no skill" from "never labeled"; treat them as unlabeled (never TN).
+            expected_skill_status = "labeled_set" if expected_skill_ids else "unlabeled"
         summary: dict[str, Any] = {
             "case_id": case_id,
             "expected_trials": expected_trials,
             "expected_skill_ids": expected_skill_ids,
-            "expected_target": bool(target_id and target_id in expected_skill_ids),
+            "expected_skill_status": expected_skill_status,
+            "expected_target": bool(
+                expected_skill_status == "labeled_set" and target_id and target_id in expected_skill_ids
+            ),
             "passes": [bool(row.passed) for row in case_rows],
             "scores": [float(row.score or 0.0) for row in case_rows],
             "tokens": [],
@@ -388,9 +396,16 @@ def _selection_metrics_for_summaries(
     selected_target_trials = 0
     loaded_target_trials = 0
     task_tp = task_fn = task_fp = task_tn = task_missing = 0
+    unlabeled_tasks = 0
+    unlabeled_trials = 0
     load_trial_tp = load_trial_fn = load_trial_fp = load_trial_tn = 0
     load_task_tp = load_task_fn = load_task_fp = load_task_tn = 0
     for summary in summaries:
+        if summary.get("expected_skill_status") == "unlabeled":
+            # Unknown labels are reported separately and never enter the trigger matrix.
+            unlabeled_tasks += 1
+            unlabeled_trials += max(1, int(summary.get("expected_trials") or 1))
+            continue
         observed = [item for item in summary["selection_trials"] if item["evidence_present"]]
         if not observed:
             task_missing += 1
@@ -469,6 +484,7 @@ def _selection_metrics_for_summaries(
             "fp": task_fp,
             "tn": task_tn,
             "missing": task_missing,
+            "unlabeled": unlabeled_tasks,
             "positive": task_tp + task_fn,
             "negative": task_fp + task_tn,
         },
@@ -481,12 +497,18 @@ def _selection_metrics_for_summaries(
         "load_false_trigger_rate": load_fpr,
         "selected_target_trials": selected_target_trials,
         "loaded_target_trials": loaded_target_trials,
+        "unlabeled_tasks": unlabeled_tasks,
+        "unlabeled_trials": unlabeled_trials,
     }
 
 
 def _per_skill_metrics(summaries: list[dict[str, Any]], confidence: float) -> dict[str, Any]:
     skill_counts: dict[str, dict[str, int]] = {}
+    unlabeled_opportunities = 0
     for summary in summaries:
+        if summary.get("expected_skill_status") == "unlabeled":
+            unlabeled_opportunities += len(summary["selection_trials"])
+            continue
         expected_ids = set(summary["expected_skill_ids"])
         for trial in summary["selection_trials"]:
             if not trial["selection_present"]:
@@ -583,7 +605,12 @@ def _per_skill_metrics(summaries: list[dict[str, Any]], confidence: float) -> di
     micro_load["load_precision"] = _ratio(micro_load["tp"], micro_load["tp"] + micro_load["fp"])
     micro_load["load_false_trigger_rate"] = _ratio(micro_load["fp"], micro_load["fp"] + micro_load["tn"])
     micro["load"] = micro_load
-    return {"per_skill": per_skill, "macro": macro, "micro": micro}
+    return {
+        "per_skill": per_skill,
+        "macro": macro,
+        "micro": micro,
+        "unlabeled_opportunities": unlabeled_opportunities,
+    }
 
 
 def _dimension_mean(summaries: list[dict[str, Any]], key: str) -> float | None:
@@ -1151,6 +1178,7 @@ def _sample_coverage(
     category_members: dict[str, set[str]] = {
         "positive": set(),
         "negative": set(),
+        "unlabeled": set(),
         "multi_skill": set(),
         "near_distractor": set(),
     }
@@ -1159,7 +1187,12 @@ def _sample_coverage(
         if not case_id:
             continue
         expected_ids = case.get("expected_skill_ids") or []
-        if expected_ids:
+        status = str(case.get("expected_skills_status") or "").strip().lower()
+        if status not in {"unlabeled", "explicit_none", "labeled_set"}:
+            status = "labeled_set" if expected_ids else "unlabeled"
+        if status == "unlabeled":
+            category_members["unlabeled"].add(case_id)
+        elif expected_ids:
             category_members["positive"].add(case_id)
         else:
             category_members["negative"].add(case_id)

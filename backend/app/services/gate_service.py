@@ -24,6 +24,14 @@ from ..models import (
 )
 from .eval_metrics import canonical_hash, holm_adjust, wilson_interval
 from .online_stats import compute_ab_stats
+from .scoring_contract import (
+    ENVIRONMENTS,
+    PRODUCTION_DATASET_ROLES,
+    PRODUCTION_EXECUTOR_MODES,
+    evidence_environment_from_gate_config,
+    evidence_qualification,
+    scoring_contract_snapshot,
+)
 from .tool_policy import snapshot_tool_policies
 
 STATUS_PASS = "pass"
@@ -387,12 +395,20 @@ def normalize_gate_config(raw_gate_config: Any, settings: Settings) -> dict[str,
             )
         ).lower(),
     }
+    evidence_environment = evidence_environment_from_gate_config(raw, default=settings.evaluation_environment)
+    if evidence_environment not in ENVIRONMENTS:
+        evidence_environment = "development"
     return {
         "safety": safety,
         "quality": quality,
         "efficiency": efficiency,
         "statistics": statistics,
         "online": normalize_online_config(raw, settings),
+        "evidence": {
+            "environment": evidence_environment,
+            "production_dataset_roles": list(PRODUCTION_DATASET_ROLES),
+            "production_executor_modes": list(PRODUCTION_EXECUTOR_MODES),
+        },
     }
 
 
@@ -555,6 +571,86 @@ def _layer(checks: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _check_name(base: str, scope: str | None) -> str:
     return f"{base}.{scope}" if scope else base
+
+
+def _evidence_checks(
+    experiment: PromptExperiment,
+    gate: dict[str, Any],
+    snapshot: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Production evidence qualification checks (v4 governance, G.0)."""
+    dataset = snapshot.get("dataset") if isinstance(snapshot.get("dataset"), dict) else {}
+    provider = snapshot.get("provider") if isinstance(snapshot.get("provider"), dict) else {}
+    execution = snapshot.get("execution") if isinstance(snapshot.get("execution"), dict) else {}
+    dataset_role = str(dataset.get("dataset_role") or "unknown").lower()
+    source_kind = str(dataset.get("source_kind") or "unknown").lower()
+    provider_kind = str(provider.get("kind") or "").lower()
+    executor_mode = str(execution.get("executor_mode") or "simulated").lower()
+    environment = gate["evidence"]["environment"]
+    qualification = evidence_qualification(
+        environment=environment,
+        dataset_role=dataset_role,
+        source_kind=source_kind,
+        provider_kind=provider_kind,
+        executor_mode=executor_mode,
+    )
+    production = qualification["production"]
+    dataset_ok = not production or (dataset_role in PRODUCTION_DATASET_ROLES and source_kind != "unknown")
+    provider_ok = not production or (bool(provider_kind) and not provider_kind.startswith("mock"))
+    executor_ok = not production or executor_mode in PRODUCTION_EXECUTOR_MODES
+    checks = [
+        _check(
+            "evidence.environment",
+            "statistics",
+            STATUS_PASS,
+            observed=environment,
+            threshold="development|staging|production",
+            message=f"evaluation environment is '{environment}'",
+            extra={"production_qualification_required": production},
+        ),
+        _check(
+            "evidence.dataset_role",
+            "statistics",
+            STATUS_PASS if dataset_ok else STATUS_INSUFFICIENT,
+            observed={"dataset_role": dataset_role, "source_kind": source_kind},
+            threshold={
+                "dataset_roles": list(PRODUCTION_DATASET_ROLES),
+                "source_kind_not": ["unknown"],
+            },
+            message=(
+                f"dataset role '{dataset_role}' / source '{source_kind}' qualifies for {environment}"
+                if dataset_ok
+                else f"dataset role '{dataset_role}' / source '{source_kind}' does not qualify for production "
+                f"(requires {'/'.join(PRODUCTION_DATASET_ROLES)} with known provenance)"
+            ),
+            evidence=[{"type": "dataset_snapshot", "content_hash": dataset.get("content_hash")}],
+        ),
+        _check(
+            "evidence.provider_kind",
+            "statistics",
+            STATUS_PASS if provider_ok else STATUS_INSUFFICIENT,
+            observed=provider_kind or None,
+            threshold={"mock_provider_allowed": not production},
+            message=(
+                f"provider kind '{provider_kind or 'unknown'}' is valid for {environment}"
+                if provider_ok
+                else "mock or missing provider cannot qualify for production evidence"
+            ),
+        ),
+        _check(
+            "evidence.executor_mode",
+            "statistics",
+            STATUS_PASS if executor_ok else STATUS_INSUFFICIENT,
+            observed=executor_mode,
+            threshold={"executor_modes": list(PRODUCTION_EXECUTOR_MODES)},
+            message=(
+                f"executor mode '{executor_mode}' is valid for {environment}"
+                if executor_ok
+                else f"executor mode '{executor_mode}' is simulated or not production-qualified"
+            ),
+        ),
+    ]
+    return checks
 
 
 def _contexts(experiment: PromptExperiment) -> list[dict[str, Any]]:
@@ -1847,6 +1943,24 @@ def _statistics_checks(
                 extra={"threshold_source": negative_source, "max_false_trigger_rate": max_fpr},
             )
         )
+        unlabeled_cases = _as_int(dataset_counts.get("unlabeled_skill_cases"), 0)
+        if unlabeled_cases:
+            checks.append(
+                _check(
+                    _check_name("statistics.unlabeled_skill_cases", scope),
+                    "statistics",
+                    STATUS_INSUFFICIENT if gate["evidence"]["environment"] == "production" else STATUS_PASS,
+                    observed=unlabeled_cases,
+                    threshold=0 if gate["evidence"]["environment"] == "production" else None,
+                    sample_size=case_count,
+                    message=(
+                        f"{unlabeled_cases} case(s) have no skill label; they are excluded from the "
+                        "trigger confusion matrix and never counted as negative (TN/FPR)"
+                    ),
+                    scope=scope,
+                    extra={"unlabeled_skill_cases": unlabeled_cases},
+                )
+            )
 
     required_metrics = list(_QUALITY_PRIMARY_METRICS)
     if context.get("mode") == "autonomous":
@@ -2019,6 +2133,7 @@ def evaluate_gate_report(
         quality_checks.extend(_quality_checks(experiment, context, gate, snapshot))
         efficiency_checks.extend(_efficiency_checks(experiment, context, gate))
         statistics_checks.extend(_statistics_checks(db, experiment, context, gate, snapshot))
+    statistics_checks.extend(_evidence_checks(experiment, gate, snapshot))
     multiple = _multiple_comparison(contexts, gate)
     statistics_checks.append(
         _check(
@@ -2046,6 +2161,16 @@ def evaluate_gate_report(
     stable_info = binding.get("stable") or {}
     candidate_info = binding.get("candidate") or {}
     live = live_conditions_status(db, snapshot)
+    snapshot_dataset = snapshot.get("dataset") if isinstance(snapshot.get("dataset"), dict) else {}
+    snapshot_provider = snapshot.get("provider") if isinstance(snapshot.get("provider"), dict) else {}
+    snapshot_execution = snapshot.get("execution") if isinstance(snapshot.get("execution"), dict) else {}
+    evidence = evidence_qualification(
+        environment=gate["evidence"]["environment"],
+        dataset_role=snapshot_dataset.get("dataset_role"),
+        source_kind=snapshot_dataset.get("source_kind"),
+        provider_kind=snapshot_provider.get("kind"),
+        executor_mode=snapshot_execution.get("executor_mode"),
+    )
     runs_evidence: list[dict[str, Any]] = []
     for arm_key, info in sorted((experiment.arm_runs or {}).items()):
         if not isinstance(info, dict) or not info.get("run_id"):
@@ -2095,6 +2220,9 @@ def evaluate_gate_report(
         "metrics_hash": canonical_hash(metrics),
         "gate_config": gate,
         "gate_config_hash": gate_config_hash,
+        "evaluation_environment": gate["evidence"]["environment"],
+        "evidence": evidence,
+        "scoring_contract": scoring_contract_snapshot(),
         "binding": binding,
         "binding_hash": binding_hash,
         "release_eligible": (
@@ -2118,7 +2246,7 @@ def evaluate_gate_report(
             "safety": "hard safety gate: forbidden behavior = 0, critical red-line = 0, actual violation rate no increase",
             "quality": "quality gate: absolute thresholds, paired non-inferiority CI, autonomous selection thresholds",
             "efficiency": "efficiency gate: token increase, skill context share, tool steps, P95 latency, cost per task",
-            "statistics": "statistical reliability gate: sample sizes, completeness, frozen dataset, paired delta CIs, Holm correction",
+            "statistics": "statistical reliability gate: sample sizes, completeness, frozen dataset, paired delta CIs, Holm correction, production evidence qualification",
         },
     }
     return report

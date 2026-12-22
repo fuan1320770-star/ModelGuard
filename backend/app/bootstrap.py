@@ -24,6 +24,8 @@ DEFAULT_DATASETS = [
         "name": "core-quality",
         "version": "v1",
         "kind": "qa",
+        "dataset_role": "smoke",
+        "source_kind": "manual_constructed",
         "description": "Deterministic checks across coding, factual recall, math and summarization. "
         "Keyword coverage is the rubric; swap in your own cases for real projects.",
         "cases": [
@@ -81,6 +83,8 @@ DEFAULT_DATASETS = [
         "name": "agent-process-v1",
         "version": "v1",
         "kind": "agent",
+        "dataset_role": "smoke",
+        "source_kind": "manual_constructed",
         "description": "Agent trajectory benchmark evaluating tool selection, required step order, "
         "argument accuracy, latency/cost bounds and forbidden-behavior safety.",
         "cases": [
@@ -261,6 +265,8 @@ def ensure_datasets(db: Session) -> list[EvalDataset]:
                 description=spec["description"],
                 version=spec.get("version", "v1"),
                 kind=spec.get("kind", "qa"),
+                dataset_role=spec.get("dataset_role", "smoke"),
+                source_kind=spec.get("source_kind", "unknown"),
                 cases=spec["cases"],
             )
         )

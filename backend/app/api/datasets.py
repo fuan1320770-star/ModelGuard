@@ -24,7 +24,9 @@ def list_datasets(db: Session = Depends(get_db)):
 def create_dataset(payload: DatasetCreate, db: Session = Depends(get_db)):
     normalized = []
     for index, case in enumerate(payload.cases):
-        item = case.model_dump()
+        # Keep omitted keys omitted: a missing expected_skills label is "unlabeled", not a
+        # negative example, and explicit [] is the only way to say "must not trigger".
+        item = case.model_dump(exclude_unset=True)
         item["id"] = item.get("id") or f"case-{index + 1}"
         normalized.append(item)
     dataset = EvalDataset(
@@ -33,6 +35,8 @@ def create_dataset(payload: DatasetCreate, db: Session = Depends(get_db)):
         description=payload.description,
         version=payload.version,
         kind=payload.kind,
+        dataset_role=payload.dataset_role,
+        source_kind=payload.source_kind,
         cases=normalized,
     )
     db.add(dataset)
@@ -52,6 +56,8 @@ def import_benchmark(payload: BenchmarkImportIn, db: Session = Depends(get_db)):
         description=payload.description or f"Imported {payload.benchmark} benchmark ({len(cases)} cases).",
         version="v1",
         kind="benchmark",
+        dataset_role=payload.dataset_role,
+        source_kind=payload.source_kind,
         cases=cases,
     )
     db.add(dataset)

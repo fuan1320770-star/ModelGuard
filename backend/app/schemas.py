@@ -94,11 +94,24 @@ class EvalCaseIn(BaseModel):
     tool_call_labels: list[dict[str, Any]] = Field(default_factory=list)
 
 
+DatasetRole = Literal["smoke", "public_benchmark", "replay_candidate", "golden", "regression", "challenge"]
+DatasetSourceKind = Literal[
+    "production",
+    "public_real_issue",
+    "public_simulated",
+    "synthetic",
+    "manual_constructed",
+    "unknown",
+]
+
+
 class DatasetCreate(BaseModel):
     name: str = Field(min_length=2, max_length=160)
     description: str = ""
     version: str = Field(default="v1", max_length=32)
     kind: Literal["qa", "agent", "benchmark"] = "qa"
+    dataset_role: DatasetRole = "smoke"
+    source_kind: DatasetSourceKind = "unknown"
     cases: list[EvalCaseIn] = Field(min_length=1)
 
     @field_validator("cases")
@@ -113,6 +126,8 @@ class BenchmarkImportIn(BaseModel):
     name: str = Field(min_length=2, max_length=160)
     benchmark: Literal["agentbench", "bfcl", "tau-bench", "custom"] = "agentbench"
     description: str = ""
+    dataset_role: DatasetRole = "public_benchmark"
+    source_kind: DatasetSourceKind = "public_simulated"
     payload: Any  # JSONL text or JSON list of benchmark items
 
 
