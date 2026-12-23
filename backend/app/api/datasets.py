@@ -33,6 +33,7 @@ from ..services.dataset_governance import (
     revision_public,
 )
 from ..services.eval_service import evolve_dataset_from_failure, parse_benchmark_items
+from ..services.golden_dataset import anchor_case_ids, anchor_trend, revision_report
 from .deps import get_db
 
 router = APIRouter(prefix="/api/datasets", tags=["datasets"])
@@ -258,6 +259,38 @@ def get_dataset_revision(dataset_id: str, revision_id: str, db: Session = Depend
         for review in reviews
     ]
     return body
+
+
+@router.get("/{dataset_id}/revisions/{revision_id}/report")
+def get_dataset_revision_report(dataset_id: str, revision_id: str, db: Session = Depends(get_db)):
+    """G.3 audit report: provenance registry, review ledger, sample coverage and Golden readiness."""
+    dataset = db.get(EvalDataset, dataset_id)
+    if dataset is None:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    try:
+        revision = get_revision(db, dataset, revision_id)
+    except DatasetGovernanceNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return revision_report(db, dataset, revision)
+
+
+@router.get("/{dataset_id}/anchor-trend")
+def get_dataset_anchor_trend(
+    dataset_id: str,
+    case_ids: str | None = None,
+    limit: int = 20,
+    db: Session = Depends(get_db),
+):
+    """Trend of fixed anchor cases across recent completed runs (drift signal)."""
+    dataset = db.get(EvalDataset, dataset_id)
+    if dataset is None:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    if case_ids:
+        selected = [item.strip() for item in case_ids.split(",") if item.strip()]
+    else:
+        revision = approved_revision(db, dataset) or current_revision(db, dataset)
+        selected = anchor_case_ids(dataset, revision)
+    return anchor_trend(db, dataset, selected, limit=max(1, min(int(limit), 100)))
 
 
 @router.post("/{dataset_id}/revisions/{revision_id}/review", status_code=201)

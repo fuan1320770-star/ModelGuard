@@ -97,6 +97,12 @@ class EvalCaseIn(BaseModel):
     group_key: str | None = Field(default=None, max_length=120)
     source_kind: str | None = Field(default=None, max_length=30)
     source_task_id: str | None = Field(default=None, max_length=120)
+    # G.3 curation metadata: risk, authorization/redaction status, anchor flag.
+    risk_level: Literal["low", "medium", "high", "critical"] | None = None
+    authorization: str | None = Field(default=None, max_length=60)
+    redaction_status: str | None = Field(default=None, max_length=40)
+    anchor: bool = False
+    collected_at: str | None = Field(default=None, max_length=40)
     observed_output: str | None = None
 
 

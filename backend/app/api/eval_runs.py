@@ -10,6 +10,7 @@ from ..models import EvalDataset, EvalResult, EvalRun, EvalTrialResult, Job, Pro
 from ..schemas import EvalHumanReviewIn, EvalRunCreate
 from ..serializers import dataset_public, eval_result_public, eval_run_public, eval_trial_result_public
 from ..services.eval_service import review_eval_result
+from ..services.golden_dataset import per_task_report
 from ..services.jobs import cancel_job, enqueue_job, run_job_inline
 from ..services.scoring_contract import SCORING_CONTRACT_VERSION
 from .deps import get_db, get_runtime_settings
@@ -93,6 +94,15 @@ def get_run(run_id: str, db: Session = Depends(get_db)):
     data["results"] = [eval_result_public(result) for result in results]
     data["trial_details"] = [eval_trial_result_public(row) for row in trial_rows]
     return data
+
+
+@router.get("/{run_id}/task-report")
+def get_run_task_report(run_id: str, db: Session = Depends(get_db)):
+    """G.3 per-task acceptance report: Verdict, reasons, failed assertions and evidence per case."""
+    run = db.get(EvalRun, run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Evaluation run not found")
+    return per_task_report(db, run)
 
 
 @router.get("/{run_id}/compare/{other_id}")

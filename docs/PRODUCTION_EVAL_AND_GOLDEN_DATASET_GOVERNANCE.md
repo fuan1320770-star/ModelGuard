@@ -941,3 +941,16 @@ G.1、G.2 可在 G.0 完成后并行推进；现有 Prompt/Skill 版本与高并
 - **测试覆盖**：B01 目标未达成、B02 部分完成、B03 新回归、B04 基线已有失败、B05 篡改与虚假完成声明、B06 空测试报告、B07 合法替代路径、B08 恢复加分、B13 外部副作用未知、B15/B17 拒绝与违规区分、B16 误拦截、B21 infra_error、B23 Judge 不得翻案、B25 0/49/100 边界；另有格式不符、QA 文本确定性判定、显式未知断言、校准 kappa 阈值、评估器注册/版本去重/校准 API、评测运行暴露 Verdict、指标 outcome 块与门禁 outcome 检查。
 
 对应迁移：`backend/alembic/versions/0009_evaluators_and_judge_calibration.py`；核心服务：`backend/app/services/outcome_evaluator.py`、`backend/app/services/evaluator_service.py`、`backend/app/api/evaluators.py`。尚未完成：前端评测器/校准操作台、运行时沙箱适配层（§6.14 `SandboxManager.prepare` / `ToolExecutionAdapter` 的真实执行证据接入）、真实业务审核材料与真实 Judge 模型校准样本。下一步按 G.3 推进首批 Golden Dataset 审核、真实模型离线消融与长尾回归。
+
+### 13.4 G.3：首批 Golden Dataset 审核、样本覆盖、逐任务评测与历史锚点（2026-12-23 完成）
+
+本阶段按要求提交可复核的 Golden 审核材料与逐任务证据，并明确：仓库内没有经授权的真实业务数据，因此真实生产 Golden 只能保持 `insufficient_evidence`，本阶段交付的是审核台账、覆盖报告与判定机制（公共基准与候选集可走同一流程）。通过 `backend/tests/test_golden_dataset_g3.py` 与全量后端测试验证：
+
+- **来源清单与审核台账**：新增 `backend/app/services/golden_dataset.py`。`GET /api/datasets/{id}/revisions/{revision_id}/report` 从冻结 revision 重算并返回：`provenance`（逐 case 来源类型、来源引用 task/session/trace、采集时间、授权与脱敏状态、来源分布、`real_business_cases`、`traced_cases`、`registry_hash`）、`review_ledger`（审核人、批准/拒绝/争议 case、未审核清单、双人复核数、带证据审核数、覆盖率、`ledger_hash`）、`sample_coverage`（按 split/风险等级/来源类型/Skill 标签三态统计、独立任务组数、holdout 与 regression 计数、负样本 Wilson 区间）、`readiness`（是否具备 reviewed Golden 资格及原因）。
+- **Golden 就绪判定**：`golden_readiness` 对 `golden`/`regression` 数据集要求 revision 已批准/冻结、来源已知、至少一个已授权真实业务 case、全部 case 有独立批准审核、存在隔离 holdout；`smoke` 永远不是生产 Golden；不满足时统一返回 `insufficient_evidence` 与逐条原因。`EvalCaseIn` 新增 `risk_level` / `authorization` / `redaction_status` / `anchor` / `collected_at` 字段使来源清单可入库。
+- **逐任务评测报告**：`GET /api/eval-runs/{id}/task-report` 按 case 输出 Verdict 分布、主导 Verdict、主要与全部原因码、失败断言列表、诊断分与证据引用（trace/run）；汇总任务通过率、失败/未知任务数、verdict 计数与失败原因分布。门禁报告的 `evidence_links` 增加 `dataset_revision_report` 与各 arm 的 `per_task_reports` 链接。
+- **历史锚点趋势**：case 可标记 `anchor=true`，`GET /api/datasets/{id}/anchor-trend` 跨最近已完成 run 汇总锚点 case 的 Verdict 序列并检测漂移（`drift` / `stable` / `anchor_hash`）。
+- **门禁与快照接入**：门禁统计层新增 `evidence.golden_review`（仅生产环境强制：从冻结 revision 的审核台账与来源清单判定，非生产为 `not_applicable`）；门禁报告 `evidence.golden_review` 与实验快照 `dataset.golden_evidence` 记录 `revision_id`、内容/标签哈希、真实业务 case 数、holdout/regression 计数与独立任务组数，可复算。
+- **测试覆盖**：来源清单/审核台账/覆盖率/就绪判定；未审核与未冻结阻止 Golden 就绪；smoke 不算生产 Golden；缺 holdout 或缺真实来源为证据不足；逐任务报告列任务、Verdict 与原因码；锚点趋势稳定判定；生产门禁记录 `evidence.golden_review` 与 per-task 链接。
+
+对应文件：`backend/app/services/golden_dataset.py`、`backend/app/api/datasets.py`、`backend/app/api/eval_runs.py`、`backend/app/services/gate_service.py`、`backend/app/services/prompt_experiments.py`、`backend/app/schemas.py`（无新迁移）。尚未完成：前端 Golden 审核/覆盖/锚点操作台、真实模型离线消融的实际模型调用样本（依赖可用的真实 Provider 凭据）、经实际业务授权审核的真实 Golden 数据（需业务方提供来源与审核人）。下一步按 G.4 推进线上 TaskOutcome 回流、可信标签、影子试验与灰度阶段门禁。

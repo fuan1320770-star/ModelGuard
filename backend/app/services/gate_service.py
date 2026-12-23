@@ -13,6 +13,7 @@ from ..config import Settings
 from ..ids import new_id
 from ..models import (
     DatasetRevision,
+    EvalDataset,
     EvalTrialResult,
     EvaluatorCalibrationRun,
     EvaluatorRevision,
@@ -743,7 +744,77 @@ def _evidence_checks(
         ),
     ]
     checks.append(_judge_calibration_check(db, snapshot, environment))
+    checks.append(_golden_review_check(db, experiment, revision, snapshot, environment))
     return checks
+
+
+def _golden_review_check(
+    db: Session,
+    experiment: PromptExperiment,
+    revision: DatasetRevision | None,
+    snapshot: dict[str, Any],
+    environment: str,
+) -> dict[str, Any]:
+    """G.3: a production release must run against a reviewed, frozen Golden revision.
+
+    The check is derived from the frozen revision's own review ledger and
+    provenance registry, never from the dataset's mutable draft cases.  In
+    non-production environments it is informational and passes.
+    """
+    if str(environment).lower() != "production":
+        return _check(
+            "evidence.golden_review",
+            "statistics",
+            STATUS_NOT_APPLICABLE,
+            observed={"environment": environment},
+            threshold=None,
+            message="Golden review qualification is only enforced for production releases",
+            extra={"applicable": False},
+        )
+    dataset = db.get(EvalDataset, experiment.dataset_id)
+    if dataset is None or revision is None:
+        return _check(
+            "evidence.golden_review",
+            "statistics",
+            STATUS_INSUFFICIENT,
+            observed={"revision_id": None},
+            threshold={"required": "reviewed frozen Golden revision"},
+            message="production release requires a frozen Golden revision with an independent review ledger",
+            extra={"applicable": True},
+        )
+    from .golden_dataset import golden_readiness, review_ledger
+
+    ledger = review_ledger(db, revision)
+    readiness = golden_readiness(dataset, revision, ledger)
+    status = STATUS_PASS if readiness["qualified"] else STATUS_INSUFFICIENT
+    return _check(
+        "evidence.golden_review",
+        "statistics",
+        status,
+        observed={
+            "dataset_role": dataset.dataset_role,
+            "revision_id": revision.id,
+            "revision_status": revision.status,
+            "review_coverage": ledger.get("coverage"),
+            "reviewer_count": ledger.get("reviewer_count"),
+            "real_business_cases": readiness["real_business_cases"],
+            "holdout_cases": readiness["holdout_cases"],
+            "independent_task_groups": readiness["independent_task_groups"],
+        },
+        threshold={
+            "dataset_roles": list(PRODUCTION_DATASET_ROLES),
+            "review_coverage": 1.0,
+            "holdout_cases": ">0",
+            "real_business_cases": ">0",
+        },
+        message=(
+            "frozen revision carries a complete independent Golden review ledger"
+            if readiness["qualified"]
+            else "Golden review evidence is insufficient: " + "; ".join(readiness["reasons"])
+        ),
+        evidence=[{"type": "dataset_revision_report", "revision_id": revision.id}],
+        extra={"applicable": True, "reasons": readiness["reasons"], "readiness": readiness},
+    )
 
 
 def _judge_calibration_check(db: Session, snapshot: dict[str, Any], environment: str) -> dict[str, Any]:
@@ -2466,6 +2537,14 @@ def evaluate_gate_report(
         binding.id
         for binding in active_bindings(db, experiment.asset_id, revision.id if revision is not None else None)
     ]
+    dataset_row = db.get(EvalDataset, experiment.dataset_id)
+    if revision is not None and dataset_row is not None:
+        from .golden_dataset import gold_evidence_snapshot, review_ledger
+
+        evidence["golden_review"] = {
+            **gold_evidence_snapshot(dataset_row, revision),
+            "review_ledger": review_ledger(db, revision),
+        }
     runs_evidence: list[dict[str, Any]] = []
     for arm_key, info in sorted((experiment.arm_runs or {}).items()):
         if not isinstance(info, dict) or not info.get("run_id"):
@@ -2533,6 +2612,14 @@ def evaluate_gate_report(
             "snapshot": f"/api/prompt-experiments/{experiment.id}",
             "runs": runs_evidence,
             "dataset_content_hash": (snapshot.get("dataset") or {}).get("content_hash"),
+            "dataset_revision_report": (
+                f"/api/datasets/{experiment.dataset_id}/revisions/{revision.id}/report"
+                if revision is not None
+                else None
+            ),
+            "per_task_reports": [
+                {"arm": item["arm"], "url": f"/api/eval-runs/{item['run_id']}/task-report"} for item in runs_evidence
+            ],
         },
         "generated_at": iso(utcnow()),
         "created_by": created_by,

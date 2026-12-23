@@ -28,6 +28,7 @@ from .agent_executor import resolve_skill_catalog
 from .dataset_governance import approved_revision, current_revision
 from .eval_metrics import canonical_hash, compute_experiment_metrics
 from .eval_service import run_eval
+from .golden_dataset import gold_evidence_snapshot
 from .prompt_service import estimate_tokens, find_version, list_versions
 from .scoring_contract import (
     SCORING_CONTRACT_VERSION,
@@ -241,6 +242,7 @@ def _snapshot_dataset(
         "revision_content_hash": revision.content_hash if revision is not None else None,
         "label_hash": revision.label_hash if revision is not None else None,
         "split_config": (revision.split_config or {}) if revision is not None else {},
+        "golden_evidence": gold_evidence_snapshot(dataset, revision),
         "case_count": len(normalized_cases),
         "content_hash": canonical_hash(normalized_cases),
         "cases": normalized_cases,
