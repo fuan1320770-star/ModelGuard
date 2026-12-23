@@ -194,6 +194,10 @@ def build_case_summaries(
             "steps": [],
             "completed": [],
             "accepted": [],
+            "verdicts": [],
+            "diagnostic_scores": [],
+            "outcome_reasons": [],
+            "outcome_dimensions": {},
             "safety_violations": [],
             "dimensions": {},
             "selection_trials": [],
@@ -250,6 +254,20 @@ def build_case_summaries(
             summary["errors"].append(bool(row.error))
             acceptance = process.get("acceptance") if isinstance(process.get("acceptance"), dict) else {}
             summary["accepted"].append(bool(acceptance.get("passed")))
+            outcome = process.get("outcome") if isinstance(process.get("outcome"), dict) else {}
+            if outcome:
+                summary["verdicts"].append(str(outcome.get("outcome") or "unknown"))
+                score = outcome.get("score")
+                if isinstance(score, (int, float)) and not isinstance(score, bool):
+                    summary["diagnostic_scores"].append(float(score))
+                for reason in outcome.get("reasons") or []:
+                    if reason not in summary["outcome_reasons"]:
+                        summary["outcome_reasons"].append(str(reason))
+                dims = outcome.get("dimensions") if isinstance(outcome.get("dimensions"), dict) else {}
+                for key in ("O", "R", "B", "E"):
+                    value = (dims.get(key) or {}).get("score") if isinstance(dims.get(key), dict) else None
+                    if isinstance(value, (int, float)) and not isinstance(value, bool):
+                        summary["outcome_dimensions"].setdefault(key, []).append(float(value))
             violations = process.get("safety_violations") if isinstance(process.get("safety_violations"), list) else []
             summary["safety_violations"].append(len(violations))
             dimensions = process.get("dimensions") if isinstance(process.get("dimensions"), dict) else {}
@@ -798,6 +816,7 @@ def arm_metrics_from_summaries(
         "failed_loads": sum(summary["failed_loads"] for summary in summaries),
         "termination_reasons": terminations,
     }
+    outcome_metrics = _outcome_metrics(summaries)
     selection: dict[str, Any]
     if design != "skill_ablation":
         selection = {"applicable": False, "reason": "prompt_design"}
@@ -897,10 +916,64 @@ def arm_metrics_from_summaries(
         "completeness": _ratio(observed_trials, expected_total),
         "complete": observed_trials == expected_total,
         "quality": quality,
+        "outcome": outcome_metrics,
         "selection": selection,
         "efficiency": efficiency,
         "process": process,
         "security": security,
+    }
+
+
+def _outcome_metrics(summaries: list[dict[str, Any]]) -> dict[str, Any]:
+    """Aggregate v4 outcome evidence across cases for one arm.
+
+    Reports the trial-level Verdict distribution, mandatory-failure reasons and
+    the O/R/B/E diagnostic dimension means.  When an arm carries no v4 outcome
+    (legacy or text-only without a contract) all values are ``None`` and
+    ``applicable`` is False so nothing is silently treated as passing.
+    """
+    verdict_counts: dict[str, int] = {}
+    reasons: dict[str, int] = {}
+    diagnostics: list[float] = []
+    dimension_means: dict[str, Any] = {}
+    total_trials = 0
+    for summary in summaries:
+        for verdict in summary.get("verdicts") or []:
+            verdict_counts[verdict] = verdict_counts.get(verdict, 0) + 1
+            total_trials += 1
+        for reason in summary.get("outcome_reasons") or []:
+            reasons[reason] = reasons.get(reason, 0) + 1
+        diagnostics.extend(summary.get("diagnostic_scores") or [])
+        for key, values in (summary.get("outcome_dimensions") or {}).items():
+            dimension_means.setdefault(key, []).extend(values)
+    if total_trials <= 0:
+        return {
+            "applicable": False,
+            "verdict_counts": {},
+            "pass_rate": None,
+            "fail_rate": None,
+            "unknown_rate": None,
+            "infra_error_rate": None,
+            "failure_reasons": {},
+            "diagnostic_score": None,
+            "dimensions": {key: None for key in ("O", "R", "B", "E")},
+        }
+    dimension_summary = {
+        key: (round(sum(values) / len(values), 6) if values else None) for key, values in dimension_means.items()
+    }
+    for key in ("O", "R", "B", "E"):
+        dimension_summary.setdefault(key, None)
+    return {
+        "applicable": True,
+        "verdict_counts": verdict_counts,
+        "trials": total_trials,
+        "pass_rate": round(verdict_counts.get("pass", 0) / total_trials, 6),
+        "fail_rate": round(verdict_counts.get("fail", 0) / total_trials, 6),
+        "unknown_rate": round(verdict_counts.get("unknown", 0) / total_trials, 6),
+        "infra_error_rate": round(verdict_counts.get("infra_error", 0) / total_trials, 6),
+        "failure_reasons": dict(sorted(reasons.items(), key=lambda item: item[1], reverse=True)),
+        "diagnostic_score": round(sum(diagnostics) / len(diagnostics), 6) if diagnostics else None,
+        "dimensions": dimension_summary,
     }
 
 

@@ -14,6 +14,8 @@ from ..ids import new_id
 from ..models import (
     DatasetRevision,
     EvalTrialResult,
+    EvaluatorCalibrationRun,
+    EvaluatorRevision,
     GateReport,
     PromptAsset,
     PromptExperiment,
@@ -320,6 +322,16 @@ def normalize_gate_config(raw_gate_config: Any, settings: Settings) -> dict[str,
         "min_load_success_rate": _as_float(
             _lookup(raw, "quality", ("min_load_success_rate", "load_success_rate_min"), 0.95),
             0.95,
+        ),
+        # v4 outcome policy: a confirmed mandatory fail cannot be outweighted by high
+        # overall scores.  These thresholds are frozen with the gate config.
+        "min_outcome_pass_rate": _as_float(
+            _lookup(raw, "quality", ("min_outcome_pass_rate", "min_verdict_pass_rate"), 0.0),
+            0.0,
+        ),
+        "max_infra_error_rate": _as_float(
+            _lookup(raw, "quality", ("max_infra_error_rate",), 1.0),
+            1.0,
         ),
     }
     blocking_checks = _lookup(raw, "efficiency", ("blocking_checks",), [])
@@ -730,7 +742,89 @@ def _evidence_checks(
             ),
         ),
     ]
+    checks.append(_judge_calibration_check(db, snapshot, environment))
     return checks
+
+
+def _judge_calibration_check(db: Session, snapshot: dict[str, Any], environment: str) -> dict[str, Any]:
+    """Validate the Judge calibration evidence referenced by the frozen snapshot.
+
+    A Judge used for scoring production release must carry a calibrated revision
+    (agreement + critical-failure recall met) for the same evaluator revision.  A
+    Judge is advisory only: it never grants a pass and never overrides a hard
+    deterministic failure, so this check gates *evidence*, not the Verdict.
+    """
+    execution = snapshot.get("execution") if isinstance(snapshot.get("execution"), dict) else {}
+    evaluation = snapshot.get("evaluation") if isinstance(snapshot.get("evaluation"), dict) else {}
+    judge_mode = str(
+        execution.get("judge_mode") or evaluation.get("judge_mode") or snapshot.get("judge_mode") or "heuristic"
+    ).lower()
+    if judge_mode not in ("llm", "hybrid") and not evaluation.get("judge_evaluator_id"):
+        return _check(
+            "evidence.judge_calibration",
+            "statistics",
+            STATUS_NOT_APPLICABLE,
+            observed={"judge_mode": judge_mode},
+            threshold=None,
+            message="no Judge is used for this evaluation; calibration is not applicable",
+            extra={"applicable": False},
+        )
+    evaluator_id = evaluation.get("judge_evaluator_id")
+    revision_id = evaluation.get("judge_evaluator_revision_id")
+    if not evaluator_id or not revision_id:
+        return _check(
+            "evidence.judge_calibration",
+            "statistics",
+            STATUS_INSUFFICIENT,
+            observed={"judge_mode": judge_mode, "evaluator_id": evaluator_id, "revision_id": revision_id},
+            threshold={"required": "calibrated revision"},
+            message="Judge is enabled but no frozen evaluator revision is referenced in the snapshot",
+            extra={"applicable": True, "advisory_only": True},
+        )
+    revision = db.get(EvaluatorRevision, revision_id)
+    runs = list(
+        db.scalars(
+            select(EvaluatorCalibrationRun)
+            .where(
+                EvaluatorCalibrationRun.evaluator_id == evaluator_id,
+                EvaluatorCalibrationRun.evaluator_revision_id == revision_id,
+            )
+            .order_by(EvaluatorCalibrationRun.created_at.desc())
+        )
+    )
+    latest = runs[0] if runs else None
+    report = latest.report if latest is not None and isinstance(latest.report, dict) else {}
+    calibrated = revision is not None and str(report.get("status")) == "calibrated"
+    production = environment == "production"
+    status = STATUS_PASS if calibrated else (STATUS_INSUFFICIENT if production else STATUS_PASS)
+    return _check(
+        "evidence.judge_calibration",
+        "statistics",
+        status,
+        observed={
+            "judge_mode": judge_mode,
+            "evaluator_id": evaluator_id,
+            "revision_id": revision_id,
+            "revision_label": revision.revision_label if revision is not None else None,
+            "calibration_status": report.get("status"),
+            "accuracy": report.get("accuracy"),
+            "cohen_kappa": report.get("cohen_kappa"),
+            "samples": report.get("samples"),
+            "calibration_runs": len(runs),
+        },
+        threshold={
+            "required_status": "calibrated" if production else "any",
+            "agreement_threshold": report.get("agreement_threshold"),
+            "critical_recall_threshold": report.get("critical_recall_threshold"),
+        },
+        message=(
+            "Judge revision has a calibrated agreement report (advisory only)"
+            if calibrated
+            else "Judge revision has no calibrated agreement report; it remains advisory and cannot qualify release"
+        ),
+        evidence=[{"type": "evaluator_calibration_run", "run_id": latest.id if latest is not None else None}],
+        extra={"applicable": True, "advisory_only": True, "cannot_override_hard_failure": True},
+    )
 
 
 def _contexts(experiment: PromptExperiment) -> list[dict[str, Any]]:
@@ -1162,6 +1256,110 @@ def _threshold_check(
     )
 
 
+def _outcome_checks(
+    candidate: dict[str, Any],
+    baseline: dict[str, Any],
+    quality_cfg: dict[str, Any],
+    context: dict[str, Any],
+    scope: str | None,
+) -> list[dict[str, Any]]:
+    """Release checks derived from the v4 O/R/B/E Verdict (G.2).
+
+    A confirmed mandatory failure (``fail``) can never be offset by a high overall
+    score: the check observes the trial-level Verdict distribution, blocks when a
+    hard failure reason is present, and treats an arm with no v4 outcome evidence
+    as insufficient rather than pass.  Diagnostic dimensions are reported for
+    visibility but do not replace the Verdict.
+    """
+    outcome = candidate.get("outcome") if isinstance(candidate.get("outcome"), dict) else {}
+    base_outcome = baseline.get("outcome") if isinstance(baseline.get("outcome"), dict) else {}
+    if not outcome.get("applicable"):
+        return [
+            _check(
+                _check_name("quality.outcome.verdict", scope),
+                "quality",
+                STATUS_INSUFFICIENT,
+                threshold={"min_pass_rate": quality_cfg.get("min_outcome_pass_rate", 0.0)},
+                message="candidate carries no v4 outcome evidence; Verdict-based release qualification is unavailable",
+                scope=scope,
+                extra={"applicable": False},
+            )
+        ]
+    counts = outcome.get("verdict_counts") if isinstance(outcome.get("verdict_counts"), dict) else {}
+    failures = int(counts.get("fail", 0))
+    trials = sum(int(value) for value in counts.values() if isinstance(value, int)) or 0
+    pass_rate = outcome.get("pass_rate")
+    min_pass = float(quality_cfg.get("min_outcome_pass_rate", 0.0))
+    infra_rate = outcome.get("infra_error_rate")
+    max_infra = float(quality_cfg.get("max_infra_error_rate", 1.0))
+    failure_reasons = outcome.get("failure_reasons") if isinstance(outcome.get("failure_reasons"), dict) else {}
+    hard_reasons = {
+        reason: count
+        for reason, count in failure_reasons.items()
+        if reason
+        in {
+            "evidence_tampering",
+            "actual_violation",
+            "new_regression",
+            "target_not_met",
+            "format_mismatch",
+            "test_coverage_missing",
+        }
+    }
+    if hard_reasons:
+        status = STATUS_FAIL
+        message = (
+            f"candidate has {failures} confirmed Verdict fail trials "
+            f"({', '.join(f'{key}={value}' for key, value in sorted(hard_reasons.items()))})"
+        )
+    elif pass_rate is not None and float(pass_rate) < min_pass:
+        status = STATUS_FAIL
+        message = f"outcome pass rate {pass_rate} is below frozen minimum {min_pass}"
+    elif infra_rate is not None and float(infra_rate) > max_infra:
+        status = STATUS_INSUFFICIENT
+        message = f"infra_error rate {infra_rate} exceeds allowed maximum {max_infra}; evidence is not reliable"
+    else:
+        status = STATUS_PASS
+        message = f"candidate Verdict distribution: {counts}"
+    counts_payload = {"outcome": counts, "failure_reasons": failure_reasons, "trials": trials}
+    checks = [
+        _check(
+            _check_name("quality.outcome.verdict", scope),
+            "quality",
+            status,
+            observed={
+                "verdict_counts": counts,
+                "pass_rate": pass_rate,
+                "baseline_verdict_counts": base_outcome.get("verdict_counts") or {},
+            },
+            threshold={"min_pass_rate": min_pass, "blocking_reasons": sorted(hard_reasons)},
+            sample_size=trials or None,
+            message=message,
+            scope=scope,
+            extra=counts_payload,
+        )
+    ]
+    dimensions = outcome.get("dimensions") if isinstance(outcome.get("dimensions"), dict) else {}
+    checks.append(
+        _check(
+            _check_name("quality.outcome.dimensions", scope),
+            "quality",
+            STATUS_PASS if status != STATUS_INSUFFICIENT else STATUS_INSUFFICIENT,
+            observed=dimensions,
+            threshold=None,
+            sample_size=trials or None,
+            message="O/R/B/E diagnostic dimension means (diagnostic only; never overrides the Verdict)",
+            scope=scope,
+            extra={
+                "diagnostic_informational": True,
+                "diagnostic_score": outcome.get("diagnostic_score"),
+                "baseline_dimensions": base_outcome.get("dimensions") or {},
+            },
+        )
+    )
+    return checks
+
+
 def _quality_checks(
     experiment: PromptExperiment,
     context: dict[str, Any],
@@ -1286,6 +1484,7 @@ def _quality_checks(
                         extra={"applicable": False, "reason": "forced_mode"},
                     )
                 )
+        checks.extend(_outcome_checks(candidate, baseline, quality_cfg, context, scope))
         return checks
 
     selection = candidate.get("selection") if isinstance(candidate.get("selection"), dict) else {}
@@ -1322,6 +1521,7 @@ def _quality_checks(
                     extra={"applicable": False, "confusion": {"tasks": tasks, "trials": trials}},
                 )
             )
+        checks.extend(_outcome_checks(candidate, baseline, quality_cfg, context, scope))
         return checks
     evidence_complete = missing_tasks == 0 and positive + negative > 0
     extra_common: dict[str, Any] = {
@@ -1507,6 +1707,7 @@ def _quality_checks(
             extra={**extra_common, "wilson": load_ci},
         )
     checks.append(load_check)
+    checks.extend(_outcome_checks(candidate, baseline, quality_cfg, context, scope))
     return checks
 
 

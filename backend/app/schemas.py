@@ -530,3 +530,43 @@ class AblationEvalIn(BaseModel):
     executor_mode: Literal["simulated", "sandbox"] | None = None
     gate_config: dict[str, Any] = Field(default_factory=dict)
     created_by: str = Field(default="", max_length=120)
+
+
+class EvaluatorCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    kind: Literal["deterministic", "human_rubric", "llm_judge", "security_oracle", "composite"] = "deterministic"
+    description: str = Field(default="", max_length=4000)
+    application_id: str = Field(default="", max_length=80)
+    created_by: str = Field(default="", max_length=120)
+    # Optional first revision; created when any behaviour-affecting field is provided.
+    system_prompt: str = ""
+    rubric: list[dict[str, Any]] = Field(default_factory=list)
+    output_schema: dict[str, Any] = Field(default_factory=dict)
+    model: str | None = Field(default=None, max_length=160)
+    provider_id: str | None = Field(default=None, max_length=32)
+    temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+    input_mapping: dict[str, Any] = Field(default_factory=dict)
+    calibration: dict[str, Any] = Field(default_factory=dict)
+    revision_label: str = Field(default="", max_length=60)
+
+
+class EvaluatorRevisionIn(BaseModel):
+    system_prompt: str = ""
+    rubric: list[dict[str, Any]] = Field(default_factory=list)
+    output_schema: dict[str, Any] = Field(default_factory=dict)
+    model: str | None = Field(default=None, max_length=160)
+    provider_id: str | None = Field(default=None, max_length=32)
+    temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+    input_mapping: dict[str, Any] = Field(default_factory=dict)
+    calibration: dict[str, Any] = Field(default_factory=dict)
+    revision_label: str = Field(default="", max_length=60)
+    created_by: str = Field(default="", max_length=120)
+
+
+class EvaluatorCalibrationIn(BaseModel):
+    revision_id: str | None = Field(default=None, max_length=32)
+    evaluator_revision: str | None = Field(default=None, max_length=60)
+    samples: list[dict[str, Any]] = Field(default_factory=list)
+    min_samples: int | None = Field(default=None, ge=1, le=500)
+    agreement_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
+    created_by: str = Field(default="", max_length=120)

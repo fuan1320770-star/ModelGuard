@@ -234,7 +234,14 @@ def prompt_experiment_public(
     return data
 
 
+def _outcome_summary(result: EvalResult) -> dict[str, Any] | None:
+    process = result.process_metrics if isinstance(result.process_metrics, dict) else {}
+    outcome = process.get("outcome")
+    return outcome if isinstance(outcome, dict) else None
+
+
 def eval_result_public(result: EvalResult) -> dict[str, Any]:
+    outcome = _outcome_summary(result)
     return {
         "id": result.id,
         "case_id": result.case_id,
@@ -247,6 +254,17 @@ def eval_result_public(result: EvalResult) -> dict[str, Any]:
         "trial_results": result.trial_results or [],
         "score": result.score,
         "passed": result.passed,
+        "verdict": outcome.get("verdict") if outcome else None,
+        "diagnostic_score": outcome.get("diagnostic_score") if outcome else None,
+        "outcome_reasons": outcome.get("reasons") if outcome else [],
+        "primary_reason": (
+            outcome.get("primary_reason")
+            if outcome
+            else next(
+                (item.get("primary_reason") for item in result.trial_results or [] if item.get("primary_reason")),
+                None,
+            )
+        ),
         "human_verdict": result.human_verdict,
         "human_note": result.human_note,
         "latency_ms": result.latency_ms,
@@ -708,7 +726,9 @@ def skill_event_public(event: Any) -> dict[str, Any]:
 
 
 def eval_trial_result_public(result: Any) -> dict[str, Any]:
-    return {
+    process = result.process_metrics if isinstance(result.process_metrics, dict) else {}
+    outcome = process.get("outcome") if isinstance(process.get("outcome"), dict) else None
+    data = {
         "id": result.id,
         "run_id": result.run_id,
         "case_id": result.case_id,
@@ -718,7 +738,7 @@ def eval_trial_result_public(result: Any) -> dict[str, Any]:
         "score": result.score,
         "output": result.output,
         "scores": result.scores or {},
-        "process_metrics": result.process_metrics or {},
+        "process_metrics": process,
         "resource_usage": result.resource_usage or {},
         "selection_match": result.selection_match or {},
         "security_evidence": result.security_evidence or {},
@@ -726,6 +746,25 @@ def eval_trial_result_public(result: Any) -> dict[str, Any]:
         "error": result.error,
         "created_at": iso(result.created_at),
     }
+    if outcome:
+        data.update(
+            {
+                "verdict": outcome.get("outcome"),
+                "pass_status": outcome.get("pass_status"),
+                "diagnostic_score": outcome.get("score"),
+                "raw_score": outcome.get("raw_score"),
+                "score_bounds": outcome.get("score_bounds"),
+                "primary_reason": outcome.get("primary_reason"),
+                "outcome_reasons": outcome.get("reasons") or [],
+                "warnings": outcome.get("warnings") or [],
+                "dimensions": outcome.get("dimensions") or {},
+                "assertions": outcome.get("assertions") or [],
+                "assertion_summary": outcome.get("assertion_summary") or {},
+                "evaluator_version": outcome.get("evaluator_revision"),
+                "evidence_refs": outcome.get("evidence_refs") or [],
+            }
+        )
+    return data
 
 
 def job_public(job: Job) -> dict[str, Any]:

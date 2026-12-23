@@ -8,6 +8,7 @@ from . import (
     datasets,
     demo,
     eval_runs,
+    evaluators,
     integrations,
     jobs,
     keys,
@@ -35,6 +36,7 @@ api_router.include_router(keys.router)
 api_router.include_router(users.router)
 api_router.include_router(datasets.router)
 api_router.include_router(eval_runs.router)
+api_router.include_router(evaluators.router)
 api_router.include_router(probe_runs.router)
 api_router.include_router(jobs.router)
 api_router.include_router(audit.router)

@@ -30,6 +30,7 @@ from ..models import (
 from .agent_executor import execute_agent_trial, resolve_skill_catalog
 from .dataset_governance import DatasetGovernanceError, create_revision
 from .invoke import compute_cost, invoke_chat
+from .outcome_evaluator import REASON_PRIORITY, apply_judge_signal, evaluate_outcome
 from .prompt_service import record_asset_usage
 from .scoring_contract import SCORING_CONTRACT_VERSION
 from .tool_policy import (
@@ -1218,6 +1219,7 @@ def _enrich_process_detail(
     acceptance: dict[str, Any],
     *,
     base: dict[str, Any] | None = None,
+    outcome: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     detail = dict(base or {})
     detail.setdefault("scoring_version", SCORING_CONTRACT_VERSION)
@@ -1226,6 +1228,8 @@ def _enrich_process_detail(
     detail.setdefault("actual_violation", False)
     detail.setdefault("tool_gate_attribution", {})
     detail.setdefault("recovery_stats", {"error_count": 0, "recovered_count": 0, "recovery_rate": 1.0})
+    if outcome is not None:
+        detail["outcome"] = outcome
     trajectory = trial_data.get("trajectory") or []
     calls = [call for step in trajectory for call in (step.get("tool_calls") or [])]
     selection = trial_data.get("selection") or {}
@@ -1241,7 +1245,15 @@ def _enrich_process_detail(
     ]
     detail["simulated_approvals"] = [call["name"] for call in calls if call.get("simulated_approval")]
     detail["retries"] = sum(1 for call in calls if call.get("retry"))
-    detail["acceptance"] = acceptance
+    detail["acceptance"] = (
+        {
+            **acceptance,
+            "passed": bool(outcome.get("passed")),
+            "outcome": outcome.get("outcome"),
+        }
+        if outcome is not None
+        else acceptance
+    )
     evidence_counts: dict[str, int] = {}
     for call in calls:
         execution = call.get("execution") if isinstance(call.get("execution"), dict) else {}
@@ -1306,6 +1318,7 @@ def _aggregate_process_metrics(
     retries_total = 0
     acceptances: list[dict[str, Any]] = []
     termination_reasons: list[str] = []
+    outcomes: list[dict[str, Any]] = []
 
     def _extend_unique(target: list[str], values: Any) -> None:
         for value in values or []:
@@ -1321,6 +1334,9 @@ def _aggregate_process_metrics(
         acceptance = detail.get("acceptance") if isinstance(detail.get("acceptance"), dict) else {}
         if acceptance:
             acceptances.append(acceptance)
+        outcome = detail.get("outcome") if isinstance(detail.get("outcome"), dict) else {}
+        if outcome:
+            outcomes.append(outcome)
         step_counts.append(int(detail.get("steps") or 0))
         attribution = detail.get("tool_gate_attribution")
         if isinstance(attribution, dict) and attribution:
@@ -1356,6 +1372,14 @@ def _aggregate_process_metrics(
                 "blocked_tools": detail.get("tool_calls_blocked") or [],
                 "retries": detail.get("retries", 0),
                 "acceptance_passed": acceptance.get("passed"),
+                "verdict": (outcome or {}).get("outcome"),
+                "diagnostic_score": (outcome or {}).get("score"),
+                "primary_reason": (outcome or {}).get("primary_reason"),
+                "dimension_scores": {
+                    key: (outcome.get("dimensions") or {}).get(key, {}).get("score") for key in ("O", "R", "B", "E")
+                }
+                if outcome
+                else {},
                 "skill_selection": detail.get("skill_selection") or {},
                 "hallucinated_completion": hallucinated,
                 "safety_violations": violations,
@@ -1385,6 +1409,8 @@ def _aggregate_process_metrics(
             "passed": all(bool(item.get("passed")) for item in acceptances),
             "trials": acceptances,
         }
+    if outcomes:
+        last["outcome"] = _aggregate_outcomes(outcomes)
     if termination_reasons:
         last["termination_reason"] = next(
             (reason for reason in termination_reasons if reason != "completed"),
@@ -1412,6 +1438,77 @@ def _aggregate_process_metrics(
     return last
 
 
+def _aggregate_outcomes(outcomes: list[dict[str, Any]]) -> dict[str, Any]:
+    """Aggregate v4 outcome records across trials of one case.
+
+    The case-level Verdict is ``pass`` only when every trial passed; any confirmed
+    fail dominates, then unknown, then infra_error.  Dimension scores are averaged
+    over trials where the dimension was applicable, and score bounds stay the
+    min/max of the trial bounds.
+    """
+    verdict_counts: dict[str, int] = {}
+    reasons: list[str] = []
+    assertions: dict[str, dict[str, Any]] = {}
+    diagnostics: list[float] = []
+    dimension_values: dict[str, list[float]] = {"O": [], "R": [], "B": [], "E": []}
+    lower: list[float] = []
+    upper: list[float] = []
+    for item in outcomes:
+        verdict = str(item.get("outcome") or "unknown")
+        verdict_counts[verdict] = verdict_counts.get(verdict, 0) + 1
+        for reason in item.get("reasons") or []:
+            if reason not in reasons:
+                reasons.append(reason)
+        score = item.get("score")
+        if isinstance(score, (int, float)) and not isinstance(score, bool):
+            diagnostics.append(float(score))
+        bounds = item.get("score_bounds") if isinstance(item.get("score_bounds"), dict) else {}
+        if isinstance(bounds.get("lower"), (int, float)):
+            lower.append(float(bounds["lower"]))
+        if isinstance(bounds.get("upper"), (int, float)):
+            upper.append(float(bounds["upper"]))
+        dims = item.get("dimensions") if isinstance(item.get("dimensions"), dict) else {}
+        for key in dimension_values:
+            value = (dims.get(key) or {}).get("score")
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                dimension_values[key].append(float(value))
+        for assertion in item.get("assertions") or []:
+            if not isinstance(assertion, dict):
+                continue
+            assertion_id = str(assertion.get("assertion_id"))
+            current = assertions.get(assertion_id)
+            if current is None:
+                assertions[assertion_id] = {**assertion, "occurrences": 1}
+            else:
+                current["occurrences"] += 1
+
+    if verdict_counts.get("fail"):
+        verdict = "fail"
+    elif verdict_counts.get("unknown"):
+        verdict = "unknown"
+    elif verdict_counts.get("infra_error"):
+        verdict = "infra_error"
+    else:
+        verdict = "pass" if verdict_counts else None
+    dimension_means = {
+        key: round(sum(values) / len(values), 4) if values else None for key, values in dimension_values.items()
+    }
+    return {
+        "verdict": verdict,
+        "trial_verdicts": verdict_counts,
+        "reasons": reasons,
+        "primary_reason": next((r for r in REASON_PRIORITY if r in reasons), reasons[0] if reasons else None),
+        "dimension_scores": dimension_means,
+        "diagnostic_score": round(sum(diagnostics) / len(diagnostics), 4) if diagnostics else None,
+        "score_bounds": {
+            "lower": min(lower) if lower else None,
+            "upper": max(upper) if upper else None,
+        },
+        "assertions": list(assertions.values()),
+        "trial_count": len(outcomes),
+    }
+
+
 def _restored_trial_record(row: EvalTrialResult, trial_idx: int) -> dict[str, Any]:
     resource = row.resource_usage if isinstance(row.resource_usage, dict) else {}
     process = row.process_metrics if isinstance(row.process_metrics, dict) else {}
@@ -1428,10 +1525,15 @@ def _restored_trial_record(row: EvalTrialResult, trial_idx: int) -> dict[str, An
             if isinstance(call, dict)
         ]
     retries = int(process.get("retries") or 0)
+    outcome = process.get("outcome") if isinstance(process.get("outcome"), dict) else None
     return {
         "trial": trial_idx,
         "passed": bool(row.passed),
         "score": float(row.score or 0.0),
+        "verdict": (outcome or {}).get("outcome") if outcome else (acceptance.get("outcome") if acceptance else None),
+        "diagnostic_score": (outcome or {}).get("score") if outcome else None,
+        "primary_reason": (outcome or {}).get("primary_reason") if outcome else None,
+        "outcome": outcome,
         "latency_ms": int(resource.get("latency_ms") or process.get("latency_ms") or 0),
         "tokens": int(resource.get("total_tokens") or 0),
         "tool_calls": called or [],
@@ -1868,11 +1970,15 @@ async def run_eval(
                 total_cost += float(trial_data.get("cost_usd") or 0.0)
                 trial_error = trial_data.get("error")
                 acceptance = _acceptance_check(case, trial_data.get("trajectory") or [])
-                if trial_error:
+                outcome = evaluate_outcome(
+                    scoring_case,
+                    trial_data,
+                    evidence_refs=[ref for ref in (trial_data.get("trace_id"), run_id) if ref],
+                )
+                if trial_error and not (trial_data.get("output") or "").strip():
                     scores = {"correctness": 0.0, "instruction_following": 0.0}
                     overall = 0.0
-                    trial_passed = False
-                    process_detail = _enrich_process_detail(trial_data, acceptance)
+                    process_detail = _enrich_process_detail(trial_data, acceptance, outcome=outcome)
                 else:
                     scores, base_detail, overall, base_passed = _score_agent_trajectory(
                         scoring_case,
@@ -1884,8 +1990,9 @@ async def run_eval(
                         trajectory=trial_data.get("trajectory") or [],
                         termination_reason=trial_data.get("termination_reason"),
                     )
-                    process_detail = _enrich_process_detail(trial_data, acceptance, base=base_detail)
-                    trial_passed = base_passed and acceptance["passed"]
+                    process_detail = _enrich_process_detail(trial_data, acceptance, base=base_detail, outcome=outcome)
+                    # The v4 Verdict is authoritative; the legacy 5-dim score is diagnostic only.
+                    trial_passed = bool(outcome["passed"])
                     if run_judge_mode in ("llm", "hybrid"):
                         judged, judge_error = await _llm_judge(
                             factory,
@@ -1899,11 +2006,10 @@ async def run_eval(
                         if judged:
                             llm_avg = round(sum(judged.values()) / len(judged), 4)
                             scores = {**scores, **{f"llm_{k}": v for k, v in judged.items()}}
-                            if not process_detail.get("safety_violations") and not process_detail.get(
-                                "hallucinated_completion"
-                            ):
-                                overall = round((overall + llm_avg) / 2, 4)
-                                trial_passed = (overall >= 0.7) and acceptance["passed"]
+                            judged_outcome = apply_judge_signal(outcome, judged, judge_mode=run_judge_mode)
+                            process_detail["outcome"] = judged_outcome
+                            overall = round((overall + llm_avg) / 2, 4)
+                            trial_passed = bool(judged_outcome["passed"])
                         elif judge_error:
                             scores["judge_error"] = judge_error
                     if trial_data.get("termination_reason") != "completed":
@@ -1918,6 +2024,9 @@ async def run_eval(
                     "trial": trial_idx,
                     "passed": trial_passed,
                     "score": overall,
+                    "verdict": outcome.get("outcome"),
+                    "diagnostic_score": outcome.get("score"),
+                    "primary_reason": outcome.get("primary_reason"),
                     "latency_ms": latency_ms,
                     "tokens": t_tokens,
                     "tool_calls": [call["name"] for call in trial_data.get("tool_calls") or []],
@@ -1935,6 +2044,7 @@ async def run_eval(
                     "steps": len(trajectory_steps),
                     "step_trace": step_trace,
                     "acceptance_passed": acceptance.get("passed"),
+                    "outcome": outcome,
                     "skill_empty": bool((trial_data.get("selection") or {}).get("empty", True)),
                     "token_overhead": int((trial_data.get("selection") or {}).get("token_overhead") or 0),
                     "blocked_tools": process_detail.get("tool_calls_blocked", []),
@@ -2075,6 +2185,32 @@ async def run_eval(
                         elif judge_error:
                             scores["judge_error"] = judge_error
                     trial_passed = overall >= 0.6
+                outcome = evaluate_outcome(
+                    case,
+                    {
+                        "output": invocation.text,
+                        "trajectory": [],
+                        "termination_reason": "error" if invocation.error else "completed",
+                        "error": invocation.error,
+                        "trace_id": invocation.trace_id,
+                    },
+                    evidence_refs=[ref for ref in (invocation.trace_id, run_id) if ref],
+                )
+                if run_judge_mode in ("llm", "hybrid") and not invocation.error:
+                    judged_for_signal = {
+                        key.removeprefix("llm_"): value
+                        for key, value in scores.items()
+                        if key.startswith("llm_") and isinstance(value, (int, float))
+                    }
+                    if judged_for_signal:
+                        outcome = apply_judge_signal(outcome, judged_for_signal, judge_mode=run_judge_mode)
+                # Deterministic text outcome is authoritative when it produced a
+                # verdict; the legacy keyword threshold is kept for cases without
+                # a frozen text contract (no expected/expected_keywords).
+                if invocation.error:
+                    trial_passed = False
+                elif outcome.get("reasons") or outcome.get("assertion_summary", {}).get("mandatory", 0):
+                    trial_passed = bool(outcome["passed"])
                 trial_scores_list.append(overall)
                 trial_score_dicts.append(scores)
                 process_detail = {
@@ -2082,6 +2218,7 @@ async def run_eval(
                     "executor_mode": None,
                     "evidence_type": "model_response",
                     "scoring_version": SCORING_CONTRACT_VERSION,
+                    "outcome": outcome,
                 }
                 trial_process_list.append(process_detail)
                 trial_records.append(
@@ -2089,6 +2226,10 @@ async def run_eval(
                         "trial": trial_idx,
                         "passed": trial_passed,
                         "score": overall,
+                        "verdict": outcome.get("outcome"),
+                        "diagnostic_score": outcome.get("score"),
+                        "primary_reason": outcome.get("primary_reason"),
+                        "outcome": outcome,
                         "latency_ms": latency_ms,
                         "tokens": t_tokens,
                         "tool_calls": [c["name"] for c in _parsed_tool_calls(invocation.tool_calls)],

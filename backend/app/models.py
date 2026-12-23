@@ -236,6 +236,74 @@ class AssetEvalBinding(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
 
 
+class EvaluatorDefinition(Base):
+    """Versioned evaluator registration (v4 §6.7/§9, G.2).
+
+    Covers deterministic outcome evaluators, human rubrics and LLM judges.  The
+    definition holds identity and applicability; every behaviour-affecting field
+    (rubric, prompt, model, temperature, schema) lives in a frozen revision.
+    """
+
+    __tablename__ = "evaluator_definitions"
+    __table_args__ = (Index("ix_evaluator_definitions_kind_workspace", "kind", "workspace_id"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    kind: Mapped[str] = mapped_column(String(30), default="deterministic")
+    description: Mapped[str] = mapped_column(Text, default="")
+    application_id: Mapped[str] = mapped_column(String(80), default="")
+    created_by: Mapped[str] = mapped_column(String(120), default="")
+    current_revision_id: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class EvaluatorRevision(Base):
+    """Frozen evaluator revision: rubric/prompt/model/temperature/schema + hash."""
+
+    __tablename__ = "evaluator_revisions"
+    __table_args__ = (
+        UniqueConstraint("evaluator_id", "revision", name="uq_evaluator_revision_number"),
+        Index("ix_evaluator_revisions_evaluator_status", "evaluator_id", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    evaluator_id: Mapped[str] = mapped_column(ForeignKey("evaluator_definitions.id"), index=True)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    status: Mapped[str] = mapped_column(String(20), default="frozen")
+    revision_label: Mapped[str] = mapped_column(String(60), default="")
+    system_prompt: Mapped[str] = mapped_column(Text, default="")
+    rubric: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    output_schema: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    model: Mapped[str | None] = mapped_column(String(160))
+    provider_id: Mapped[str | None] = mapped_column(String(32))
+    temperature: Mapped[float] = mapped_column(Float, default=0.0)
+    input_mapping: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    calibration: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    content_hash: Mapped[str] = mapped_column(String(64), default="")
+    created_by: Mapped[str] = mapped_column(String(120), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    frozen_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class EvaluatorCalibrationRun(Base):
+    """Judge calibration report against human/deterministic reference labels."""
+
+    __tablename__ = "evaluator_calibration_runs"
+    __table_args__ = (Index("ix_evaluator_calibration_evaluator", "evaluator_id", "created_at"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    evaluator_id: Mapped[str] = mapped_column(ForeignKey("evaluator_definitions.id"), index=True)
+    evaluator_revision_id: Mapped[str] = mapped_column(ForeignKey("evaluator_revisions.id"), index=True)
+    status: Mapped[str] = mapped_column(String(30), default="evaluated")
+    report: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    samples: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    created_by: Mapped[str] = mapped_column(String(120), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
 class EvalRun(Base):
     __tablename__ = "eval_runs"
 
