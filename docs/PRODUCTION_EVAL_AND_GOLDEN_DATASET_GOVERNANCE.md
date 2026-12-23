@@ -967,3 +967,14 @@ G.1、G.2 可在 G.0 完成后并行推进；现有 Prompt/Skill 版本与高并
 - **测试覆盖**：同任务多 Trace 去重与标签修订历史、模拟标签排除、未认证反馈为 `unverified` 且幂等、灰度阶段门禁样本不足阻止扩量、影子隔离与真实流量零使用、发布策略修订版本化与冻结哈希。
 
 对应迁移：`backend/alembic/versions/0010_task_outcomes_shadow_policies_knowledge.py`；核心服务：`backend/app/services/task_outcome.py`、`backend/app/api/task_quality.py`、`backend/app/services/online_stats.py`、`backend/app/services/gate_service.py`。尚未完成：前端任务质量/影子/发布策略操作台、真实线上任务采样器与业务 webhook 推送端（当前为 API 接收端）、外部签名验真流程（`verified` 标签）、可与线上 Stable 同期对照的真实影子流量执行。下一步按 G.5 完成试点上线验收、知识沉淀与优化闭环。
+
+### 13.6 G.5：试点上线验收、知识沉淀与失败优化闭环（2026-12-23 完成）
+
+本阶段按 §6.12、§8.4、§10.0 完成 G.5 中可自动化验证的部分，通过 `backend/tests/test_launch_governance_g5.py` 与全量后端测试验证。真实生产流量、外部业务授权、独立业务审核窗口与真实线上指标属于试点运营前提，仓库内无法伪造：本阶段交付对应台账、判定与权限校验，并明确在缺少真实数据时保持 `insufficient_evidence`。
+
+- **知识沉淀生命周期**：`knowledge_entries` 表按 `workspace_id + entry_key + revision` 版本化；`POST /api/knowledge-entries` 创建 `draft`（`category` 限定 fact/procedure/precondition/safety_limit/failure_mode/fix，记录适用条件、来源引用、工具/资产/应用）；新修订自动 `supersedes_id` 指向上一版本。`POST /api/knowledge-entries/{id}/review` 要求独立审核人（不得与创建者相同，无自批准）且仅 `draft`/`reviewed` 可审；`publish=true` 才置 `published` 与 `trust_level=reviewed`，模型辅助提取结果不会自动成为已发布知识或写入 Prompt/Skill。`POST .../retire` 退役并保留历史版本；`GET /api/knowledge-entries` 按 key/状态/应用/资产/类别过滤。
+- **试点观测与上线判定**：`pilot_observations` 记录应用、资产、实验、阶段（pilot/canary/launch）、观察窗与 SLO；`POST /api/pilot-observations` 创建、`GET` 查询、`POST .../evaluate` 以冻结门槛（最小通过率、最小可信独立任务数）计算决策：观察窗未关闭或可信标签不足为 `insufficient_evidence`，通过率不达标为 `held`，全部满足才 `approved`。任务标签只统计 `verified`/`trusted` 且 `pass`/`fail` 的 TaskOutcome，模拟/未验证标签被排除；结论注明试点批准不等同于正式生产门禁通过（正式发布仍需 G.0–G.4 证据链）。
+- **失败 → 优化候选闭环**：`GET /api/prompts/{asset_id}/failure-loop` 汇总关联实验/资产的已完成评测 run 的失败 Trial，按 `outcome` 原因码聚类（`evidence_tampering`/`false_completion_claim` → 模型能力，`policy_false_block`/`environment_error`/`tool_selection`/`new_regression`/`unknown` 等分类），输出每类计数、原因码分布、复现 case 与证据链接、严重度与建议动作；安全/篡改类升级为 `critical`。每个候选恒标 `synthetic_candidate=True`、`requires_review=True`，报告注明候选仅为合成建议，必须经审核并版本化后才能成为回归任务，绝不自动修改资产或标签。高风险审计发现按关联 Trace 的会话范围统计（`audit_context`）。
+- **测试覆盖**：知识条目版本/自审拒绝/独立发布/退役；试点观察窗未关闭与可信标签不足保持 `insufficient_evidence`、样本与窗口满足后 `approved`；失败闭环空报告结构与真实失败 run 的聚类候选（含合成候选标记）。
+
+对应迁移：`backend/alembic/versions/0010_task_outcomes_shadow_policies_knowledge.py`（`knowledge_entries` / `pilot_observations` 表随 G.4 迁移一并创建）；核心服务：`backend/app/services/launch_governance.py`、`backend/app/api/launch_governance.py`。尚未完成：前端知识/试点/发布操作台、真实线上业务流量与外部系统权限接入（真实业务观测窗口、独立质量/用户反馈标签、风险事件回溯、发布/回滚报告、压力测试与成本基线，以及达到业务 SLO 后的正式上线批准）需业务试点实际运行采集。G.0–G.5 的后端实现与自动化回归矩阵已全部落地；前端操作台与真实业务数据接入保持为后续工作。

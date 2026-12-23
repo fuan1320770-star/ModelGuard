@@ -659,3 +659,40 @@ class PromptShadowExperimentIn(BaseModel):
     sampling: dict[str, Any] = Field(default_factory=dict)
     config: dict[str, Any] = Field(default_factory=dict)
     created_by: str = Field(default="", max_length=120)
+
+
+class KnowledgeEntryIn(BaseModel):
+    entry_key: str = Field(min_length=1, max_length=120)
+    title: str = Field(default="", max_length=200)
+    content: str = Field(min_length=1)
+    category: Literal["fact", "procedure", "precondition", "safety_limit", "failure_mode", "fix"] = "fact"
+    application_id: str = Field(default="", max_length=80)
+    asset_id: str | None = Field(default=None, max_length=32)
+    tool: str | None = Field(default=None, max_length=120)
+    applicability: dict[str, Any] = Field(default_factory=dict)
+    source_refs: list[dict[str, Any]] = Field(default_factory=list)
+    trust_level: str = Field(default="draft", max_length=20)
+    created_by: str = Field(default="", max_length=120)
+
+
+class KnowledgeReviewIn(BaseModel):
+    reviewer: str = Field(default="", max_length=120)
+    publish: bool = False
+    note: str = ""
+
+
+class PilotObservationCreate(BaseModel):
+    application_id: str = Field(min_length=1, max_length=80)
+    asset_id: str | None = Field(default=None, max_length=32)
+    experiment_id: str | None = Field(default=None, max_length=64)
+    stage: Literal["pilot", "canary", "launch"] = "pilot"
+    slo: dict[str, Any] = Field(default_factory=dict)
+    window_start: datetime | None = None
+    window_end: datetime | None = None
+    notes: str = ""
+    created_by: str = Field(default="", max_length=120)
+
+
+class PilotObservationEvaluateIn(BaseModel):
+    min_pass_rate: float = Field(default=0.0, ge=0.0, le=1.0)
+    min_usable_tasks: int = Field(default=1, ge=1, le=100000)
