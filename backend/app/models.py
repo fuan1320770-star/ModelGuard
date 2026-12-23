@@ -1177,6 +1177,211 @@ class PromptExperiment(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
+class TaskOutcome(Base):
+    """Task-level online outcome aggregated across traces of one business task (v4 §8.2, G.4).
+
+    One business task may span several LLM requests/traces; the outcome row is the
+    deduplicated unit used by online task-quality metrics and canary gates.
+    Trusted labels require a verified actor/source; simulated or self-declared
+    labels never enter production gate evidence.
+    """
+
+    __tablename__ = "task_outcomes"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "task_id", name="uq_task_outcome_workspace_task"),
+        Index("ix_task_outcomes_asset_created", "asset_id", "created_at"),
+        Index("ix_task_outcomes_experiment", "experiment_id", "variant"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    task_id: Mapped[str] = mapped_column(String(80), index=True)
+    session_id: Mapped[str | None] = mapped_column(String(120), index=True)
+    asset_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    asset_type: Mapped[str | None] = mapped_column(String(20))
+    version_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    experiment_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    variant: Mapped[str | None] = mapped_column(String(20))
+    user_id: Mapped[str | None] = mapped_column(String(120))
+    app: Mapped[str | None] = mapped_column(String(80))
+    model: Mapped[str | None] = mapped_column(String(160))
+    trace_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    label_status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
+    # verified | trusted | unverified | simulated
+    trust_level: Mapped[str] = mapped_column(String(20), default="unverified", index=True)
+    source: Mapped[str] = mapped_column(String(40), default="manual")
+    labeler: Mapped[str] = mapped_column(String(120), default="")
+    evidence: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    history: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    task_started_at: Mapped[datetime | None] = mapped_column(DateTime)
+    task_finished_at: Mapped[datetime | None] = mapped_column(DateTime)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, index=True)
+
+
+class TaskFeedback(Base):
+    """User acceptance / business feedback events linked to a TaskOutcome (v4 §8.5, G.4)."""
+
+    __tablename__ = "task_feedback"
+    __table_args__ = (
+        Index("ix_task_feedback_task", "task_id", "created_at"),
+        Index("ix_task_feedback_asset", "asset_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    task_id: Mapped[str] = mapped_column(String(80), index=True)
+    outcome_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    session_id: Mapped[str | None] = mapped_column(String(120))
+    asset_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    version_id: Mapped[str | None] = mapped_column(String(32))
+    app: Mapped[str | None] = mapped_column(String(80))
+    user_id: Mapped[str | None] = mapped_column(String(120))
+    feedback_type: Mapped[str] = mapped_column(String(40), default="user_acceptance")
+    signal: Mapped[str] = mapped_column(String(40), default="neutral")
+    label_status: Mapped[str | None] = mapped_column(String(20))
+    content: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    evidence_refs: Mapped[list[str]] = mapped_column(JSON, default=list)
+    source: Mapped[str] = mapped_column(String(40), default="api")
+    trust_level: Mapped[str] = mapped_column(String(20), default="unverified")
+    authenticated_actor: Mapped[str | None] = mapped_column(String(120))
+    idempotency_key: Mapped[str | None] = mapped_column(String(160), index=True)
+    occurred_at: Mapped[datetime | None] = mapped_column(DateTime)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class ShadowExperiment(Base):
+    """Shadow trial of a candidate version run asynchronously beside production stable (v4 §8.3, G.4)."""
+
+    __tablename__ = "shadow_experiments"
+    __table_args__ = (Index("ix_shadow_experiments_asset_created", "asset_id", "created_at"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    asset_id: Mapped[str] = mapped_column(String(32), index=True)
+    asset_type: Mapped[str] = mapped_column(String(20), default="prompt")
+    name: Mapped[str] = mapped_column(String(160), default="")
+    candidate_version_id: Mapped[str | None] = mapped_column(String(32))
+    stable_version_id: Mapped[str | None] = mapped_column(String(32))
+    dataset_id: Mapped[str | None] = mapped_column(String(32))
+    provider_id: Mapped[str | None] = mapped_column(String(32))
+    model: Mapped[str | None] = mapped_column(String(160))
+    status: Mapped[str] = mapped_column(String(20), default="draft", index=True)
+    sampling: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    config: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    result: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    report: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[str] = mapped_column(String(120), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class ReleasePolicyRevision(Base):
+    """Frozen workspace/application release policy revision (v4 §8.1, G.4)."""
+
+    __tablename__ = "release_policy_revisions"
+    __table_args__ = (
+        UniqueConstraint("policy_id", "revision", name="uq_release_policy_revision_number"),
+        Index("ix_release_policy_revisions_policy_status", "policy_id", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    policy_id: Mapped[str] = mapped_column(String(32), index=True)
+    name: Mapped[str] = mapped_column(String(120), default="")
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    status: Mapped[str] = mapped_column(String(20), default="frozen")
+    environment: Mapped[str] = mapped_column(String(20), default="production")
+    application_id: Mapped[str] = mapped_column(String(80), default="")
+    dataset_roles: Mapped[list[str]] = mapped_column(JSON, default=list)
+    min_independent_tasks: Mapped[int] = mapped_column(Integer, default=0)
+    min_pass_rate: Mapped[float] = mapped_column(Float, default=0.0)
+    min_quality_samples: Mapped[int] = mapped_column(Integer, default=0)
+    observation_minutes: Mapped[int] = mapped_column(Integer, default=0)
+    canary_stages: Mapped[list[int]] = mapped_column(JSON, default=list)
+    stage_min_samples: Mapped[int] = mapped_column(Integer, default=0)
+    config: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    content_hash: Mapped[str] = mapped_column(String(64), default="")
+    created_by: Mapped[str] = mapped_column(String(120), default="")
+    frozen_by: Mapped[str] = mapped_column(String(120), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    frozen_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class ReleasePolicy(Base):
+    """Logical release policy with a pointer to its current frozen revision."""
+
+    __tablename__ = "release_policies"
+    __table_args__ = (UniqueConstraint("workspace_id", "name", name="uq_release_policy_workspace_name"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    description: Mapped[str] = mapped_column(Text, default="")
+    current_revision_id: Mapped[str | None] = mapped_column(String(32))
+    created_by: Mapped[str] = mapped_column(String(120), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class KnowledgeEntry(Base):
+    """Knowledge deposit candidate derived from evidence, versioned and reviewed (v4 §6.12, G.5)."""
+
+    __tablename__ = "knowledge_entries"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "entry_key", "revision", name="uq_knowledge_entry_key_revision"),
+        Index("ix_knowledge_entries_status_workspace", "status", "workspace_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    entry_key: Mapped[str] = mapped_column(String(120), index=True)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    title: Mapped[str] = mapped_column(String(200), default="")
+    content: Mapped[str] = mapped_column(Text, default="")
+    category: Mapped[str] = mapped_column(String(40), default="fact")
+    application_id: Mapped[str] = mapped_column(String(80), default="")
+    asset_id: Mapped[str | None] = mapped_column(String(32))
+    tool: Mapped[str | None] = mapped_column(String(120))
+    applicability: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    source_refs: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    trust_level: Mapped[str] = mapped_column(String(20), default="draft")
+    status: Mapped[str] = mapped_column(String(20), default="draft", index=True)
+    supersedes_id: Mapped[str | None] = mapped_column(String(32))
+    reviewed_by: Mapped[str | None] = mapped_column(String(120))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime)
+    created_by: Mapped[str] = mapped_column(String(120), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class PilotObservation(Base):
+    """Pilot / launch observation record for a business application (v4 §8.1/§10.0, G.5)."""
+
+    __tablename__ = "pilot_observations"
+    __table_args__ = (Index("ix_pilot_observations_app_created", "application_id", "created_at"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    application_id: Mapped[str] = mapped_column(String(80), index=True)
+    asset_id: Mapped[str | None] = mapped_column(String(32))
+    experiment_id: Mapped[str | None] = mapped_column(String(64))
+    stage: Mapped[str] = mapped_column(String(30), default="pilot")
+    status: Mapped[str] = mapped_column(String(20), default="collecting", index=True)
+    window_start: Mapped[datetime | None] = mapped_column(DateTime)
+    window_end: Mapped[datetime | None] = mapped_column(DateTime)
+    slo: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    metrics: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    decision: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    notes: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(String(120), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
 class Job(Base):
     """Durable background job claimed by API/worker processes with a lease."""
 

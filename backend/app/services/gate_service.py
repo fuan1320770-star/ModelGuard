@@ -23,6 +23,7 @@ from ..models import (
     PromptRelease,
     PromptVersion,
     Provider,
+    TaskOutcome,
     iso,
     utcnow,
 )
@@ -3251,6 +3252,8 @@ def validate_online_promotion(
             ),
             extra={"evidence_source": "offline_gate_report", "gate_report_id": report_row.id},
         )
+    task_checks = _online_task_outcome_checks(db, settings, asset, target, canary, variants)
+    checks.extend(task_checks)
     online_status = combine_status(checks)
     failed = [item["name"] for item in checks if item["status"] == STATUS_FAIL]
     insufficient = [item["name"] for item in checks if item["status"] == STATUS_INSUFFICIENT]
@@ -3277,6 +3280,77 @@ def validate_online_promotion(
             f"insufficient={', '.join(insufficient) or 'none'}"
         )
     return summary
+
+
+def _online_task_outcome_checks(
+    db: Session,
+    settings: Settings,
+    asset: PromptAsset,
+    target: PromptVersion,
+    canary: dict[str, Any] | None,
+    variants: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """G.4 task-level online outcome checks: deduplicated TaskOutcome rows only.
+
+    Trusted/verified task outcomes are the only evidence for online task quality;
+    simulated or unverified labels are excluded and never count as pass/fail.
+    """
+    from .task_outcome import GATE_LABEL_STATUSES, GATE_TRUST_LEVELS
+
+    rows = list(
+        db.scalars(
+            select(TaskOutcome).where(
+                TaskOutcome.workspace_id == asset.workspace_id,
+                TaskOutcome.experiment_id == asset.current_experiment_id,
+            )
+        )
+    )
+    if not rows:
+        return [
+            _check(
+                "online.task_outcomes",
+                "online",
+                STATUS_NOT_APPLICABLE,
+                observed={"task_outcomes": 0},
+                threshold=None,
+                message="no task-level outcomes recorded for this experiment yet",
+                extra={"applicable": False, "evidence_source": "task_outcomes"},
+            )
+        ]
+    usable = [row for row in rows if row.trust_level in GATE_TRUST_LEVELS and row.label_status in GATE_LABEL_STATUSES]
+    excluded = len(rows) - len(usable)
+    passed = sum(1 for row in usable if row.label_status == "pass")
+    rate = round(passed / len(usable), 6) if usable else None
+    by_variant: dict[str, dict[str, Any]] = {}
+    for variant in ("canary", "stable"):
+        selected = [row for row in usable if (row.variant or "stable") == variant]
+        by_variant[variant] = {
+            "tasks": len(selected),
+            "pass": sum(1 for row in selected if row.label_status == "pass"),
+        }
+    return [
+        _check(
+            "online.task_outcomes",
+            "online",
+            STATUS_PASS if usable else STATUS_INSUFFICIENT,
+            observed={
+                "trusted_tasks": len(usable),
+                "excluded_tasks": excluded,
+                "pass_rate": rate,
+                "by_variant": by_variant,
+            },
+            threshold={"trust_levels": list(GATE_TRUST_LEVELS), "label_statuses": list(GATE_LABEL_STATUSES)},
+            numerator=passed,
+            denominator=len(usable) or None,
+            sample_size=len(usable) or None,
+            message=(
+                f"{len(usable)} trusted/verified task outcomes (pass_rate={rate}); {excluded} excluded as simulated/unverified"
+                if usable
+                else "task outcomes exist but none are verified/trusted; cannot qualify release"
+            ),
+            extra={"evidence_source": "task_outcomes", "excluded_tasks": excluded},
+        )
+    ]
 
 
 def list_gate_reports(db: Session, experiment_id: str) -> list[GateReport]:

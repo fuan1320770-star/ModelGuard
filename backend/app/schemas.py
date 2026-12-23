@@ -576,3 +576,86 @@ class EvaluatorCalibrationIn(BaseModel):
     min_samples: int | None = Field(default=None, ge=1, le=500)
     agreement_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
     created_by: str = Field(default="", max_length=120)
+
+
+class TaskOutcomeIn(BaseModel):
+    task_id: str = Field(min_length=1, max_length=80)
+    label_status: Literal["pending", "pass", "fail", "unknown", "disputed"] = "pending"
+    trust_level: Literal["verified", "trusted", "unverified", "simulated"] | None = None
+    source: str = Field(default="api", max_length=40)
+    labeler: str = Field(default="", max_length=120)
+    session_id: str | None = Field(default=None, max_length=120)
+    trace_ids: list[str] = Field(default_factory=list)
+    evidence: dict[str, Any] = Field(default_factory=dict)
+    asset_id: str | None = Field(default=None, max_length=32)
+    version_id: str | None = Field(default=None, max_length=32)
+    experiment_id: str | None = Field(default=None, max_length=64)
+    variant: str | None = Field(default=None, max_length=20)
+    app: str | None = Field(default=None, max_length=80)
+    user_id: str | None = Field(default=None, max_length=120)
+    model: str | None = Field(default=None, max_length=160)
+    occurred_at: datetime | None = None
+
+
+class TaskFeedbackIn(BaseModel):
+    task_id: str = Field(min_length=1, max_length=80)
+    feedback_type: str = Field(default="user_acceptance", max_length=40)
+    signal: str = Field(default="neutral", max_length=40)
+    label_status: Literal["pass", "fail", "unknown", "disputed"] | None = None
+    source: str = Field(default="api", max_length=40)
+    labeler: str = Field(default="", max_length=120)
+    content: dict[str, Any] = Field(default_factory=dict)
+    evidence_refs: list[str] = Field(default_factory=list)
+    session_id: str | None = Field(default=None, max_length=120)
+    asset_id: str | None = Field(default=None, max_length=32)
+    version_id: str | None = Field(default=None, max_length=32)
+    app: str | None = Field(default=None, max_length=80)
+    user_id: str | None = Field(default=None, max_length=120)
+    idempotency_key: str | None = Field(default=None, max_length=160)
+    occurred_at: datetime | None = None
+
+
+class ReleasePolicyCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    description: str = ""
+    environment: Literal["development", "staging", "production"] = "production"
+    application_id: str = Field(default="", max_length=80)
+    dataset_roles: list[str] = Field(default_factory=list)
+    min_independent_tasks: int = Field(default=1, ge=0)
+    min_pass_rate: float = Field(default=0.9, ge=0.0, le=1.0)
+    min_quality_samples: int = Field(default=1, ge=0)
+    observation_minutes: int = Field(default=0, ge=0)
+    canary_stages: list[int] = Field(default_factory=list)
+    stage_min_samples: int = Field(default=0, ge=0)
+    config: dict[str, Any] = Field(default_factory=dict)
+    created_by: str = Field(default="", max_length=120)
+    frozen_by: str = Field(default="", max_length=120)
+    freeze: bool = True
+    auto_revision: bool = True
+
+
+class ReleasePolicyRevisionCreate(BaseModel):
+    environment: Literal["development", "staging", "production"] = "production"
+    application_id: str = Field(default="", max_length=80)
+    dataset_roles: list[str] = Field(default_factory=list)
+    min_independent_tasks: int = Field(default=1, ge=0)
+    min_pass_rate: float = Field(default=0.9, ge=0.0, le=1.0)
+    min_quality_samples: int = Field(default=1, ge=0)
+    observation_minutes: int = Field(default=0, ge=0)
+    canary_stages: list[int] = Field(default_factory=list)
+    stage_min_samples: int = Field(default=0, ge=0)
+    config: dict[str, Any] = Field(default_factory=dict)
+    created_by: str = Field(default="", max_length=120)
+    frozen_by: str = Field(default="", max_length=120)
+    freeze: bool = True
+
+
+class PromptShadowExperimentIn(BaseModel):
+    name: str = Field(default="", max_length=160)
+    candidate_version_id: str = Field(min_length=1, max_length=32)
+    dataset_id: str | None = Field(default=None, max_length=32)
+    provider_id: str | None = Field(default=None, max_length=32)
+    model: str | None = Field(default=None, max_length=160)
+    sampling: dict[str, Any] = Field(default_factory=dict)
+    config: dict[str, Any] = Field(default_factory=dict)
+    created_by: str = Field(default="", max_length=120)

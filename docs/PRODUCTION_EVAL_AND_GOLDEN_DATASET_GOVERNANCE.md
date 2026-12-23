@@ -954,3 +954,16 @@ G.1、G.2 可在 G.0 完成后并行推进；现有 Prompt/Skill 版本与高并
 - **测试覆盖**：来源清单/审核台账/覆盖率/就绪判定；未审核与未冻结阻止 Golden 就绪；smoke 不算生产 Golden；缺 holdout 或缺真实来源为证据不足；逐任务报告列任务、Verdict 与原因码；锚点趋势稳定判定；生产门禁记录 `evidence.golden_review` 与 per-task 链接。
 
 对应文件：`backend/app/services/golden_dataset.py`、`backend/app/api/datasets.py`、`backend/app/api/eval_runs.py`、`backend/app/services/gate_service.py`、`backend/app/services/prompt_experiments.py`、`backend/app/schemas.py`（无新迁移）。尚未完成：前端 Golden 审核/覆盖/锚点操作台、真实模型离线消融的实际模型调用样本（依赖可用的真实 Provider 凭据）、经实际业务授权审核的真实 Golden 数据（需业务方提供来源与审核人）。下一步按 G.4 推进线上 TaskOutcome 回流、可信标签、影子试验与灰度阶段门禁。
+
+### 13.5 G.4：线上 TaskOutcome 回流、可信标签、影子试验与灰度阶段门禁（2026-12-23 完成）
+
+本阶段按 §8.1–§8.4 完成后端增量，新增 `task_outcomes`、`task_feedback`、`shadow_experiments`、`release_policies`、`release_policy_revisions` 五张表（迁移 `0010_task_outcomes_shadow_policies_knowledge.py`），通过 `backend/tests/test_task_outcome_g4.py`、迁移测试及全量后端测试验证：
+
+- **TaskOutcome 回流与 Trace→Task 去重**：`POST /api/task-outcomes` 以 `workspace_id + task_id` 去重，同一业务任务的多个 Trace 归并到一个任务级 Outcome（`trace_ids` 合并计数，不按 Trace 重复计入分母）；未显式绑定资产版本时从 `asset_usage` 解析版本/实验/分组归属。修订标签递增 `revision` 并在 `history` 保留原值→新值、操作者、来源与时间，支持迟到/纠正标签。`GET /api/task-outcomes`、`GET /api/task-outcomes/{id}` 查询。
+- **可信标签与反馈**：`trust_for_actor` 不信任请求自述字段：`simulated`/`mock`/`replay`/`shadow` 来源恒为 `simulated`，未认证调用最多 `unverified`，认证业务调用方为 `trusted`；本构建不授予 `verified`（需外部签名流程）。`POST /api/task-feedback` 接收显式用户认可与业务结果事件，支持 `idempotency_key` 幂等与 `evidence_refs`，仅在已验证/可信时更新关联 TaskOutcome 标签。只有 `verified`/`trusted` 且 `pass`/`fail` 的标签进入生产任务质量证据，`simulated`/`unverified` 单独报告并排除。`GET /api/prompts/{id}/task-quality` 输出独立任务数、可用通过率与 Wilson 区间、按 variant 分布与排除计数。
+- **在线统计与门禁接入**：`online_stats.compute_ab_stats` 的 `variants[].task_metrics` 优先使用 TaskOutcome（按 `(version_id, variant)` 分组，独立任务分母、排除模拟标签），无 TaskOutcome 时回退旧标签；`validate_online_promotion` 追加 `online.task_outcomes` 检查（仅有可信标签时 pass，存在但全被排除为 insufficient）。
+- **灰度阶段与发布策略**：`release_policies` / `release_policy_revisions` 冻结环境、应用、数据集角色、最小独立任务/样本量、最小通过率、观察窗与灰度阶段（默认 `1/5/10/25/50/100`），每次修订记录 `content_hash`。`POST /api/release-policies`、`GET /api/release-policies`、`GET /api/release-policies/{id}`、`POST/GET .../revisions`。`GET /api/prompts/{id}/canary-stage?requested_percent=&policy_name=` 以冻结策略校验阶段样本与可信任务通过率，返回 `pass` / `fail` / `insufficient_evidence` 与逐项检查。
+- **影子试验**：`POST /api/prompts/{id}/shadow-experiments` 创建候选版本影子实验（候选必须异于 Stable），配置强制隔离标记（不返回用户、不影响用户会话、不写生产状态、不写真实工具）；`POST .../run` 以离线隔离方式运行并产出 `report.checks`（`shadow.isolation` 必须通过、`shadow.samples`、`shadow.quality`），报告恒 `real_traffic_used=False` 且不计入线上任务分母；`GET /api/prompt-shadow-experiments/{id}` 查看；`POST .../reject` 拒绝。
+- **测试覆盖**：同任务多 Trace 去重与标签修订历史、模拟标签排除、未认证反馈为 `unverified` 且幂等、灰度阶段门禁样本不足阻止扩量、影子隔离与真实流量零使用、发布策略修订版本化与冻结哈希。
+
+对应迁移：`backend/alembic/versions/0010_task_outcomes_shadow_policies_knowledge.py`；核心服务：`backend/app/services/task_outcome.py`、`backend/app/api/task_quality.py`、`backend/app/services/online_stats.py`、`backend/app/services/gate_service.py`。尚未完成：前端任务质量/影子/发布策略操作台、真实线上任务采样器与业务 webhook 推送端（当前为 API 接收端）、外部签名验真流程（`verified` 标签）、可与线上 Stable 同期对照的真实影子流量执行。下一步按 G.5 完成试点上线验收、知识沉淀与优化闭环。

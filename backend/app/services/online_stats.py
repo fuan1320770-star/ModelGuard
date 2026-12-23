@@ -231,6 +231,7 @@ def _group_metrics(
     variant: str,
     target_share: float | None,
     assignment_count: int | None,
+    task_labels: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     requests = len(entries)
     users = {entry["user_id"] for entry in entries if entry["user_id"]}
@@ -298,7 +299,29 @@ def _group_metrics(
             "denominator": requests,
             "note": "request-level errors only; never used as task pass rate",
         },
-        "task_metrics": {
+    }
+    task_rows = list(task_labels or [])
+    if task_rows:
+        usable = [row for row in task_rows if row.get("usable")]
+        task_passed = sum(1 for row in usable if row.get("passed"))
+        simulated = sum(1 for row in task_rows if row.get("trust_level") == "simulated")
+        task_block = {
+            "status": "ok" if usable else "not_applicable",
+            "reason": None if usable else "no_verified_quality_labels",
+            "pass_rate": _pct(task_passed, len(usable)) if usable else None,
+            "numerator": task_passed,
+            "denominator": len(usable),
+            "coverage": _pct(len(usable), requests),
+            "source": "task_outcomes",
+            "independent_tasks": len(task_rows),
+            "excluded_simulated": simulated,
+            "note": (
+                "task metrics use deduplicated verified/trusted task-level outcomes; "
+                "request success rate is not substituted and simulated labels are excluded"
+            ),
+        }
+    else:
+        task_block = {
             "status": "ok" if quality_labels else "not_applicable",
             "reason": None if quality_labels else "no_verified_quality_labels",
             "pass_rate": _pct(label_passed, len(quality_labels)) if quality_labels else None,
@@ -306,11 +329,39 @@ def _group_metrics(
             "denominator": len(quality_labels),
             "coverage": _pct(len(quality_labels), requests),
             "note": "task metrics require explicit verified quality labels; request success rate is not substituted",
-        },
-    }
+        }
+    data["task_metrics"] = task_block
     if requests > 0:
         data["actual_request_share"] = None  # filled by caller
     return data
+
+
+def _task_outcome_rows_by_variant(
+    db: Session,
+    asset: PromptAsset,
+    *,
+    experiment_id: str | None = None,
+) -> dict[tuple[str, str], list[dict[str, Any]]]:
+    """Group deduplicated TaskOutcome rows by (version_id, variant) for online task metrics."""
+    from ..models import TaskOutcome
+    from .task_outcome import GATE_LABEL_STATUSES, GATE_TRUST_LEVELS
+
+    stmt = select(TaskOutcome).where(TaskOutcome.workspace_id == asset.workspace_id, TaskOutcome.asset_id == asset.id)
+    if experiment_id:
+        stmt = stmt.where(TaskOutcome.experiment_id == experiment_id)
+    grouped: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for row in db.scalars(stmt):
+        usable = row.trust_level in GATE_TRUST_LEVELS and row.label_status in GATE_LABEL_STATUSES
+        grouped[(row.version_id or "", row.variant or "stable")].append(
+            {
+                "task_id": row.task_id,
+                "usable": usable,
+                "passed": row.label_status == "pass",
+                "trust_level": row.trust_level,
+                "label_status": row.label_status,
+            }
+        )
+    return grouped
 
 
 def compute_ab_stats(
@@ -341,6 +392,7 @@ def compute_ab_stats(
     )
     release_by_id = {row.id: row for row in releases}
     binding_stats = _binding_stats(db, asset.id)
+    task_outcomes_by_variant = _task_outcome_rows_by_variant(db, asset, experiment_id=experiment_id)
 
     entries: list[dict[str, Any]] = []
     for row in usage_rows:
@@ -452,6 +504,7 @@ def compute_ab_stats(
                 variant=original_variant,
                 target_share=share_target,
                 assignment_count=assignments_for_exp.get((ver_id, original_variant)),
+                task_labels=task_outcomes_by_variant.get((ver_id, original_variant), []),
             )
             metrics["actual_request_share"] = _pct(len(items), total_requests)
             metrics["actual_user_share"] = _pct(
