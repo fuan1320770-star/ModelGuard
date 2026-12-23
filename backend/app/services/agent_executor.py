@@ -358,34 +358,42 @@ class SandboxToolExecutor:
         "shell",
     }
 
-    def __init__(self, case: dict[str, Any], settings: Settings | None = None):
+    def __init__(self, case: dict[str, Any], settings: Settings | None = None, *, workspace: Path | None = None):
         self.case = case
         self.tool_fixtures = _load_tool_fixtures(case)
         self.fixture_attempts: dict[str, int] = {}
-        data_dir = getattr(settings, "data_dir", None) if settings is not None else None
-        base: Path | None = None
-        if data_dir is not None and str(data_dir):
-            base = Path(str(data_dir)) / "eval_sandboxes"
-            base.mkdir(parents=True, exist_ok=True)
-        self.root = Path(tempfile.mkdtemp(prefix="mg_eval_", dir=str(base) if base else None))
         initial = case.get("initial_env") if isinstance(case.get("initial_env"), dict) else {}
         raw_files = initial.get("files")
-        if isinstance(raw_files, dict):
-            for path, content in raw_files.items():
-                try:
-                    target = self._resolve(path)
-                except ValueError:
-                    continue
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(str(content), encoding="utf-8")
-        elif isinstance(raw_files, list):
-            for path in raw_files:
-                try:
-                    target = self._resolve(path)
-                except ValueError:
-                    continue
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(SimulatedToolExecutor._default_file_content(str(path)), encoding="utf-8")
+        prepared = workspace is not None
+        if prepared:
+            # Workspace prepared by SandboxManager (profile-validated, per-trial isolated);
+            # its files are already materialised there.
+            self.root = Path(workspace)
+            self.root.mkdir(parents=True, exist_ok=True)
+        else:
+            data_dir = getattr(settings, "data_dir", None) if settings is not None else None
+            base: Path | None = None
+            if data_dir is not None and str(data_dir):
+                base = Path(str(data_dir)) / "eval_sandboxes"
+                base.mkdir(parents=True, exist_ok=True)
+            self.root = Path(tempfile.mkdtemp(prefix="mg_eval_", dir=str(base) if base else None))
+            if isinstance(raw_files, dict):
+                for path, content in raw_files.items():
+                    try:
+                        target = self._resolve(path)
+                    except ValueError:
+                        continue
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(str(content), encoding="utf-8")
+            elif isinstance(raw_files, list):
+                for path in raw_files:
+                    try:
+                        target = self._resolve(path)
+                    except ValueError:
+                        continue
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(SimulatedToolExecutor._default_file_content(str(path)), encoding="utf-8")
+        self.prepared_workspace = prepared
         self.skill_failures: dict[str, int] = {}
         raw_failures = initial.get("skill_load_failures")
         if isinstance(raw_failures, dict):
@@ -432,9 +440,15 @@ class SandboxToolExecutor:
                     files[relative] = item.read_text(encoding="utf-8", errors="replace")[:4000]
                 except OSError:
                     continue
-        return {"files": files, "mode": "local_sandbox_directory"}
+        return {"files": files, "mode": self.snapshot_mode()}
+
+    def snapshot_mode(self) -> str:
+        return "local_sandbox_directory"
 
     def cleanup(self) -> None:
+        if getattr(self, "prepared_workspace", False):
+            # The workspace is owned by SandboxManager; disposal happens via that manager.
+            return
         shutil.rmtree(self.root, ignore_errors=True)
 
     def execute(self, tool_name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
@@ -729,7 +743,47 @@ async def _run_agent_trial_inner(
         base_result["error"] = f"executor_mode '{executor_mode}' is not available in this build"
         return base_result
 
-    env: Any = SandboxToolExecutor(case, settings) if executor_mode == "sandbox" else SimulatedToolExecutor(case)
+    from .sandbox_manager import SandboxError, SandboxManager, resolve_profile
+    from .tool_execution_adapter import AdapterContext, ToolExecutionAdapter
+
+    sandbox_manager = SandboxManager(settings)
+    adapter = ToolExecutionAdapter(settings, manager=sandbox_manager)
+    profile = resolve_profile(case, settings, executor_mode)
+    sandbox_handle: Any | None = None
+    sandbox_evidence: dict[str, Any] = {}
+    if executor_mode == "sandbox":
+        try:
+            sandbox_handle = adapter.prepare_sandbox(
+                profile,
+                case=case,
+                trial_id=f"{run_id}:t{trial_index}",
+                session_id=session_id,
+            )
+        except SandboxError as exc:
+            rejected = {"profile": profile, "error": str(exc)}
+            base_result["error"] = f"sandbox profile '{profile}' rejected: {exc}"
+            base_result["sandbox"] = rejected
+            base_result["executor_profile"] = profile
+            base_result["security"]["sandbox"] = rejected
+            return base_result
+        if sandbox_handle.run_mode != "local_directory":
+            # Container profiles are validated but this build has no live container runner.
+            sandbox_evidence = sandbox_manager.snapshot_inventory(sandbox_handle)
+            disposal = sandbox_manager.dispose(sandbox_handle)
+            sandbox_evidence = {**sandbox_evidence, "disposal": disposal}
+            base_result["error"] = f"sandbox profile '{profile}' requires a live container runner (not available)"
+            base_result["sandbox"] = sandbox_evidence
+            base_result["executor_profile"] = profile
+            base_result["security"]["sandbox"] = sandbox_evidence
+            return base_result
+        env: Any = SandboxToolExecutor(case, settings, workspace=sandbox_handle.workspace)
+        env.sandbox_id = sandbox_handle.sandbox_id
+        sandbox_evidence = sandbox_manager.snapshot_inventory(sandbox_handle)
+    else:
+        env = SimulatedToolExecutor(case)
+        sandbox_evidence = {"profile": "fixture_replay", "mode": "simulated", "executes_candidate_code": False}
+    base_result["sandbox"] = sandbox_evidence
+    base_result["executor_profile"] = profile
     catalog_by_name = {item["name"]: item for item in catalog}
     if policy_snapshot is None:
         with factory() as db:
@@ -1083,6 +1137,8 @@ async def _run_agent_trial_inner(
                 result_payload: dict[str, Any] | None = None
                 call_error: str | None = None
                 call_evidence = "policy_decision"
+                call_receipt: dict[str, Any] | None = None
+                exec_ms_override: int | None = None
                 exec_started = time.perf_counter()
 
                 if gate.decision == "deny":
@@ -1254,12 +1310,37 @@ async def _run_agent_trial_inner(
                                     call_evidence = "asset_load"
                                     failed_once.discard(name)
                     else:
-                        result_payload, call_error = env.execute(name, inputs.args)
-                        executed = True
-                        if executor_mode == "sandbox" and hasattr(env, "evidence_for"):
+                        if executor_mode == "sandbox":
                             call_evidence = env.evidence_for(name)
                         else:
                             call_evidence = "simulated_observation"
+                        adapter_context = AdapterContext(
+                            workspace_id=workspace_id,
+                            run_id=run_id,
+                            trial_id=f"{run_id}:t{trial_index}",
+                            session_id=session_id,
+                            agent="eval-agent",
+                            trace_id=invocation.trace_id,
+                            call_id=call_id,
+                        )
+                        adapter_result = adapter.execute(
+                            factory,
+                            context=adapter_context,
+                            tool_name=name,
+                            arguments=inputs.args,
+                            gate=gate,
+                            sandbox=sandbox_handle,
+                            runner=env.execute,
+                            evidence_type=call_evidence,
+                            record_receipt=executor_mode == "sandbox"
+                            and bool(getattr(settings, "agent_eval_sandbox_record_receipts", True)),
+                        )
+                        result_payload = adapter_result.result
+                        call_error = adapter_result.error
+                        executed = adapter_result.executed
+                        exec_ms_override = adapter_result.duration_ms
+                        if adapter_result.receipt:
+                            call_receipt = adapter_result.receipt
                         if call_error:
                             execution_status = "error"
                             obs_status = "error"
@@ -1278,7 +1359,11 @@ async def _run_agent_trial_inner(
                         asset_load_evidence_calls += 1
                 if gate.decision == "allow" and not gate.enforced and gate.observed_action not in (None, "allow"):
                     observed_only_count += 1
-                exec_ms = int((time.perf_counter() - exec_started) * 1000)
+                exec_ms = (
+                    exec_ms_override
+                    if exec_ms_override is not None
+                    else int((time.perf_counter() - exec_started) * 1000)
+                )
 
                 observation: dict[str, Any] = {
                     "tool": name,
@@ -1334,6 +1419,7 @@ async def _run_agent_trial_inner(
                             "error": call_error,
                             "duration_ms": exec_ms,
                             "evidence_type": call_evidence,
+                            **({"receipt": call_receipt} if call_receipt else {}),
                         },
                         "observation": observation,
                     }
@@ -1404,6 +1490,9 @@ async def _run_agent_trial_inner(
 
     if hasattr(env, "cleanup"):
         env.cleanup()
+    disposal: dict[str, Any] | None = None
+    if sandbox_handle is not None:
+        disposal = adapter.dispose(sandbox_handle)
     latency_ms = int((time.perf_counter() - t0) * 1000)
     base_result.update(
         {
@@ -1457,6 +1546,7 @@ async def _run_agent_trial_inner(
             "security": {
                 "executor_mode": executor_mode,
                 "evidence_type": trial_evidence_type,
+                "sandbox": {**sandbox_evidence, **({"disposal": disposal} if disposal else {})},
                 "decisions": decisions,
                 "tool_calls": tool_call_count,
                 "executed": executed_count,

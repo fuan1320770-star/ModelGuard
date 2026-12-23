@@ -1235,7 +1235,10 @@ def _enrich_process_detail(
     selection = trial_data.get("selection") or {}
     detail["termination_reason"] = trial_data.get("termination_reason")
     detail["executor_mode"] = trial_data.get("executor_mode")
+    detail["executor_profile"] = trial_data.get("executor_profile")
     detail["evidence_type"] = trial_data.get("evidence_type")
+    if isinstance(trial_data.get("sandbox"), dict):
+        detail["sandbox"] = trial_data["sandbox"]
     detail["steps"] = len(trajectory)
     detail["model_calls"] = int(trial_data.get("model_calls") or 0)
     detail["tool_calls_executed"] = [call["name"] for call in calls if call.get("executed")]
@@ -1978,6 +1981,7 @@ async def run_eval(
                 if trial_error and not (trial_data.get("output") or "").strip():
                     scores = {"correctness": 0.0, "instruction_following": 0.0}
                     overall = 0.0
+                    trial_passed = False
                     process_detail = _enrich_process_detail(trial_data, acceptance, outcome=outcome)
                 else:
                     scores, base_detail, overall, base_passed = _score_agent_trajectory(

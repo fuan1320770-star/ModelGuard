@@ -104,6 +104,9 @@ class EvalCaseIn(BaseModel):
     anchor: bool = False
     collected_at: str | None = Field(default=None, max_length=40)
     observed_output: str | None = None
+    # §6.14 sandbox executor profile selection and container image (whitelisted server-side).
+    executor_profile: str | None = Field(default=None, max_length=40)
+    sandbox_image: str | None = Field(default=None, max_length=200)
 
 
 DatasetRole = Literal["smoke", "public_benchmark", "replay_candidate", "golden", "regression", "challenge"]

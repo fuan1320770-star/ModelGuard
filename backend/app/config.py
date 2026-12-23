@@ -161,6 +161,17 @@ class Settings(BaseSettings):
     sandbox_admission_gate_enabled: bool = True  # block sessions whose snapshot has critical drift
     session_auto_quarantine_on_critical: bool = False
 
+    # SandboxManager / ToolExecutionAdapter (v4 §6.14): per-trial isolation profile selection
+    # and trusted container runner configuration. Container profiles stay unavailable unless
+    # an operator explicitly enables the docker runner and allowlists images.
+    agent_eval_sandbox_profile: str = ""  # optional default executor_profile for sandbox trials
+    agent_eval_sandbox_docker_enabled: bool = False
+    agent_eval_sandbox_images: str = ""  # comma-separated allowlisted image references
+    agent_eval_sandbox_max_memory_bytes: int = 0  # 0 = no explicit cap in local mode
+    agent_eval_sandbox_max_workspace_bytes: int = 0
+    agent_eval_sandbox_max_cpu: float = 1.0
+    agent_eval_sandbox_record_receipts: bool = True  # persist eval ToolExecution receipts
+
     # Runtime kill switch: freeze/terminate container and revoke session on critical runtime findings.
     kill_switch_enabled: bool = True
     kill_switch_docker_enabled: bool = False
