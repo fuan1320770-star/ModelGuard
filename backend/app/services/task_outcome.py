@@ -31,6 +31,7 @@ from ..models import (
     iso,
     utcnow,
 )
+from .agent_executor import normalize_executor_mode
 from .dataset_governance import approved_revision
 from .eval_metrics import canonical_hash, wilson_interval
 
@@ -751,7 +752,7 @@ def create_shadow_experiment(
         "writes_production_state": False,
         "writes_real_tools": False,
         "mode": "isolated",
-        "executor_mode": "sandbox" if (config or {}).get("executor_mode") == "sandbox" else "simulated",
+        "executor_mode": normalize_executor_mode((config or {}).get("executor_mode") or "simulated"),
     }
     shadow = ShadowExperiment(
         id=new_id("shd"),

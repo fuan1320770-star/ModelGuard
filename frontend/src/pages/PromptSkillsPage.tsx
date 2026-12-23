@@ -205,7 +205,7 @@ export function PromptSkillsPage() {
     seed: 20261220,
     bootstrap_samples: 1000,
     confidence: 0.95,
-    executor_mode: "simulated" as "simulated" | "sandbox",
+    executor_mode: "simulated" as "simulated" | "local_workspace",
     gate_config: EMPTY_GATE_CONFIG,
   });
 
@@ -2382,12 +2382,12 @@ export function PromptSkillsPage() {
                 onChange={(event) =>
                   setExperimentDraft((current) => ({
                     ...current,
-                    executor_mode: event.target.value as "simulated" | "sandbox",
+                    executor_mode: event.target.value as "simulated" | "local_workspace",
                   }))
                 }
               >
                 <option value="simulated">simulated</option>
-                <option value="sandbox">sandbox (local controlled directory)</option>
+                <option value="local_workspace">local_workspace (per-trial workspace)</option>
               </select>
             </label>
             <label className="field">

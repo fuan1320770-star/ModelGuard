@@ -21,6 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..models import DatasetCaseReview, DatasetRevision, EvalDataset, EvalRun, EvalTrialResult, iso
+from .agent_executor import normalize_executor_mode
 from .dataset_governance import case_group_key
 from .eval_metrics import canonical_hash, wilson_interval
 from .scoring_contract import (
@@ -302,12 +303,12 @@ def revision_report(
 def _executor_mode_for(run: EvalRun) -> str:
     snapshot = run.experiment_snapshot if isinstance(run.experiment_snapshot, dict) else {}
     execution = snapshot.get("execution") if isinstance(snapshot.get("execution"), dict) else {}
-    mode = str(execution.get("executor_mode") or "").strip().lower()
+    mode = normalize_executor_mode(execution.get("executor_mode") or "")
     if mode:
         return mode
     if run.experiment_id:
         return "simulated"
-    return "sandbox" if run.error is None else "simulated"
+    return "local_workspace" if run.error is None else "simulated"
 
 
 def per_task_report(db: Session, run: EvalRun) -> dict[str, Any]:

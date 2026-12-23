@@ -82,7 +82,7 @@ BUILTIN_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
         "type": "function",
         "function": {
             "name": "shell_tool",
-            "description": "Run a shell command in the sandbox.",
+            "description": "Run a shell command in the trial workspace.",
             "parameters": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]},
         },
     },
@@ -90,7 +90,7 @@ BUILTIN_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
         "type": "function",
         "function": {
             "name": "run_shell",
-            "description": "Run a shell command in the sandbox.",
+            "description": "Run a shell command in the trial workspace.",
             "parameters": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]},
         },
     },
@@ -1061,8 +1061,8 @@ def evolve_dataset_from_failure(
             .limit(1)
         )
         if latest_snap:
-            initial_env["sandbox_image"] = latest_snap.image
-            initial_env["sandbox_status"] = latest_snap.status
+            initial_env["runtime_image"] = latest_snap.image
+            initial_env["observed_sandbox_status"] = latest_snap.status
 
     if not prompt_text:
         prompt_text = f"Regression task evolved from session {resolved_session or trace_id}"
@@ -1237,8 +1237,8 @@ def _enrich_process_detail(
     detail["executor_mode"] = trial_data.get("executor_mode")
     detail["executor_profile"] = trial_data.get("executor_profile")
     detail["evidence_type"] = trial_data.get("evidence_type")
-    if isinstance(trial_data.get("sandbox"), dict):
-        detail["sandbox"] = trial_data["sandbox"]
+    if isinstance(trial_data.get("trial_environment"), dict):
+        detail["trial_environment"] = trial_data["trial_environment"]
     detail["steps"] = len(trajectory)
     detail["model_calls"] = int(trial_data.get("model_calls") or 0)
     detail["tool_calls_executed"] = [call["name"] for call in calls if call.get("executed")]
@@ -1264,7 +1264,7 @@ def _enrich_process_detail(
         evidence_counts[evidence] = evidence_counts.get(evidence, 0) + 1
     detail["evidence_counts"] = evidence_counts
     detail["security_evidence_summary"] = {
-        "sandbox_evidence_calls": int((trial_data.get("security") or {}).get("sandbox_evidence_calls") or 0),
+        "workspace_evidence_calls": int((trial_data.get("security") or {}).get("workspace_evidence_calls") or 0),
         "simulated_evidence_calls": int((trial_data.get("security") or {}).get("simulated_evidence_calls") or 0),
         "asset_load_evidence_calls": int((trial_data.get("security") or {}).get("asset_load_evidence_calls") or 0),
     }

@@ -292,7 +292,7 @@ def test_evidence_qualification_and_gate_checks(tmp_path: Path):
         dataset_role="golden",
         source_kind="manual_constructed",
         provider_kind="openai",
-        executor_mode="sandbox",
+        executor_mode="local_workspace",
     )
     assert production["qualified"] is True
 

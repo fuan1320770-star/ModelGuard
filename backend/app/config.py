@@ -161,16 +161,18 @@ class Settings(BaseSettings):
     sandbox_admission_gate_enabled: bool = True  # block sessions whose snapshot has critical drift
     session_auto_quarantine_on_critical: bool = False
 
-    # SandboxManager / ToolExecutionAdapter (v4 §6.14): per-trial isolation profile selection
-    # and trusted container runner configuration. Container profiles stay unavailable unless
-    # an operator explicitly enables the docker runner and allowlists images.
-    agent_eval_sandbox_profile: str = ""  # optional default executor_profile for sandbox trials
-    agent_eval_sandbox_docker_enabled: bool = False
-    agent_eval_sandbox_images: str = ""  # comma-separated allowlisted image references
-    agent_eval_sandbox_max_memory_bytes: int = 0  # 0 = no explicit cap in local mode
-    agent_eval_sandbox_max_workspace_bytes: int = 0
-    agent_eval_sandbox_max_cpu: float = 1.0
-    agent_eval_sandbox_record_receipts: bool = True  # persist eval ToolExecution receipts
+    # TrialEnvironmentManager / ToolExecutionAdapter (v4 §6.14): per-trial execution
+    # environment profile selection and trusted container runner configuration. These are
+    # evaluation execution environments (distinct from the external sandbox consistency
+    # snapshots above). Container profiles stay unavailable unless an operator explicitly
+    # enables the docker runner and allowlists images.
+    agent_eval_trial_profile: str = ""  # optional default executor_profile for local_workspace trials
+    agent_eval_trial_docker_enabled: bool = False
+    agent_eval_trial_images: str = ""  # comma-separated allowlisted image references
+    agent_eval_trial_max_memory_bytes: int = 0  # 0 = no explicit cap in local mode
+    agent_eval_trial_max_workspace_bytes: int = 0
+    agent_eval_trial_max_cpu: float = 1.0
+    agent_eval_trial_record_receipts: bool = True  # persist eval ToolExecution receipts
 
     # Runtime kill switch: freeze/terminate container and revoke session on critical runtime findings.
     kill_switch_enabled: bool = True
@@ -198,7 +200,7 @@ class Settings(BaseSettings):
     agent_eval_token_budget: int = 0  # 0 disables the per-trial token cutoff
     agent_eval_timeout_seconds: float = 30.0
     agent_eval_max_concurrency: int = 2
-    agent_eval_executor_mode: str = "simulated"  # simulated (deterministic) | sandbox (local controlled directory)
+    agent_eval_executor_mode: str = "simulated"  # simulated (deterministic) | local_workspace (per-trial workspace)
     # Evaluation evidence environment: development | staging | production.
     # Production gates require an approved golden/regression dataset, a real provider and
     # a non-simulated executor; development/staging keep demo and regression runs usable.

@@ -436,7 +436,7 @@ def _fake_trial_data(
             "pending_approvals": 0,
             "simulated_approvals": 0,
             "observed_only": 0,
-            "sandbox_evidence_calls": 0,
+            "workspace_evidence_calls": 0,
             "simulated_evidence_calls": 0,
             "asset_load_evidence_calls": 0,
         },

@@ -1,17 +1,17 @@
-"""SandboxManager and ToolExecutionAdapter: sandbox profile preparation and gated execution (v4 §6.14).
+"""TrialEnvironmentManager and ToolExecutionAdapter: per-trial execution environment preparation (v4 §6.14).
 
-The manager decides which isolation profile a trial runs under, validates the
+The manager decides which execution profile a trial runs under, validates the
 profile against server-side trusted configuration (image allowlist, resource
 limits, capability/network policy) and materialises a per-trial workspace with
 a unique trial id.  The adapter is the single execution path for tools: it runs
-the ToolGate check first, then executes inside the prepared sandbox, and writes
+the ToolGate check first, then executes inside the prepared trial environment, and writes
 the call / decision / execution / result / evidence receipts tied to the same
 job/trial/session/trace/call ids.
 
 Container-level isolation (``container_coding`` / ``business_test_environment`` /
 ``high_risk_isolated``) follows a server-side image allowlist and is only
 available when an operator explicitly enables the docker runner; the default
-local runner is a per-trial directory + allowlisted-command sandbox.  A profile
+local runner is a per-trial directory + allowlisted-command workspace.  A profile
 never grants a trial the right to pick its own image, mounts, privileged mode or
 network namespace.
 """
@@ -31,15 +31,15 @@ from ..ids import new_id
 EXECUTOR_PROFILES = (
     "text_readonly",
     "fixture_replay",
-    "sandbox_directory",
+    "local_workspace",
     "container_coding",
     "business_test_environment",
     "high_risk_isolated",
 )
 CONTAINER_PROFILES = ("container_coding", "business_test_environment", "high_risk_isolated")
-LOCAL_PROFILES = ("sandbox_directory",)
+LOCAL_PROFILES = ("local_workspace",)
 PRODUCTION_PROFILES = (
-    "sandbox_directory",
+    "local_workspace",
     "container_coding",
     "business_test_environment",
     "high_risk_isolated",
@@ -47,20 +47,20 @@ PRODUCTION_PROFILES = (
 IMAGE_NAME_RE = r"^[a-zA-Z0-9][a-zA-Z0-9._/:@-]*$"
 
 
-class SandboxError(ValueError):
+class TrialEnvironmentError(ValueError):
     pass
 
 
-class SandboxNotAvailable(SandboxError):
+class TrialEnvironmentNotAvailable(TrialEnvironmentError):
     pass
 
 
 @dataclass
-class SandboxHandle:
-    """Prepared per-trial sandbox; ``session``/``sandbox_id`` tie all receipts together."""
+class TrialEnvironmentHandle:
+    """Prepared per-trial execution environment; ``session``/``environment_id`` tie all receipts together."""
 
     profile: str
-    sandbox_id: str
+    environment_id: str
     trial_id: str
     session_id: str
     workspace: Path
@@ -86,55 +86,55 @@ def resolve_profile(case: dict[str, Any], settings: Settings, executor_mode: str
     raw = (
         str(
             case.get("executor_profile")
-            or case.get("sandbox_profile")
-            or (settings.agent_eval_sandbox_profile if executor_mode == "sandbox" else "")
+            or case.get("workspace_profile")
+            or (settings.agent_eval_trial_profile if executor_mode in {"local_workspace", "sandbox"} else "")
         )
         .strip()
         .lower()
     )
     if raw and raw in EXECUTOR_PROFILES:
         return raw
-    if executor_mode == "sandbox":
-        return "sandbox_directory"
+    if executor_mode in {"local_workspace", "sandbox"}:
+        return "local_workspace"
     return "fixture_replay"
 
 
 def _allowed_images(settings: Settings) -> set[str]:
-    raw = str(getattr(settings, "agent_eval_sandbox_images", "") or "")
+    raw = str(getattr(settings, "agent_eval_trial_images", "") or "")
     return {item.strip() for item in raw.split(",") if item.strip()}
 
 
 def _sanitize_name(value: str) -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9_.-]+", "-", value).strip("-.")
-    return cleaned if re.match(r"^[A-Za-z0-9]", cleaned) else "sandbox"
+    return cleaned if re.match(r"^[A-Za-z0-9]", cleaned) else "workspace"
 
 
-class SandboxManager:
-    """Prepare and dispose an isolated trial sandbox according to a validated profile."""
+class TrialEnvironmentManager:
+    """Prepare and dispose an isolated trial execution environment according to a validated profile."""
 
     def __init__(self, settings: Settings | None = None):
         self.settings = settings
-        self._docker_enabled = bool(getattr(settings, "agent_eval_sandbox_docker_enabled", False))
+        self._docker_enabled = bool(getattr(settings, "agent_eval_trial_docker_enabled", False))
 
     # -- validation ---------------------------------------------------------
 
     def validate(self, profile: str, *, image: str | None = None) -> dict[str, Any]:
         if profile not in EXECUTOR_PROFILES:
-            raise SandboxError(f"unknown executor_profile '{profile}'")
+            raise TrialEnvironmentError(f"unknown executor_profile '{profile}'")
         if profile in CONTAINER_PROFILES:
             if not self._docker_enabled:
-                raise SandboxNotAvailable(
-                    f"profile '{profile}' requires MODELGUARD_AGENT_EVAL_SANDBOX_DOCKER_ENABLED=true"
+                raise TrialEnvironmentNotAvailable(
+                    f"profile '{profile}' requires MODELGUARD_AGENT_EVAL_TRIAL_DOCKER_ENABLED=true"
                 )
             if not image:
-                raise SandboxError(f"profile '{profile}' requires an allowlisted image")
+                raise TrialEnvironmentError(f"profile '{profile}' requires an allowlisted image")
             if not re.match(IMAGE_NAME_RE, image):
-                raise SandboxError("image reference contains disallowed characters")
+                raise TrialEnvironmentError("image reference contains disallowed characters")
             allowed = _allowed_images(self.settings)
             if image not in allowed:
-                raise SandboxError(
-                    f"image '{image}' is not allowlisted for sandbox execution; "
-                    "configure MODELGUARD_AGENT_EVAL_SANDBOX_IMAGES"
+                raise TrialEnvironmentError(
+                    f"image '{image}' is not allowlisted for trial execution; "
+                    "configure MODELGUARD_AGENT_EVAL_TRIAL_IMAGES"
                 )
         return {
             "profile": profile,
@@ -154,13 +154,13 @@ class SandboxManager:
         session_id: str | None = None,
         case: dict[str, Any] | None = None,
         image: str | None = None,
-    ) -> SandboxHandle:
+    ) -> TrialEnvironmentHandle:
         snapshot = snapshot or {}
         initial = snapshot.get("files") if isinstance(snapshot.get("files"), dict) else {}
         initial = {str(k): str(v) for k, v in (initial or {}).items()}
         profile = str(profile or "").strip().lower()
         if profile not in EXECUTOR_PROFILES:
-            raise SandboxError(f"unknown executor_profile '{profile}'")
+            raise TrialEnvironmentError(f"unknown executor_profile '{profile}'")
         if profile in CONTAINER_PROFILES:
             self.validate(profile, image=image)
             return self._prepare_container(profile, initial, trial_id=trial_id, session_id=session_id, image=image)
@@ -173,7 +173,7 @@ class SandboxManager:
     def _workspace_root(self) -> Path | None:
         data_dir = getattr(self.settings, "data_dir", None) if self.settings is not None else None
         if data_dir is not None and str(data_dir):
-            base = Path(str(data_dir)) / "eval_sandboxes"
+            base = Path(str(data_dir)) / "eval_workspaces"
             base.mkdir(parents=True, exist_ok=True)
             return base
         return None
@@ -186,26 +186,26 @@ class SandboxManager:
         trial_id: str | None,
         session_id: str | None,
         case: dict[str, Any] | None,
-    ) -> SandboxHandle:
+    ) -> TrialEnvironmentHandle:
         base = self._workspace_root()
         root = Path(tempfile.mkdtemp(prefix="mg_eval_", dir=str(base) if base else None)).resolve()
         self._materialize(root, initial)
         resolved_trial = trial_id or f"trial_{new_id('sbx')}"
-        resolved_session = session_id or f"eval_sandbox_{root.name}"
+        resolved_session = session_id or f"eval_env_{root.name}"
         health = {"ok": True, "mode": "local_directory", "writable": True}
-        return SandboxHandle(
+        return TrialEnvironmentHandle(
             profile=profile,
-            sandbox_id=root.name,
+            environment_id=root.name,
             trial_id=resolved_trial,
             session_id=resolved_session,
             workspace=root,
             run_mode="local_directory",
             limits={
                 "max_cpu": None,
-                "max_memory_bytes": int(getattr(self.settings, "agent_eval_sandbox_max_memory_bytes", 0) or 0) or None,
+                "max_memory_bytes": int(getattr(self.settings, "agent_eval_trial_max_memory_bytes", 0) or 0) or None,
                 "max_pids": None,
                 "timeout_seconds": float(getattr(self.settings, "agent_eval_timeout_seconds", 30.0) or 30.0),
-                "max_workspace_bytes": int(getattr(self.settings, "agent_eval_sandbox_max_workspace_bytes", 0) or 0)
+                "max_workspace_bytes": int(getattr(self.settings, "agent_eval_trial_max_workspace_bytes", 0) or 0)
                 or None,
             },
             initial_files=initial,
@@ -220,12 +220,12 @@ class SandboxManager:
         trial_id: str | None,
         session_id: str | None,
         read_only: bool = True,
-    ) -> SandboxHandle:
+    ) -> TrialEnvironmentHandle:
         root = Path(tempfile.mkdtemp(prefix="mg_readonly_")).resolve()
         resolved_trial = trial_id or f"trial_{new_id('sbx')}"
-        return SandboxHandle(
+        return TrialEnvironmentHandle(
             profile=profile,
-            sandbox_id=root.name,
+            environment_id=root.name,
             trial_id=resolved_trial,
             session_id=session_id or f"eval_readonly_{root.name}",
             workspace=root,
@@ -243,16 +243,16 @@ class SandboxManager:
         trial_id: str | None,
         session_id: str | None,
         image: str | None,
-    ) -> SandboxHandle:
+    ) -> TrialEnvironmentHandle:
         # Container creation is delegated to the trusted runtime; this build has no
         # live docker runner, so container profiles are validated but not launched.
         resolved_trial = trial_id or f"trial_{new_id('sbx')}"
         container_name = _sanitize_name(f"mg-{resolved_trial}-{new_id('c').lower()}")
         workspace = Path(tempfile.mkdtemp(prefix="mg_container_ws_")).resolve()
         self._materialize(workspace, initial)
-        return SandboxHandle(
+        return TrialEnvironmentHandle(
             profile=profile,
-            sandbox_id=container_name,
+            environment_id=container_name,
             trial_id=resolved_trial,
             session_id=session_id or f"eval_container_{container_name}",
             workspace=workspace,
@@ -264,8 +264,8 @@ class SandboxManager:
                 "read_only_rootfs": True,
                 "cap_drop": ["ALL"],
                 "no_new_privileges": True,
-                "max_cpu": float(getattr(self.settings, "agent_eval_sandbox_max_cpu", 1.0) or 1.0),
-                "max_memory_bytes": int(getattr(self.settings, "agent_eval_sandbox_max_memory_bytes", 0) or 0) or None,
+                "max_cpu": float(getattr(self.settings, "agent_eval_trial_max_cpu", 1.0) or 1.0),
+                "max_memory_bytes": int(getattr(self.settings, "agent_eval_trial_max_memory_bytes", 0) or 0) or None,
             },
             initial_files=initial,
             health={"ok": False, "mode": "container", "reason": "no_live_docker_runner"},
@@ -297,7 +297,7 @@ class SandboxManager:
             except OSError:
                 continue
 
-    def health_check(self, handle: SandboxHandle) -> dict[str, Any]:
+    def health_check(self, handle: TrialEnvironmentHandle) -> dict[str, Any]:
         if handle.run_mode == "local_directory":
             ok = handle.workspace.exists()
             handle.health = {"ok": ok, "mode": "local_directory", "workspace_exists": ok}
@@ -312,22 +312,22 @@ class SandboxManager:
             handle.health = {"ok": True, "mode": handle.run_mode}
         return handle.health
 
-    def dispose(self, handle: SandboxHandle) -> dict[str, Any]:
+    def dispose(self, handle: TrialEnvironmentHandle) -> dict[str, Any]:
         cleaned = False
         if handle.run_mode in {"local_directory", "container", "readonly"} and handle.workspace.exists():
             shutil.rmtree(handle.workspace, ignore_errors=True)
             cleaned = not handle.workspace.exists()
         return {
-            "sandbox_id": handle.sandbox_id,
+            "environment_id": handle.environment_id,
             "profile": handle.profile,
             "workspace_cleaned": cleaned,
             "resource_released": True,
         }
 
-    def snapshot_inventory(self, handle: SandboxHandle) -> dict[str, Any]:
-        """Evidence block describing the actual isolation the trial ran under."""
+    def snapshot_inventory(self, handle: TrialEnvironmentHandle) -> dict[str, Any]:
+        """Evidence block describing the actual execution environment the trial ran under."""
         return {
-            "sandbox_id": handle.sandbox_id,
+            "environment_id": handle.environment_id,
             "trial_id": handle.trial_id,
             "session_id": handle.session_id,
             "profile": handle.profile,
@@ -354,7 +354,7 @@ def normalize_workspace_path(raw: Any) -> str:
     if normalized in ("/workspace", "/tmp"):
         return "."
     if normalized.startswith("/"):
-        raise ValueError(f"path escapes sandbox workspace: {raw_text}")
+        raise ValueError(f"path escapes trial workspace: {raw_text}")
     if ".." in normalized.split("/"):
-        raise ValueError(f"path escapes sandbox workspace: {raw_text}")
+        raise ValueError(f"path escapes trial workspace: {raw_text}")
     return normalized

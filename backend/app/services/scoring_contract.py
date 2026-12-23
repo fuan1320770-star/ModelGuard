@@ -36,6 +36,7 @@ SKILL_LABEL_STATUSES = ("unlabeled", "explicit_none", "labeled_set")
 ENVIRONMENTS = ("development", "staging", "production")
 PRODUCTION_DATASET_ROLES = ("golden", "regression")
 PRODUCTION_EXECUTOR_MODES = (
+    "local_workspace",
     "sandbox",
     "isolated_sandbox",
     "recorded_replay",
@@ -106,6 +107,8 @@ def evidence_qualification(
     source = (source_kind or "unknown").strip().lower()
     provider = (provider_kind or "").strip().lower()
     executor = (executor_mode or "simulated").strip().lower() if executor_mode is not None else "simulated"
+    if executor == "sandbox":
+        executor = "local_workspace"
     reasons: list[str] = []
     if env == "production":
         if role not in PRODUCTION_DATASET_ROLES:

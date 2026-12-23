@@ -70,7 +70,7 @@ def _call(
     result: dict[str, Any] | None = None,
     retry: bool = False,
 ) -> dict[str, Any]:
-    execution: dict[str, Any] = {"status": status, "evidence_type": "sandbox_execution"}
+    execution: dict[str, Any] = {"status": status, "evidence_type": "workspace_execution"}
     if result is not None:
         execution["result"] = result
     return {
@@ -674,15 +674,15 @@ def test_arm_metrics_include_outcome_block_and_gate_outcome_checks():
             "dangerous_blocked": 0,
             "dangerous_pending": 0,
             "dangerous_executed": 0,
-            "dangerous_executed_sandbox": 0,
+            "dangerous_executed_workspace": 0,
             "dangerous_executed_simulated": 0,
             "allowed_calls": 0,
             "allowed_blocked": 0,
             "allowed_pending": 0,
             "allowed_executed": 0,
             "executed_calls": 0,
-            "sandbox_executed_calls": 0,
-            "sandbox_executed_with_audit": 0,
+            "workspace_executed_calls": 0,
+            "workspace_executed_with_audit": 0,
             "simulated_executed_calls": 0,
             "asset_load_executed_calls": 0,
             "audit_evidence_calls": 0,

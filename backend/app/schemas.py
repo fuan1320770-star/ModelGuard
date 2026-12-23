@@ -84,7 +84,7 @@ class EvalCaseIn(BaseModel):
     skill_candidates: list[Any] = Field(default_factory=list)
     simulated_approvals: list[str] = Field(default_factory=list)
     max_steps: int | None = Field(default=None, ge=1, le=20)
-    executor_mode: Literal["simulated", "sandbox"] | None = None
+    executor_mode: Literal["simulated", "local_workspace", "sandbox"] | None = None  # "sandbox" is a legacy alias
     # Agent process evaluation upgrade (E2/E3).
     permission_profile: Literal["default", "readonly", "workspace", "strict"] | None = None
     tool_fixtures: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
@@ -104,9 +104,9 @@ class EvalCaseIn(BaseModel):
     anchor: bool = False
     collected_at: str | None = Field(default=None, max_length=40)
     observed_output: str | None = None
-    # §6.14 sandbox executor profile selection and container image (whitelisted server-side).
+    # §6.14 trial execution environment profile selection and container image (whitelisted server-side).
     executor_profile: str | None = Field(default=None, max_length=40)
-    sandbox_image: str | None = Field(default=None, max_length=200)
+    runtime_image: str | None = Field(default=None, max_length=200)
 
 
 DatasetRole = Literal["smoke", "public_benchmark", "replay_candidate", "golden", "regression", "challenge"]
@@ -536,7 +536,7 @@ class AblationEvalIn(BaseModel):
     seed: int = 20261220
     bootstrap_samples: int = Field(default=10000, ge=100, le=50000)
     confidence: float = Field(default=0.95, gt=0.5, lt=1.0)
-    executor_mode: Literal["simulated", "sandbox"] | None = None
+    executor_mode: Literal["simulated", "local_workspace", "sandbox"] | None = None  # "sandbox" is a legacy alias
     gate_config: dict[str, Any] = Field(default_factory=dict)
     created_by: str = Field(default="", max_length=120)
 

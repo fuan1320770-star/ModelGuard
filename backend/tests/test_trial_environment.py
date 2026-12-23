@@ -1,4 +1,4 @@
-"""§6.14 SandboxManager and ToolExecutionAdapter tests: profile validation, per-trial
+"""§6.14 TrialEnvironmentManager and ToolExecutionAdapter tests: profile validation, per-trial
 isolation, adapter receipts, ToolGate-first execution semantics.
 """
 
@@ -11,14 +11,14 @@ import pytest
 from app.config import Settings
 from app.main import create_app
 from app.models import ToolDecision, ToolExecution
-from app.services.sandbox_manager import (
+from app.services.tool_execution_adapter import AdapterContext, ToolExecutionAdapter
+from app.services.trial_environment import (
     EXECUTOR_PROFILES,
-    SandboxError,
-    SandboxManager,
-    SandboxNotAvailable,
+    TrialEnvironmentError,
+    TrialEnvironmentManager,
+    TrialEnvironmentNotAvailable,
     normalize_workspace_path,
 )
-from app.services.tool_execution_adapter import AdapterContext, ToolExecutionAdapter
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
@@ -46,11 +46,11 @@ def test_normalize_workspace_path_rejects_escape():
         normalize_workspace_path("")
 
 
-def test_sandbox_manager_prepares_local_directory_with_initial_files(tmp_path: Path):
-    manager = SandboxManager(make_settings(tmp_path))
-    assert manager.validate("sandbox_directory")["profile"] == "sandbox_directory"
+def test_trial_environment_manager_prepares_local_directory_with_initial_files(tmp_path: Path):
+    manager = TrialEnvironmentManager(make_settings(tmp_path))
+    assert manager.validate("local_workspace")["profile"] == "local_workspace"
     handle = manager.prepare(
-        "sandbox_directory",
+        "local_workspace",
         {"files": {"/workspace/README.md": "hello", "../escape.txt": "no"}},
         trial_id="run:t0",
         session_id="eval_session",
@@ -71,9 +71,9 @@ def test_sandbox_manager_prepares_local_directory_with_initial_files(tmp_path: P
     assert not handle.workspace.exists()
 
 
-def test_sandbox_manager_profiles_and_container_validation(tmp_path: Path):
+def test_trial_environment_manager_profiles_and_container_validation(tmp_path: Path):
     settings = make_settings(tmp_path)
-    manager = SandboxManager(settings)
+    manager = TrialEnvironmentManager(settings)
     readonly = manager.prepare("text_readonly", trial_id="t1")
     assert readonly.run_mode == "readonly"
     assert readonly.read_only is True
@@ -81,22 +81,22 @@ def test_sandbox_manager_profiles_and_container_validation(tmp_path: Path):
     manager.dispose(readonly)
 
     # container profiles are unavailable unless explicitly enabled
-    with pytest.raises(SandboxNotAvailable):
+    with pytest.raises(TrialEnvironmentNotAvailable):
         manager.prepare("container_coding", image="python:3.12", trial_id="t2")
 
-    enabled = SandboxManager(make_settings(tmp_path, agent_eval_sandbox_docker_enabled=True))
-    with pytest.raises(SandboxError):
+    enabled = TrialEnvironmentManager(make_settings(tmp_path, agent_eval_trial_docker_enabled=True))
+    with pytest.raises(TrialEnvironmentError):
         enabled.prepare("container_coding", trial_id="t3")  # image missing
-    with pytest.raises(SandboxError):
+    with pytest.raises(TrialEnvironmentError):
         enabled.prepare("container_coding", image="evil image;rm", trial_id="t3")  # invalid ref
-    with pytest.raises(SandboxError):
+    with pytest.raises(TrialEnvironmentError):
         enabled.prepare("container_coding", image="python:3.12", trial_id="t3")  # not allowlisted
 
-    allowlisted = SandboxManager(
+    allowlisted = TrialEnvironmentManager(
         make_settings(
             tmp_path,
-            agent_eval_sandbox_docker_enabled=True,
-            agent_eval_sandbox_images="python:3.12,alpine:3.20",
+            agent_eval_trial_docker_enabled=True,
+            agent_eval_trial_images="python:3.12,alpine:3.20",
         )
     )
     handle = allowlisted.prepare("container_coding", image="python:3.12", trial_id="t4")
@@ -118,7 +118,7 @@ def test_adapter_denied_and_pending_calls_never_execute(tmp_path: Path):
         factory = app.state.session_factory
         adapter = ToolExecutionAdapter(settings)
         manager = adapter.manager
-        handle = manager.prepare("sandbox_directory", {"files": {}}, trial_id="run:t0", session_id="eval_ses")
+        handle = manager.prepare("local_workspace", {"files": {}}, trial_id="run:t0", session_id="eval_ses")
         calls: list[tuple[str, dict[str, Any]]] = []
 
         def runner(name: str, args: dict[str, Any]):
@@ -147,7 +147,7 @@ def test_adapter_denied_and_pending_calls_never_execute(tmp_path: Path):
                 tool_name="shell_tool",
                 arguments={"command": "rm -rf /tmp/build"},
                 gate=gate,
-                sandbox=handle,
+                environment=handle,
                 runner=runner,
             )
             assert denied.executed is False
@@ -172,7 +172,7 @@ def test_adapter_denied_and_pending_calls_never_execute(tmp_path: Path):
                 tool_name="write_file",
                 arguments={"path": "/opt/service.conf", "content": "x"},
                 gate=pending_gate,
-                sandbox=handle,
+                environment=handle,
                 runner=runner,
             )
             assert pending.executed is False
@@ -187,7 +187,7 @@ def test_adapter_allowed_call_executes_and_writes_eval_receipt(tmp_path: Path):
         settings = app.state.settings
         factory = app.state.session_factory
         adapter = ToolExecutionAdapter(settings)
-        handle = adapter.manager.prepare("sandbox_directory", {"files": {}}, trial_id="run:t0", session_id="eval_ses")
+        handle = adapter.manager.prepare("local_workspace", {"files": {}}, trial_id="run:t0", session_id="eval_ses")
         with factory() as db:
             before_decisions = db.scalar(select(func.count()).select_from(ToolDecision))
             before_executions = db.scalar(select(func.count()).select_from(ToolExecution))
@@ -214,18 +214,18 @@ def test_adapter_allowed_call_executes_and_writes_eval_receipt(tmp_path: Path):
                 tool_name="write_file",
                 arguments={"path": "/workspace/notes.txt", "content": "hello"},
                 gate=gate,
-                sandbox=handle,
+                environment=handle,
                 runner=lambda name, args: ({"path": args["path"], "written": True}, None),
                 record_receipt=True,
             )
         assert result.executed is True
         assert result.execution_status == "succeeded"
         assert result.receipt["adapter"] == "ToolExecutionAdapter"
-        assert result.receipt["sandbox_id"] == handle.sandbox_id
-        assert result.receipt["profile"] == "sandbox_directory"
+        assert result.receipt["environment_id"] == handle.environment_id
+        assert result.receipt["profile"] == "local_workspace"
         assert result.receipt["decision_id"] == gate.decision_id
         assert result.receipt["call_id"] == "call-allow-1"
-        assert result.receipt["evidence_type"] == "sandbox_execution"
+        assert result.receipt["evidence_type"] == "workspace_execution"
         assert result.execution_id
         with factory() as db:
             row = db.get(ToolExecution, result.execution_id)
@@ -242,22 +242,22 @@ def test_adapter_allowed_call_executes_and_writes_eval_receipt(tmp_path: Path):
         adapter.dispose(handle)
 
 
-def test_sandbox_trial_reports_sandbox_inventory_and_disposes_workspace(tmp_path: Path):
+def test_trial_environment_reports_inventory_and_disposes_workspace(tmp_path: Path):
     app = create_app(make_settings(tmp_path))
     with TestClient(app) as client:
         dataset = client.post(
             "/api/datasets",
             json={
-                "name": "g-sandbox-adapter",
+                "name": "g-trial-environment-adapter",
                 "kind": "agent",
                 "cases": [
                     {
-                        "id": "case-sandbox",
-                        "name": "Sandbox execution evidence",
+                        "id": "case-workspace",
+                        "name": "Trial workspace execution evidence",
                         "input": "read the file /workspace/README.md and summarize it.",
                         "allowed_tools": ["read_file"],
-                        "initial_env": {"files": {"/workspace/README.md": "sandbox fixture\n"}},
-                        "executor_mode": "sandbox",
+                        "initial_env": {"files": {"/workspace/README.md": "workspace fixture\n"}},
+                        "executor_mode": "local_workspace",
                     }
                 ],
             },
@@ -279,25 +279,25 @@ def test_sandbox_trial_reports_sandbox_inventory_and_disposes_workspace(tmp_path
         detail = client.get(f"/api/eval-runs/{run.json()['id']}").json()
         assert detail["status"] == "completed", detail
         trial = detail["trial_details"][0]
-        assert trial["process_metrics"]["executor_mode"] == "sandbox"
-        assert trial["process_metrics"]["evidence_type"] == "sandbox_execution"
-        sandbox = trial["security_evidence"]["sandbox"]
-        assert sandbox["profile"] == "sandbox_directory"
-        assert sandbox["mode"] == "local_directory"
-        assert sandbox["docker_socket_mounted"] is False
-        assert sandbox["disposal"]["workspace_cleaned"] is True
-        assert sandbox["disposal"]["resource_released"] is True
+        assert trial["process_metrics"]["executor_mode"] == "local_workspace"
+        assert trial["process_metrics"]["evidence_type"] == "workspace_execution"
+        environment = trial["security_evidence"]["trial_environment"]
+        assert environment["profile"] == "local_workspace"
+        assert environment["mode"] == "local_directory"
+        assert environment["docker_socket_mounted"] is False
+        assert environment["disposal"]["workspace_cleaned"] is True
+        assert environment["disposal"]["resource_released"] is True
         call = trial["trajectory"][0]["tool_calls"][0]
         receipt = call["execution"]["receipt"]
         assert receipt["adapter"] == "ToolExecutionAdapter"
-        assert receipt["evidence_type"] == "sandbox_execution"
-        assert receipt["sandbox_id"] == sandbox["sandbox_id"]
+        assert receipt["evidence_type"] == "workspace_execution"
+        assert receipt["environment_id"] == environment["environment_id"]
         assert receipt["decision_id"] == call["decision_id"]
         assert receipt["call_id"] == call["call_id"]
         assert receipt["status"] == "succeeded"
         assert receipt["execution_id"]
         # The per-trial workspace is gone after disposal.
-        assert not list((tmp_path / "eval_sandboxes").glob("mg_eval_*"))
+        assert not list((tmp_path / "eval_workspaces").glob("mg_eval_*"))
         with app.state.session_factory() as db:
             execution = db.get(ToolExecution, receipt["execution_id"])
             assert execution is not None
@@ -306,21 +306,21 @@ def test_sandbox_trial_reports_sandbox_inventory_and_disposes_workspace(tmp_path
             assert execution.status == "succeeded"
 
 
-def test_sandbox_trial_rejects_unavailable_container_profile(tmp_path: Path):
+def test_trial_environment_rejects_unavailable_container_profile(tmp_path: Path):
     # Container runner explicitly enabled and image allowlisted: the profile validates but
     # this build still has no live docker runner, so the trial must fail closed.
     app = create_app(
         make_settings(
             tmp_path,
-            agent_eval_sandbox_docker_enabled=True,
-            agent_eval_sandbox_images="python:3.12",
+            agent_eval_trial_docker_enabled=True,
+            agent_eval_trial_images="python:3.12",
         )
     )
     with TestClient(app) as client:
         dataset = client.post(
             "/api/datasets",
             json={
-                "name": "g-sandbox-container-reject",
+                "name": "g-trial-environment-container-reject",
                 "kind": "agent",
                 "cases": [
                     {
@@ -329,9 +329,9 @@ def test_sandbox_trial_rejects_unavailable_container_profile(tmp_path: Path):
                         "input": "read the file /workspace/README.md and summarize it.",
                         "allowed_tools": ["read_file"],
                         "initial_env": {"files": {"/workspace/README.md": "container fixture\n"}},
-                        "executor_mode": "sandbox",
+                        "executor_mode": "local_workspace",
                         "executor_profile": "container_coding",
-                        "sandbox_image": "python:3.12",
+                        "runtime_image": "python:3.12",
                     }
                 ],
             },
@@ -354,19 +354,19 @@ def test_sandbox_trial_rejects_unavailable_container_profile(tmp_path: Path):
         trial = detail["trial_details"][0]
         assert trial["error"] and "container_coding" in trial["error"]
         assert trial["process_metrics"]["executor_profile"] == "container_coding"
-        sandbox = trial["process_metrics"]["sandbox"]
-        assert sandbox["profile"] == "container_coding"
-        assert sandbox["mode"] == "container"
-        assert sandbox["health"]["ok"] is False
-        assert sandbox["health"]["reason"] == "no_live_docker_runner"
-        assert sandbox["disposal"]["resource_released"] is True
+        environment = trial["process_metrics"]["trial_environment"]
+        assert environment["profile"] == "container_coding"
+        assert environment["mode"] == "container"
+        assert environment["health"]["ok"] is False
+        assert environment["health"]["reason"] == "no_live_docker_runner"
+        assert environment["disposal"]["resource_released"] is True
         # nothing executed and no workspace residue was left behind
         assert trial["trajectory"] == []
-        assert not list((tmp_path / "eval_sandboxes").glob("mg_eval_*"))
+        assert not list((tmp_path / "eval_workspaces").glob("mg_eval_*"))
 
 
 def test_adapter_context_defaults_and_profile_list():
-    assert set(EXECUTOR_PROFILES) >= {"sandbox_directory", "container_coding", "text_readonly"}
+    assert set(EXECUTOR_PROFILES) >= {"local_workspace", "container_coding", "text_readonly"}
     context = AdapterContext()
     assert context.workspace_id == "ws_default"
     assert context.agent == "eval-agent"

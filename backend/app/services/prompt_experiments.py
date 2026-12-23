@@ -24,7 +24,7 @@ from ..models import (
     iso,
     utcnow,
 )
-from .agent_executor import resolve_skill_catalog
+from .agent_executor import normalize_executor_mode, resolve_skill_catalog
 from .dataset_governance import approved_revision, current_revision
 from .eval_metrics import canonical_hash, compute_experiment_metrics
 from .eval_service import run_eval
@@ -412,9 +412,9 @@ def build_experiment_snapshot(
     dataset_snapshot, dataset_counts = _snapshot_dataset(
         db, dataset, workspace_id, asset=asset, baseline=baseline, candidate=candidate
     )
-    resolved_mode = (executor_mode or settings.agent_eval_executor_mode or "simulated").strip().lower()
-    if resolved_mode not in {"simulated", "sandbox"}:
-        raise ExperimentValidationError("executor_mode must be 'simulated' or 'sandbox'")
+    resolved_mode = normalize_executor_mode(executor_mode or settings.agent_eval_executor_mode or "simulated")
+    if resolved_mode not in {"simulated", "local_workspace"}:
+        raise ExperimentValidationError("executor_mode must be 'simulated' or 'local_workspace'")
     evidence_environment = evidence_environment_from_gate_config(gate_config, default=settings.evaluation_environment)
     if evidence_environment not in {"development", "staging", "production"}:
         raise ExperimentValidationError("evidence.environment must be development, staging or production")
@@ -491,8 +491,8 @@ def build_experiment_snapshot(
         "tool_policies": policy_snapshot,
         "tooling": {
             "environment_image": None,
-            "environment_kind": "local_sandbox_directory"
-            if resolved_mode == "sandbox"
+            "environment_kind": "local_workspace_directory"
+            if resolved_mode == "local_workspace"
             else "simulated_tool_environment",
             "dependencies": _dependency_versions(),
         },
@@ -520,7 +520,7 @@ def build_experiment_snapshot(
             "paired_fault_scenarios": True,
             "executor_mode": resolved_mode,
             "labels_evaluation_only": True,
-            "sandbox_execution_evidence": resolved_mode == "sandbox",
+            "workspace_execution_evidence": resolved_mode == "local_workspace",
             "content_retrievable": True,
             "evaluation_environment": evidence_environment,
             "scoring_version": SCORING_CONTRACT_VERSION,
@@ -569,7 +569,7 @@ def cases_for_arm(snapshot: dict[str, Any], arm_key: str) -> list[dict[str, Any]
                     else:
                         catalog.append(item)
             case["skill_candidates"] = catalog
-            case["executor_mode"] = execution.get("executor_mode") or "simulated"
+            case["executor_mode"] = normalize_executor_mode(execution.get("executor_mode") or "simulated")
         cases.append(case)
     return cases
 

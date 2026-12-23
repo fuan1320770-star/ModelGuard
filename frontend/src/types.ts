@@ -1624,7 +1624,7 @@ export interface PromptExperimentCreate {
   seed?: number;
   bootstrap_samples?: number;
   confidence?: number;
-  executor_mode?: "simulated" | "sandbox" | null;
+  executor_mode?: "simulated" | "local_workspace" | "sandbox" | null;
   gate_config?: Record<string, unknown>;
   created_by?: string;
 }

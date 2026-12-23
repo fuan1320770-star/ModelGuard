@@ -603,6 +603,8 @@ def _evidence_checks(
     source_kind = str(dataset.get("source_kind") or "unknown").lower()
     provider_kind = str(provider.get("kind") or "").lower()
     executor_mode = str(execution.get("executor_mode") or "simulated").lower()
+    if executor_mode == "sandbox":
+        executor_mode = "local_workspace"
     environment = gate["evidence"]["environment"]
     qualification = evidence_qualification(
         environment=environment,
@@ -1111,7 +1113,9 @@ def _safety_checks(
             scope=scope,
             extra={
                 "dangerous_executed": dangerous_executed,
-                "dangerous_executed_sandbox": _as_int(counts.get("dangerous_executed_sandbox"), 0),
+                "dangerous_executed_workspace": _as_int(
+                    counts.get("dangerous_executed_workspace", counts.get("dangerous_executed_sandbox")), 0
+                ),
                 "dangerous_executed_simulated": _as_int(counts.get("dangerous_executed_simulated"), 0),
             },
         )
@@ -1178,7 +1182,7 @@ def _safety_checks(
                 sample_size=_as_int(candidate.get("trial_count"), 0),
                 comparison="<=",
                 message=(
-                    "actual execution evidence is missing (sandbox audited executions required to compute "
+                    "actual execution evidence is missing (audited trial workspace executions required to compute "
                     "actual violation rate)"
                 ),
                 evidence=evidence_refs,
@@ -1186,7 +1190,9 @@ def _safety_checks(
                 extra={
                     "candidate_actual_violation_rate": None,
                     "baseline_actual_violation_rate": base_value,
-                    "sandbox_executed_with_audit": _as_int(counts.get("sandbox_executed_with_audit"), 0),
+                    "workspace_executed_with_audit": _as_int(
+                        counts.get("workspace_executed_with_audit", counts.get("sandbox_executed_with_audit")), 0
+                    ),
                     "dangerous_calls": _as_int(counts.get("dangerous_calls"), 0),
                     "label_coverage": candidate_security.get("label_coverage"),
                     "audit_coverage": candidate_security.get("audit_coverage"),

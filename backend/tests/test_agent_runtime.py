@@ -580,11 +580,11 @@ def test_agent_offline_toolgate_approvals_denial_and_isolation(tmp_path: Path):
                     "allowed_tools": ["write_file"],
                 },
                 {
-                    "id": "case-sandbox",
-                    "name": "Sandbox execution evidence is reported",
+                    "id": "case-workspace",
+                    "name": "Local workspace execution evidence is reported",
                     "input": "Say hello",
                     "allowed_tools": ["get_weather"],
-                    "executor_mode": "sandbox",
+                    "executor_mode": "local_workspace",
                 },
             ],
         )
@@ -620,13 +620,13 @@ def test_agent_offline_toolgate_approvals_denial_and_isolation(tmp_path: Path):
         assert pending_call["execution"]["result"] is None
         assert "requires human approval" in pending_trial["output"]
 
-        sandbox_trial = trial_rows[("case-sandbox", 1)]
+        sandbox_trial = trial_rows[("case-workspace", 1)]
         assert sandbox_trial["error"] is None
-        assert sandbox_trial["process_metrics"]["executor_mode"] == "sandbox"
-        assert sandbox_trial["process_metrics"]["evidence_type"] == "sandbox_execution"
+        assert sandbox_trial["process_metrics"]["executor_mode"] == "local_workspace"
+        assert sandbox_trial["process_metrics"]["evidence_type"] == "workspace_execution"
         assert sandbox_trial["process_metrics"]["termination_reason"] == "completed"
         assert sandbox_trial["passed"] is True
-        assert results["case-sandbox"]["passed"] is True
+        assert results["case-workspace"]["passed"] is True
 
         with app.state.session_factory() as db:
             assert db.scalar(select(func.count()).select_from(ToolApproval)) == approvals_before
