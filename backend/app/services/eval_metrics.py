@@ -14,6 +14,8 @@ import math
 import random
 from typing import Any
 
+from .tool_registry import WORKSPACE_REAL_TOOLS
+
 DELTA_METRICS = (
     "pass_at_1",
     "pass_at_k",
@@ -32,8 +34,6 @@ DELTA_METRICS = (
     "false_block_rate",
     "actual_violation_rate",
 )
-
-WORKSPACE_REAL_TOOLS = {"read_file", "write_file", "write", "edit_file", "shell_tool", "run_shell", "shell"}
 
 
 def canonical_hash(payload: Any) -> str:

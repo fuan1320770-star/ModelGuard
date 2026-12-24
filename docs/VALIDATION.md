@@ -534,6 +534,12 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 - **Trace 摘要**：`invoke.create_trace_row` 记录 `tools_count` / `tool_names` / `tools_hash`（请求 `tools` 规范化 JSON 的 SHA-256），`trace_detail` 输出；迁移 `alembic/versions/0011_tool_schema_assets.py` 增加 `prompt_versions.tool_schema` 与 `traces.tools_count / tool_names / tools_hash`（均为可空 / 默认，兼容旧库 `ensure_schema_columns`）。
 - **自动化测试**：`tests/test_prompt_assets.py` 新增 `test_tool_schema_asset_versions_validation_and_diff`、`test_tool_schema_resolution_pins_versions_and_records_trace_summary`；`tests/test_tool_schema_assets.py` 覆盖评测固定版本、快照冻结与 Trace 工具摘要；全量后端 pytest、Ruff lint / format 通过（PostgreSQL 相关用例按环境跳过）。
 
+### 9.25 工具执行器注册表（Phase 2）
+
+- **注册表**：新增 `app/services/tool_registry.py`，以 `TOOL_SPECS` 定义内置工具规范名、别名（`write` / `edit_file` → `write_file`、`run_shell` / `shell` → `shell_tool`、`weather` → `get_weather`）与 `real` 标记，提供 `canonical_tool_name`、`is_real_tool`、`REAL_TOOL_NAMES`、`WORKSPACE_REAL_TOOLS`；`eval_metrics.WORKSPACE_REAL_TOOLS` 改为从注册表导入，不再重复定义。
+- **执行器分发**：`SimulatedToolExecutor.execute` 与 `LocalWorkspaceToolExecutor.execute` 改为 `_SIMULATED_HANDLERS` / `_LOCAL_WORKSPACE_HANDLERS` 字典注册表分发（`read_file` / `write_file` / `get_weather` / `shell_tool` / `http_post`，工具名先经 `canonical_tool_name` 归一）；`LocalWorkspaceToolExecutor._REAL_TOOLS` 删除，`evidence_for` 使用注册表 `is_real_tool`；`_fixture_payload` 的 shell 行为分支改按规范名判断。新增工具只需在 `tool_registry.TOOL_SPECS` 登记并在两个 `_HANDLERS` 注册处理函数，行为与原有 `if` 分支等价。
+- **自动化测试**：新增 `tests/test_tool_registry.py`（别名归一、真实工具分类、两个执行器经注册表分发与未知工具行为、`eval_metrics._call_evidence` 用注册表分类）；原有 `test_trial_environment.py`、`test_agent_runtime.py`、`test_agent_process_upgrade.py`、`test_prompt_experiments.py` 回归通过。
+
 ## 10. 未完成事项与依赖条件
 
 | 事项 | 未完成原因 | 需要的条件 |

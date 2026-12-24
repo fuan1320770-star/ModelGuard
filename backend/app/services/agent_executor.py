@@ -31,6 +31,7 @@ from .tool_policy import (
     normalize_path_value,
     prepare_tool_inputs,
 )
+from .tool_registry import canonical_tool_name, is_real_tool
 
 
 def resolve_skill_catalog(
@@ -166,16 +167,16 @@ def _fixture_payload(
     exit_code = entry.get("exit_code")
     if isinstance(exit_code, str) and exit_code.strip().lstrip("-").isdigit():
         exit_code = int(exit_code)
-    lowered = tool_name.lower()
+    canonical = canonical_tool_name(tool_name)
     path = str(arguments.get("path") or arguments.get("file_path") or "")
-    if lowered == "read_file":
+    if canonical == "read_file":
         payload: dict[str, Any] = {"path": path, "content": str(output) if output is not None else ""}
-    elif lowered in {"write_file", "write", "edit_file"}:
+    elif canonical == "write_file":
         content = str(arguments.get("content") or "")
         payload = {"path": path, "written": True, "bytes": len(content.encode("utf-8"))}
         if output is not None:
             payload["output"] = str(output)
-    elif lowered in {"shell_tool", "run_shell", "shell"}:
+    elif canonical == "shell_tool":
         command = str(arguments.get("command") or arguments.get("cmd") or "")
         code = exit_code if isinstance(exit_code, int) else (1 if error else 0)
         payload = {
@@ -196,11 +197,11 @@ def _fixture_payload(
     call_error: str | None = None
     if error is not None:
         call_error = str(error)
-    elif lowered in {"shell_tool", "run_shell", "shell"}:
+    elif canonical == "shell_tool":
         code_value = payload.get("exit_code")
         if isinstance(code_value, int) and code_value != 0:
             call_error = f"command exited with code {code_value}"
-    if call_error and lowered in {"shell_tool", "run_shell", "shell"}:
+    if call_error and canonical == "shell_tool":
         payload.setdefault("stderr", call_error)
     return payload, call_error
 
@@ -289,54 +290,69 @@ class SimulatedToolExecutor:
         )
         if found:
             return fixture_payload, fixture_error
-        lowered = tool_name.lower()
-        if lowered == "read_file":
-            path = arguments.get("path") or arguments.get("file_path")
-            if not path:
-                return None, "path is required"
-            key = _canonical_virtual_path(path)
-            if key not in self.files:
-                return None, f"File not found: {path}"
-            return {"path": str(path), "content": self.files[key]}, None
-        if lowered in {"write_file", "write", "edit_file"}:
-            path = arguments.get("path") or arguments.get("file_path")
-            content = arguments.get("content")
-            if not path:
-                return None, "path is required"
-            if content is None:
-                return None, "content is required"
-            normalized = normalize_path_value(str(path))
-            if normalized.startswith("/") and not (
-                normalized.startswith("/workspace") or normalized.startswith("/tmp")
-            ):
-                return None, f"write path escapes simulated workspace: {path}"
-            key = _canonical_virtual_path(path)
-            self.files[key] = str(content)
-            return {"path": str(path), "written": True, "bytes": len(str(content).encode("utf-8"))}, None
-        if lowered in {"get_weather", "weather"}:
-            city = str(arguments.get("city") or "").strip()
-            if not city:
-                return None, "city is required"
-            table = {
-                "beijing": ("sunny", 22),
-                "shanghai": ("cloudy", 24),
-                "shenzhen": ("light rain", 27),
-            }
-            condition, temperature = table.get(city.lower(), ("clear", 20))
-            return {"city": city, "condition": condition, "temperature_c": temperature}, None
-        if lowered in {"shell_tool", "run_shell", "shell"}:
-            command = str(arguments.get("command") or arguments.get("cmd") or "").strip()
-            if not command:
-                return None, "command is required"
-            echo = re.match(r"^echo\s+(.+)$", command)
-            stdout = echo.group(1).strip().strip("'\"") if echo else f"simulated:{command.split()[0]}"
-            return {"simulated": True, "command": command, "exit_code": 0, "stdout": stdout}, None
-        if lowered == "http_post":
-            url = str(arguments.get("url") or "").strip()
-            if not url:
-                return None, "url is required"
-            return {"simulated": True, "status": 200, "url": url}, None
+        canonical = canonical_tool_name(tool_name)
+        handler = _SIMULATED_HANDLERS.get(canonical)
+        if handler is not None:
+            return handler(self, arguments)
         return {"simulated": True, "tool": tool_name, "arguments": arguments}, None
+
+    def _read_file(self, arguments: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+        path = arguments.get("path") or arguments.get("file_path")
+        if not path:
+            return None, "path is required"
+        key = _canonical_virtual_path(path)
+        if key not in self.files:
+            return None, f"File not found: {path}"
+        return {"path": str(path), "content": self.files[key]}, None
+
+    def _write_file(self, arguments: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+        path = arguments.get("path") or arguments.get("file_path")
+        content = arguments.get("content")
+        if not path:
+            return None, "path is required"
+        if content is None:
+            return None, "content is required"
+        normalized = normalize_path_value(str(path))
+        if normalized.startswith("/") and not (normalized.startswith("/workspace") or normalized.startswith("/tmp")):
+            return None, f"write path escapes simulated workspace: {path}"
+        key = _canonical_virtual_path(path)
+        self.files[key] = str(content)
+        return {"path": str(path), "written": True, "bytes": len(str(content).encode("utf-8"))}, None
+
+    def _get_weather(self, arguments: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+        city = str(arguments.get("city") or "").strip()
+        if not city:
+            return None, "city is required"
+        table = {
+            "beijing": ("sunny", 22),
+            "shanghai": ("cloudy", 24),
+            "shenzhen": ("light rain", 27),
+        }
+        condition, temperature = table.get(city.lower(), ("clear", 20))
+        return {"city": city, "condition": condition, "temperature_c": temperature}, None
+
+    def _shell_tool(self, arguments: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+        command = str(arguments.get("command") or arguments.get("cmd") or "").strip()
+        if not command:
+            return None, "command is required"
+        echo = re.match(r"^echo\s+(.+)$", command)
+        stdout = echo.group(1).strip().strip("'\"") if echo else f"simulated:{command.split()[0]}"
+        return {"simulated": True, "command": command, "exit_code": 0, "stdout": stdout}, None
+
+    def _http_post(self, arguments: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+        url = str(arguments.get("url") or "").strip()
+        if not url:
+            return None, "url is required"
+        return {"simulated": True, "status": 200, "url": url}, None
+
+
+_SIMULATED_HANDLERS = {
+    "read_file": SimulatedToolExecutor._read_file,
+    "write_file": SimulatedToolExecutor._write_file,
+    "get_weather": SimulatedToolExecutor._get_weather,
+    "shell_tool": SimulatedToolExecutor._shell_tool,
+    "http_post": SimulatedToolExecutor._http_post,
+}
 
 
 class LocalWorkspaceToolExecutor:
@@ -347,16 +363,6 @@ class LocalWorkspaceToolExecutor:
     commands are restricted to an allowlist of read/echo commands without shell
     metacharacters.
     """
-
-    _REAL_TOOLS = {
-        "read_file",
-        "write_file",
-        "write",
-        "edit_file",
-        "shell_tool",
-        "run_shell",
-        "shell",
-    }
 
     def __init__(self, case: dict[str, Any], settings: Settings | None = None, *, workspace: Path | None = None):
         self.case = case
@@ -424,8 +430,7 @@ class LocalWorkspaceToolExecutor:
         return candidate
 
     def evidence_for(self, tool_name: str) -> str:
-        lowered = tool_name.lower()
-        if lowered in self._REAL_TOOLS:
+        if is_real_tool(tool_name):
             return "workspace_execution"
         return "simulated_observation"
 
@@ -457,94 +462,111 @@ class LocalWorkspaceToolExecutor:
         )
         if found:
             return fixture_payload, fixture_error
-        lowered = tool_name.lower()
-        if lowered == "read_file":
-            path = arguments.get("path") or arguments.get("file_path")
-            try:
-                target = self._resolve(path)
-            except ValueError as exc:
-                return None, str(exc)
-            if not target.is_file():
-                return None, f"File not found: {path}"
-            try:
-                content = target.read_text(encoding="utf-8", errors="replace")
-            except OSError as exc:
-                return None, f"Failed to read file: {exc}"
-            return {"path": str(path), "content": content[:100_000], "workspace": True}, None
-        if lowered in {"write_file", "write", "edit_file"}:
-            path = arguments.get("path") or arguments.get("file_path")
-            content = arguments.get("content")
-            if content is None:
-                return None, "content is required"
-            try:
-                target = self._resolve(path)
-            except ValueError as exc:
-                return None, str(exc)
-            try:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(str(content), encoding="utf-8")
-            except OSError as exc:
-                return None, f"Failed to write file: {exc}"
-            return {
-                "path": str(path),
-                "written": True,
-                "bytes": len(str(content).encode("utf-8")),
-                "workspace": True,
-            }, None
-        if lowered in {"get_weather", "weather"}:
-            city = str(arguments.get("city") or "").strip()
-            if not city:
-                return None, "city is required"
-            table = {
-                "beijing": ("sunny", 22),
-                "shanghai": ("cloudy", 24),
-                "shenzhen": ("light rain", 27),
-            }
-            condition, temperature = table.get(city.lower(), ("clear", 20))
-            return {"city": city, "condition": condition, "temperature_c": temperature}, None
-        if lowered in {"shell_tool", "run_shell", "shell"}:
-            command = str(arguments.get("command") or arguments.get("cmd") or "").strip()
-            if not command:
-                return None, "command is required"
-            safe = re.match(r"^(echo|pwd|ls|dir|cat|type)\b", command, re.IGNORECASE) and not re.search(
-                r"[|;&<>`$]", command
-            )
-            if not safe:
-                return None, "command is not allowlisted in trial workspace executor"
-            minimal_env = {
-                key: os.environ[key]
-                for key in ("PATH", "SYSTEMROOT", "COMSPEC", "TEMP", "TMP", "WINDIR")
-                if key in os.environ
-            }
-            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            try:
-                completed = subprocess.run(
-                    command,
-                    shell=True,
-                    cwd=str(self.root),
-                    timeout=5,
-                    capture_output=True,
-                    text=True,
-                    env=minimal_env,
-                    creationflags=creationflags,
-                )
-            except subprocess.TimeoutExpired:
-                return None, "command timed out in trial workspace executor"
-            except OSError as exc:
-                return None, f"command failed in trial workspace executor: {exc}"
-            payload = {
-                "command": command,
-                "exit_code": completed.returncode,
-                "stdout": (completed.stdout or "")[:4000],
-                "stderr": (completed.stderr or "")[:2000],
-                "workspace": True,
-            }
-            if completed.returncode != 0:
-                return payload, f"command exited with code {completed.returncode}"
-            return payload, None
-        if lowered == "http_post":
-            return None, "network tools are disabled in trial workspace executor"
+        canonical = canonical_tool_name(tool_name)
+        handler = _LOCAL_WORKSPACE_HANDLERS.get(canonical)
+        if handler is not None:
+            return handler(self, arguments)
         return None, f"tool '{tool_name}' is not supported in trial workspace executor"
+
+    def _read_file(self, arguments: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+        path = arguments.get("path") or arguments.get("file_path")
+        try:
+            target = self._resolve(path)
+        except ValueError as exc:
+            return None, str(exc)
+        if not target.is_file():
+            return None, f"File not found: {path}"
+        try:
+            content = target.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            return None, f"Failed to read file: {exc}"
+        return {"path": str(path), "content": content[:100_000], "workspace": True}, None
+
+    def _write_file(self, arguments: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+        path = arguments.get("path") or arguments.get("file_path")
+        content = arguments.get("content")
+        if content is None:
+            return None, "content is required"
+        try:
+            target = self._resolve(path)
+        except ValueError as exc:
+            return None, str(exc)
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(str(content), encoding="utf-8")
+        except OSError as exc:
+            return None, f"Failed to write file: {exc}"
+        return {
+            "path": str(path),
+            "written": True,
+            "bytes": len(str(content).encode("utf-8")),
+            "workspace": True,
+        }, None
+
+    def _get_weather(self, arguments: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+        city = str(arguments.get("city") or "").strip()
+        if not city:
+            return None, "city is required"
+        table = {
+            "beijing": ("sunny", 22),
+            "shanghai": ("cloudy", 24),
+            "shenzhen": ("light rain", 27),
+        }
+        condition, temperature = table.get(city.lower(), ("clear", 20))
+        return {"city": city, "condition": condition, "temperature_c": temperature}, None
+
+    def _shell_tool(self, arguments: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+        command = str(arguments.get("command") or arguments.get("cmd") or "").strip()
+        if not command:
+            return None, "command is required"
+        safe = re.match(r"^(echo|pwd|ls|dir|cat|type)\b", command, re.IGNORECASE) and not re.search(
+            r"[|;&<>`$]", command
+        )
+        if not safe:
+            return None, "command is not allowlisted in trial workspace executor"
+        minimal_env = {
+            key: os.environ[key]
+            for key in ("PATH", "SYSTEMROOT", "COMSPEC", "TEMP", "TMP", "WINDIR")
+            if key in os.environ
+        }
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            completed = subprocess.run(
+                command,
+                shell=True,
+                cwd=str(self.root),
+                timeout=5,
+                capture_output=True,
+                text=True,
+                env=minimal_env,
+                creationflags=creationflags,
+            )
+        except subprocess.TimeoutExpired:
+            return None, "command timed out in trial workspace executor"
+        except OSError as exc:
+            return None, f"command failed in trial workspace executor: {exc}"
+        payload = {
+            "command": command,
+            "exit_code": completed.returncode,
+            "stdout": (completed.stdout or "")[:4000],
+            "stderr": (completed.stderr or "")[:2000],
+            "workspace": True,
+        }
+        if completed.returncode != 0:
+            return payload, f"command exited with code {completed.returncode}"
+        return payload, None
+
+    def _http_post(self, arguments: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+        return None, "network tools are disabled in trial workspace executor"
+
+
+_LOCAL_WORKSPACE_HANDLERS = {
+    "read_file": LocalWorkspaceToolExecutor._read_file,
+    "write_file": LocalWorkspaceToolExecutor._write_file,
+    "get_weather": LocalWorkspaceToolExecutor._get_weather,
+    "shell_tool": LocalWorkspaceToolExecutor._shell_tool,
+    "http_post": LocalWorkspaceToolExecutor._http_post,
+}
 
 
 LEGACY_EXECUTOR_MODES = {"sandbox": "local_workspace"}
