@@ -51,7 +51,38 @@ curl http://127.0.0.1:8000/v1/chat/completions \
 
 - `X-ModelGuard-Trace-Id`：本次调用的 Trace ID；
 - `X-ModelGuard-Provider`：实际命中的 Provider；
-- `X-ModelGuard-Model`：实际转发给上游的模型名。
+- `X-ModelGuard-Model`：实际转发给上游的模型名；
+- `X-ModelGuard-DLP-Redactions`：仅当 `MODELGUARD_DLP_ENABLED=true` 且响应中脱敏了密钥 / canary 时出现，值为脱敏项数；
+- 请求携带 `X-ModelGuard-Prompt` / `X-ModelGuard-Skill` 注入资产时，额外回传本次实际使用的版本与分组：
+  - `X-ModelGuard-Prompt-Version`：实际注入的 Prompt 版本标签（如 `v2`）；
+  - `X-ModelGuard-Prompt-Variant`：本次分流结果，取 `stable` / `canary` / `override` / `pinned`（实验分组见 Trace `prompt_variant`）。
+
+**Prompt / Skill 注入与请求级版本固定**（可选，详细语义见 [docs/PROMPT_SKILL_AB_GOVERNANCE.md](PROMPT_SKILL_AB_GOVERNANCE.md)）：
+
+| 请求头 | 说明 |
+| --- | --- |
+| `X-ModelGuard-Prompt: <资产名或ID>` | 注入指定 Prompt 的受管系统消息；模板变量用 `{{name}}`，缺失返回 400 |
+| `X-ModelGuard-Prompt-Vars: {"name":"value"}` | Prompt 模板变量（JSON 对象）；缺失变量返回 400 |
+| `X-ModelGuard-Prompt-Version: v2` | 固定本次请求的 Prompt 版本（版本标签或 version_id）；必须同时提供 `X-ModelGuard-Prompt`，未知版本返回 422。优先级高于 stable / canary / 会话绑定，仍低于生效中的紧急覆盖（`override`） |
+| `X-ModelGuard-Skill: <名称>` | 可重复或逗号分隔多个 Skill，按请求头顺序注入正文 |
+| `X-ModelGuard-Skill-Version: name=v1,other=v2` | 固定指定 Skill 的版本（版本标签或 version_id，`@` 亦可）；只能指向同一请求已请求的 Skill，否则返回 422 |
+| `X-ModelGuard-Skill: name@v2` | 单个 Skill 的内联固定写法，等价于同时提供 `X-ModelGuard-Skill: name` 与 `X-ModelGuard-Skill-Version: name=v2` |
+
+```bash
+curl http://127.0.0.1:8000/v1/chat/completions \
+  -H "Authorization: Bearer $MODELGUARD_KEY" \
+  -H "Content-Type: application/json" \
+  -H "X-ModelGuard-Session: ses_live_01" \
+  -H "X-ModelGuard-Prompt: email-assistant" \
+  -H "X-ModelGuard-Prompt-Version: v2" \
+  -H "X-ModelGuard-Skill: code-review@v1" \
+  -d '{
+    "model": "vllm-a100/qwen2.5-coder-32b-instruct",
+    "messages": [{"role": "user", "content": "Write a Python email validator"}]
+  }'
+```
+
+固定版本的请求记为 `variant=pinned`，不写入会话绑定、不进入 A/B 统计（`experiment_id` 为空）；Trace 详情可查 `prompt_version` / `prompt_variant` 与逐 Skill 的 `skill_versions`。
 
 ### 2.3 模型路由
 

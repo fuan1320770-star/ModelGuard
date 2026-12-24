@@ -39,9 +39,7 @@ def upgrade() -> None:
     op.create_index(
         op.f("ix_tool_policy_revisions_workspace_id"), "tool_policy_revisions", ["workspace_id"], unique=False
     )
-    op.create_index(
-        op.f("ix_tool_policy_revisions_created_at"), "tool_policy_revisions", ["created_at"], unique=False
-    )
+    op.create_index(op.f("ix_tool_policy_revisions_created_at"), "tool_policy_revisions", ["created_at"], unique=False)
     op.create_index(
         "ix_tool_policy_revisions_workspace_created",
         "tool_policy_revisions",

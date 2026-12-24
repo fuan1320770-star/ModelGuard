@@ -389,7 +389,7 @@ python backend/scripts/smoke_test.py --base-url http://127.0.0.1:8000 --key-file
 
 当前验证结果见 [docs/VALIDATION.md](docs/VALIDATION.md)，包含：
 
-- 后端 217 个 pytest 用例：208 passed、9 skipped（PostgreSQL 相关，未配置 `MODELGUARD_TEST_POSTGRES_URL`），Ruff lint 与格式检查通过；新增 `real_model_eval.py` 与 2 个脚本函数测试；
+- 后端 295 个 pytest 用例：286 passed、9 skipped（PostgreSQL 相关，未配置 `MODELGUARD_TEST_POSTGRES_URL`），Ruff lint 与格式检查通过（174 个文件）；新增 `real_model_eval.py` 与 2 个脚本函数测试；
 - 智慧云真实外部模型：`deepseek-v3.2` / `glm-5` / `qwen/qwen3.6-plus` 真实调用与 10 题知识评估全部通过；`apikey.CompleteKey` 256 例 Garak 扫描 0 漏洞；真实 OpenHands + `deepseek-v3.2` 完成 ToolGate 拒绝 / 放行 / 回执 / DLP 闭环，glob / 目录枚举绕过加固后同一任务复验为 0 执行（见 9.22、9.23）；
 - 前端 11 个 Vitest 用例全部通过（格式化工具与 API 客户端），ESLint 0 警告与 Vite 生产构建通过；
 - 端到端冒烟脚本 128 项检查通过（前 15 步 90 项覆盖健康检查、前端托管、Demo 生成、Overview 聚合、网关 401 / 非流式 / SSE 流式 / 工具调用、Trace 落库、评估对比、探针报告、会话关联、通知事件与订阅 CRUD、台账预览、LiteLLM 日志采集与去重、导出队列状态、Garak 报告导入与报告渲染、DeepEval 结果导入与评估详情、工具治理策略 / 审批 / 决策日志、Falco 告警导入与审计关联、沙箱快照导入 / 漂移规则 / 审计关联 / 泄露探针；第 16 步 38 项覆盖闭环风险结论与时间线、DLP 脱敏、幂等检查、审批 claim / authorize / report 与令牌重用 bypass、准入网关锁会话与释放、手动隔离 / 释放、kill switch 吊销会话、指标聚合、任务阶段权限档位与边界对比实验），已在本地全新数据目录验证；前 15 步已在 `modelguard:v7-local` 容器内通过；
@@ -443,7 +443,7 @@ ModelGuard/
 │  │  ├─ models.py             # SQLAlchemy 数据模型
 │  │  ├─ gateway.py            # /v1 OpenAI 兼容网关（非流式 + SSE 流式）
 │  │  ├─ bootstrap.py          # 建表、默认 Provider/数据集、bootstrap key
-│  │  ├─ api/                  # 控制平面 REST API（含 notifications 订阅 / 事件 / 台账）
+│  │  ├─ api/                  # 控制平面 REST API（含 prompts 指令资产 / tool_gate / prompt_experiments / evaluators / launch_governance / notifications 等）
 │  │  └─ services/
 │  │     ├─ invoke.py          # 统一模型调用 + Trace 落库
 │  │     ├─ mock_model.py      # 离线演示用的确定性 Mock Target
@@ -452,8 +452,24 @@ ModelGuard/
 │  │     ├─ probe_service.py   # 探针执行器、风险分、报告
 │  │     ├─ garak_import.py    # Garak report.jsonl → 探针运行 / 结果 / 漏洞事件
 │  │     ├─ deepeval_import.py # DeepEval EvaluationResult → 评估运行 / 结果 / 数据集
-│  │     ├─ tool_policy.py     # 工具治理策略引擎、权限档位、人工审批与决策审计
+│  │     ├─ tool_policy.py     # 工具治理策略引擎、权限档位、人工审批与决策审计；修订快照 tool_policy_revisions（seed / create / update / delete / profile / restore）
+│  │     ├─ tool_registry.py   # 规范工具注册表：别名归一、真实工具分类、skill 脚本扩展名
+│  │     ├─ tool_schema_service.py # 工具 schema 资产解析（内置回退 / 评测用例 tool_schema_refs 固定）
 │  │     ├─ tool_execution.py  # 执行授权 / 回执校验、一次性令牌、bypass 检测与脱敏
+│  │     ├─ tool_execution_adapter.py # ToolExecutionAdapter：ToolGate 检查 → 试用环境执行 → 回执
+│  │     ├─ trial_environment.py # TrialEnvironmentManager：每 Trial 试用执行环境（local_workspace / 容器 profile 校验）
+│  │     ├─ agent_executor.py  # 多步 Agent 执行器（Skill catalog / load_skill / declared_tools / NEXT_TOOL）
+│  │     ├─ prompt_service.py  # Prompt / Skill / Tool Schema 资产、不可变版本、Diff 与包清单
+│  │     ├─ prompt_packages.py # Skill 内容寻址包存储、路径校验与回读
+│  │     ├─ prompt_routing.py  # 灰度分桶、会话绑定、发布 / 回滚、网关注入与请求级版本固定
+│  │     ├─ prompt_experiments.py # Prompt A/B 与 Skill 双模式消融实验、冻结快照与门禁报告
+│  │     ├─ outcome_evaluator.py # G.2 独立结果验收（O/R/B/E 诊断分与行为断言）
+│  │     ├─ evaluator_service.py # 评测器版本注册、Judge 校准
+│  │     ├─ dataset_governance.py # G.1 数据集修订、冻结、切分隔离与来源登记
+│  │     ├─ golden_dataset.py  # G.3 Golden Dataset 审阅台账、样本覆盖与锚点
+│  │     ├─ task_outcome.py    # G.4 TaskOutcome 回流、可信标签与影子实验
+│  │     ├─ launch_governance.py # G.5 知识沉淀、试点上线判定与失败闭环
+│  │     ├─ skill_events.py    # Skill 触发 / 加载事件批量接入与幂等
 │  │     ├─ closed_loop_service.py # 会话风险状态、闭环时间线与会话控制
 │  │     ├─ governance_service.py  # 会话治理对账、隔离 / 释放、幻觉完成判定
 │  │     ├─ dlp.py             # 密钥 / canary 等敏感文本脱敏
@@ -493,17 +509,31 @@ ModelGuard/
 │  ├─ tests/test_closed_loop_governance.py # 闭环风险状态、DLP、会话控制、边界实验与 Hook 测试
 │  ├─ tests/test_governance_hardening.py # 路径穿越、幂等、防篡改重放与准入拦截测试
 │  ├─ tests/test_user_usage_and_agent_eval.py # 用户用量、Agent 轨迹评估与基准演化测试
+│  ├─ tests/test_tool_registry.py # 工具注册表（别名归一、真实工具分类、执行器分发）测试
+│  ├─ tests/test_tool_policy_revisions.py # 工具策略修订历史与恢复测试
+│  ├─ tests/test_trial_environment.py # 试用执行环境（profile、工作区材料化、Adapter 回执）测试
+│  ├─ tests/test_skill_package_materialization.py # Skill 包物化到工作区与 declared_tools 测试
+│  ├─ tests/test_gateway_version_pinning.py # 网关请求级 Prompt / Skill 版本固定测试
+│  ├─ tests/test_alembic_migrations.py # Alembic 升级列集合与 downgrade 清理测试
 │  └─ requirements*.txt
 ├─ frontend/                   # React 19 + TypeScript + Vite 控制台
 │  ├─ eslint.config.js         # ESLint 10 flat config
 │  ├─ vite.config.ts           # Vite + Vitest 配置
-│  └─ src/{pages,components,styles.css,*.test.ts}  # 含 Feishu alerts、Integrations、Sandbox consistency、Tool governance、Closed-loop governance 页面、GovernanceTimeline、深浅主题与中英文切换
+│  └─ src/{pages,components,styles.css,*.test.ts}  # 含 Feishu alerts、Integrations、Sandbox consistency、Tool governance、Closed-loop governance、Prompt 与 Skill（/prompt-governance）页面、GovernanceTimeline、深浅主题与中英文切换
 ├─ docs/
 │  ├─ ARCHITECTURE.md
 │  ├─ INTEGRATION.md
+│  ├─ MODEL_GATEWAY_ONBOARDING.md
 │  ├─ FALCO_INGESTION.md
 │  ├─ TOOL_GOVERNANCE.md
+│  ├─ PROMPT_SKILL_AB_GOVERNANCE.md
+│  ├─ PRODUCTION_EVAL_AND_GOLDEN_DATASET_GOVERNANCE.md
+│  ├─ AGENT_PROCESS_EVAL_UPGRADE.md
+│  ├─ HIGH_CONCURRENCY_TASK_ARCHITECTURE.md
 │  ├─ SANDBOX_CONSISTENCY.md
+│  ├─ RBAC_AND_RETENTION.md
+│  ├─ REAL_MODEL_VALIDATION.md
+│  ├─ P1_POSTGRES_BENCHMARK.md
 │  ├─ CLOSED_LOOP_GOVERNANCE_ROADMAP.md
 │  ├─ OPENSOURCE_MAPPING.md
 │  └─ VALIDATION.md

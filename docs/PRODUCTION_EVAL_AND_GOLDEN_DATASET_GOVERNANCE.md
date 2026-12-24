@@ -493,7 +493,7 @@ flowchart TD
 
 ### 6.14 执行环境与安全监控：按业务任务选择沙箱能力
 
-当前 `SandboxToolExecutor` 只支持受控本地目录和有限命令，适合确定性轻量测试；运行真实业务工具或不可信生成代码需要明确的执行器和权限隔离。业务评测不要求每类任务都启动容器。纯文本/结构化输出可在只读验收器中评价；需要工具操作、编译、软件运行、状态更新或动态安全测试时，由任务配置选择对应隔离环境。
+当前 `LocalWorkspaceToolExecutor` 只支持受控本地目录和有限命令，适合确定性轻量测试；运行真实业务工具或不可信生成代码需要明确的执行器和权限隔离。业务评测不要求每类任务都启动容器。纯文本/结构化输出可在只读验收器中评价；需要工具操作、编译、软件运行、状态更新或动态安全测试时，由任务配置选择对应隔离环境。
 
 | `executor_profile` | 适用任务 | 实际执行与隔离 |
 | --- | --- | --- |
@@ -503,7 +503,9 @@ flowchart TD
 | `business_test_environment` | CRM、工单、数据库、业务状态变更 | 独立测试租户/数据库或经过授权的隔离测试副本，使用受限业务工具代理及唯一任务 namespace |
 | `high_risk_isolated` | 动态不可信代码、攻击探针、高权限风险场景 | 根据威胁模型选择更强隔离的远端 VM/microVM 或专用测试主机；禁止接触生产数据和主机凭据 |
 
-实现 `SandboxManager` 与 `ToolExecutionAdapter` 作为既有 `execute_trial` 和 ToolGate 的适配层。`SandboxManager.prepare(profile, snapshot)` 校验经批准的镜像、工具能力、资源与网络策略；创建唯一 Trial 容器或分配测试租户，恢复工作目录/数据库，运行健康检查并返回 sandbox/session ID。`ToolExecutionAdapter.execute(tool, args, context)` 先走 ToolGate 的检查与执行授权，再调用受控运行时，生成调用、执行、结果、状态及证据回执。容器编译和测试必须由受控执行接口在容器内部运行，候选代码和命令不能在 API/Worker 宿主机直接执行。
+实现 `TrialEnvironmentManager` 与 `ToolExecutionAdapter` 作为既有 `execute_trial` 和 ToolGate 的适配层（落地记录见 13.7）。`TrialEnvironmentManager.prepare(profile, snapshot, trial_id, session_id, ...)` 校验经批准的镜像、工具能力、资源与网络策略；创建唯一 Trial 工作区或分配测试租户，恢复工作目录/数据库，运行健康检查并返回 environment / session ID。`ToolExecutionAdapter.execute(factory, context, tool, args, gate, environment, runner, ...)` 先走 ToolGate 的检查与执行授权，再调用受控运行时，生成调用、执行、结果、状态及证据回执。容器编译和测试必须由受控执行接口在容器内部运行，候选代码和命令不能在 API/Worker 宿主机直接执行。
+
+Skill 包物化与 `declared_tools`（Phase 4）：`TrialEnvironmentManager.prepare(..., skill_packages=[...])` 把已固定 skill 版本的内容寻址包校验后物化到 `<workspace>/.skills/<asset_id>/<version>/`，句柄与 `snapshot_inventory` 暴露 `skill_dirs`；`LocalWorkspaceToolExecutor` 只在 `load_skill` 成功后允许 `shell_tool` 执行该 skill 目录下的 `.py` / `.sh` / `.js` 脚本（`shlex` 解析、拒绝元字符 / 路径穿越 / 符号链接 / 未加载 skill），`load_skill` 成功后返回 `skill_dir` / `skill_files` / `declared_tools` / `skill_notice`，`declared_tools` 并入本次试用实际生效的工具权限集合（`decide_tool_call(..., declared_tools=...)`，`/api/tool-gate/check` 的 `declared_tools` 字段同样支持），评分与 `outcome_evaluator` 的 `undeclared_tools` 也把 `declared_tools` 计为合规。详细约定与测试见 `docs/VALIDATION.md` §9.27。
 
 ```mermaid
 flowchart LR
@@ -998,3 +1000,14 @@ G.1、G.2 可在 G.0 完成后并行推进；现有 Prompt/Skill 版本与高并
 - **与 13.3 的衔接**：13.3 中「运行时沙箱适配层（§6.14 `TrialEnvironmentManager.prepare` / `ToolExecutionAdapter` 的真实执行证据接入）」一项由本阶段落地；G.0–G.5 期间已完成的实现不变。
 
 核心服务：`backend/app/services/trial_environment.py`、`backend/app/services/tool_execution_adapter.py`、`backend/app/services/agent_executor.py`、`backend/app/services/eval_service.py`、`backend/app/services/eval_metrics.py`、`backend/app/config.py`、`backend/app/schemas.py`；测试：`backend/tests/test_trial_environment.py`。尚未完成：真实 docker/容器 runner（`container_coding` / `business_test_environment` / `high_risk_isolated` 目前只校验并 fail-closed）、业务测试租户/数据库虚拟化、VM/microVM 高风险隔离、容器内 seccomp 与资源限制的实际执行、运行时监测三层证据（容器事件/Falco/Audit）采集接入、按 ProviderLimiter/Worker 配额调度试用执行环境。
+
+### 13.8 试用执行环境 Skill 包物化与 declared_tools（2026-12-24 完成）
+
+本阶段（Phase 4）把已固定 Skill 版本的内容寻址包物化到试用执行环境，并把 Skill 声明的工具接入 ToolGate 与评分口径；验证见 `backend/tests/test_skill_package_materialization.py` 与全量后端测试。
+
+- **工作区物化**：`TrialEnvironmentManager.prepare(..., skill_packages=[...])` 与 `ToolExecutionAdapter.prepare_environment(..., skill_packages=...)` 为每个候选 Skill 读取 `prompt_packages` 中不可变包（manifest / sha256 校验），把全部文件写到 `<workspace>/.skills/<asset_id>/<version>/`（校验 `asset_id` / `version` 路径段、重复键与字节上限，保留可执行位）；句柄、`snapshot_inventory` 与 `local_directory` 证据暴露 `skill_dirs`，试用结束随工作区清理。
+- **加载与提示**：`load_skill` 成功（或 forced 模式）后返回 `skill_dir` / `skill_files` / `declared_tools` / `skill_notice`，Observation 顶层增加 `note`；catalog 与冻结快照携带 `trigger_keywords` / `declared_tools` / `package_ref` / `package_manifest`；`LocalWorkspaceToolExecutor` 只在对应 Skill 版本 `mark_skill_loaded` 后允许 `shell_tool` 运行该目录下的 `.py` / `.sh` / `.js` 脚本。
+- **`declared_tools`**：并入本次试用实际生效的工具权限集合（`decide_tool_call` / `simulate_tool_gate_decision` / `evaluate_tool_call_offline` / `evaluate_tool_call` 与 `POST /api/tool-gate/check` 的 `declared_tools`）；评分 `_score_agent_trajectory` 与 `outcome_evaluator` 的 `undeclared_tools` 把 `declared_tools` 计为合规；trial 的 `environment.declared_tools` 与 `environment.skill_dirs` 记录实际生效集合与已物化 Skill 目录。
+- **未完成**：真实 docker 容器内 Skill 包物化与脚本执行仍受 §13.7 的容器 runner 缺口约束（当前仅 `local_workspace` 落地执行，容器 profile fail-closed）。
+
+核心服务：`backend/app/services/trial_environment.py`、`backend/app/services/tool_execution_adapter.py`、`backend/app/services/agent_executor.py`、`backend/app/services/tool_policy.py`、`backend/app/services/eval_service.py`、`backend/app/services/outcome_evaluator.py`、`backend/app/services/tool_registry.py`；测试：`backend/tests/test_skill_package_materialization.py`。

@@ -87,7 +87,7 @@ flowchart TB
 | `workspaces` | 工作区（默认 `ws_default`） | `id`, `name` |
 | `providers` | 上游模型服务 | `name`, `kind`(openai/mock), `base_url`, `api_key_ciphertext`, `models`, `options`, 价格, `enabled` |
 | `api_keys` | 网关调用方密钥 | `prefix`, `key_hash`(SHA-256), `last_used_at`, `revoked` |
-| `traces` | 单次模型调用 | `session_id`, `provider_id/name`, `requested_model`, `model`, `source`, `status`, `latency_ms`, `first_token_ms`, tokens, `cost_usd`, `tool_call_count`, `request_json`, `response_message`, `response_text`, `error`, `metadata_json` |
+| `traces` | 单次模型调用 | `session_id`, `provider_id/name`, `requested_model`, `model`, `source`, `status`, `latency_ms`, `first_token_ms`, tokens, `cost_usd`, `tool_call_count`, `tools_count` / `tool_names` / `tools_hash`（请求 `tools` 摘要）, `prompt_asset_id` / `prompt_name` / `prompt_version_id` / `prompt_version` / `prompt_variant`, `skills_loaded`, `skill_versions`（逐 Skill `{asset, version, version_id, variant}`）, `skill_token_overhead`, `request_json`, `response_message`, `response_text`, `error`, `metadata_json` |
 | `eval_datasets` | 评估数据集 | `name`, `cases`(JSON) |
 | `eval_runs` | 一次评估运行 | `dataset_id`, `provider_id`, `model`, `judge_mode`, `status`, `passed_cases`, `avg_score`, `metrics` |
 | `eval_results` | 单用例结果 | `run_id`, `case_id`, `output`, `scores`, `score`, `passed`, `trace_id` |
@@ -97,6 +97,22 @@ flowchart TB
 | `audit_events` | 沙箱 / Agent 事件 | `session_id`, `ts`, `source`, `type`, `actor`, `target`, `detail`, `severity` |
 | `audit_findings` | 规则命中 | `session_id`, `event_id`, `rule_id`, `title`, `severity`, `description` |
 | `tool_policies` | 工具策略 | `tool_pattern`, `conditions`, `action`, `priority`, `severity`, `enabled` |
+| `tool_policy_revisions` | 策略修订快照（只追加） | `workspace_id`, `revision`（工作区内递增，唯一）, `action`(seed / create / update / delete / profile / restore), `policy_id`, `profile_id`, `policies`(JSON), `content_hash`, `created_by` |
+| `prompt_assets` | Prompt / Skill / Tool Schema 资产与灰度配置 | `workspace_id`, `name`（工作区内唯一）, `asset_type`(prompt / skill / tool), `active_version_id`, `canary_version_id`, `canary_percent`, `routing_key`(session_id / user_id), `current_release_id`, `current_experiment_id`, `routing_revision`, `emergency_override_version_id`, `status` |
+| `prompt_versions` | 不可变指令版本快照 | `asset_id`, `version`(v1, v2, …), `content`, `content_hash`, `package_manifest`, `package_ref`（内容寻址 Skill 包）, `tool_schema`（`tool` 资产专属）, `token_count`, `tokenizer_id`, `trigger_description`, `trigger_keywords`, `declared_tools`, `change_note`, `created_by` |
+| `prompt_session_bindings` | 会话 / 用户版本绑定 | `workspace_id`, `asset_id`, `binding_scope`(session / user), `binding_key`, `release_id`, `experiment_id`, `routing_revision`, `version_id`, `variant`, `bound_at`, `last_seen_at`, `expires_at`, `ended_at`, `end_reason` |
+| `prompt_releases` | 发布与回滚历史 | `asset_id`, `action`(initial / rollout / promote / rollback / emergency_rollback / clear_override), `experiment_id`, `routing_revision`, `from_active_version_id`, `to_active_version_id`, `canary_version_id`, `canary_percent`, `gate_report_id`, `gate_report`, `online_config`, `operator`, `note` |
+| `gate_reports` | 不可变四层发布门禁报告 | `experiment_id`, `asset_id`, `asset_type`, `design`(prompt_ab / skill_ablation), `candidate_version_id`, `stable_version_id`, `snapshot_hash`, `metrics_hash`, `gate_config_hash`, `binding_hash`, `status`(pass / fail / insufficient_evidence), `report` |
+| `prompt_experiments` | Prompt A/B 与 Skill 双模式消融实验 | `asset_id`, `asset_type`, `design`, `status`, `dataset_id`, `provider_id`, `model`, `trials`, `seed`, `executor_mode`(simulated / local_workspace), `baseline_version_id`, `candidate_version_id`, `skill_modes`(none / forced / autonomous), `arm_runs`, `experiment_snapshot`, `snapshot_hash`, `metrics`, `scoring_version` |
+| `asset_usage` | 多资产版本引用（逐 Trace 归因） | `asset_id`, `version_id`, `release_id`, `experiment_id`, `variant`, `source_event_type` / `source_event_id`, `trace_id`, `task_id`, `session_id`, `tool_call_id`, `tool_decision_id`, `tool_execution_id`, `audit_event_id`, `audit_finding_id`, `usage_kind`(injected / catalog_exposed / loaded / declared …), `evidence_source`, `token_overhead` |
+| `skill_events` | Skill 触发与加载独立观测 | `session_id`, `task_id`, `opportunity_id`, `eval_run_id`, `case_id`, `trial_id`, `trace_id`, `call_id`, `asset_id`, `version_id`, `event_stage`(selection_started / … / completed), `status`, `mode`(autonomous / forced), `token_overhead`, `detail`, `idempotency_key` |
+| `eval_trial_results` | 逐 Trial 明细（含过程指标与轨迹） | `run_id`, `case_id`, `trial_index`（三者唯一）, `trace_id`, `passed`, `score`, `scores`, `process_metrics`, `resource_usage`, `selection_match`, `security_evidence`, `trajectory`, `error` |
+| `task_outcomes` | 任务结果与可信标签 | `task_id`, `session_id`, `asset_id` / `version_id`, `experiment_id`, `variant`, `trace_ids`, `label_status`, `trust_level`, `source`, `labeler`, `evidence`, `revision`, `history` |
+| `task_feedback` | 任务级用户反馈（未鉴权记为未验证） | `task_id`, `outcome_id`, `feedback_type`, `signal`, `label_status`, `content`, `source`, `trust_level`, `authenticated_actor`, `idempotency_key` |
+| `shadow_experiments` | 影子实验（不进入真实流量统计） | `asset_id`, `candidate_version_id`, `stable_version_id`, `dataset_id`, `sampling`, `config`, `result`, `status` |
+| `release_policies` / `release_policy_revisions` | 发布策略与不可变修订 | `name`, `current_revision_id`；修订含 `environment`, `dataset_roles`, `min_independent_tasks`, `min_pass_rate`, `min_quality_samples`, `observation_minutes`, `canary_stages`, `stage_min_samples`, `config`, `content_hash`, `frozen_by` / `frozen_at` |
+| `knowledge_entries` | 知识沉淀条目（版本化） | `entry_key`, `revision`, `supersedes_id`, `category`(fact / procedure / precondition / safety_limit / failure_mode / fix), `applicability`, `source_refs`, `trust_level`, `status`, `reviewed_by` |
+| `pilot_observations` | 试点 / 上线观察窗判定 | `application_id`, `asset_id`, `experiment_id`, `stage`(pilot / canary / launch), `status`, `window_start` / `window_end`, `slo`, `metrics`, `decision` |
 | `tool_intents` | 模型工具意图 | `session_id`, `trace_id`, `call_id`, `tool_name`, `arguments`, `source` |
 | `tool_decisions` | 工具决策 | `session_id`, `trace_id`, `call_id`, `tool`, `decision`, `policy_id`, `severity`, `raw_arguments`, `arguments_hash`, `permission_profile`, `latency_ms`, `source`, `idempotency_key` |
 | `tool_approvals` | 人工审批 | `session_id`, `agent`, `tool`, `raw_arguments`, `arguments_hash`, `arguments_fingerprint`, `status`, `execution_token_hash`, `execution_token_used_at`, `consumed_at`, `decided_by`, `expires_at` |
@@ -123,6 +139,15 @@ erDiagram
     TOOL_DECISIONS ||--o| TOOL_APPROVALS : "approval_id"
     TOOL_DECISIONS ||--o| TOOL_EXECUTIONS : "decision_id"
     TOOL_APPROVALS ||--o| TOOL_EXECUTIONS : "approval_id"
+    PROMPT_ASSETS ||--o{ PROMPT_VERSIONS : "has"
+    PROMPT_ASSETS ||--o{ PROMPT_RELEASES : "release history"
+    PROMPT_ASSETS ||--o{ PROMPT_SESSION_BINDINGS : "session binding"
+    PROMPT_ASSETS ||--o{ PROMPT_EXPERIMENTS : "ablation"
+    PROMPT_EXPERIMENTS ||--o| GATE_REPORTS : "gate report"
+    PROMPT_VERSIONS ||--o{ ASSET_USAGE : "version usage"
+    TRACES ||--o{ ASSET_USAGE : "trace_id"
+    PROMPT_ASSETS ||--o{ SKILL_EVENTS : "skill events"
+    EVAL_RUNS ||--o{ EVAL_TRIAL_RESULTS : "trial detail"
 ```
 
 > `traces.session_id` 与 `audit_sessions.id` 是逻辑关联而非外键：模型调用可能没有沙箱事件，沙箱事件也可能先于或独立于模型调用到达。
@@ -244,6 +269,31 @@ sequenceDiagram
 - 执行回执校验令牌消费状态、审批参数哈希与决策；令牌重用、参数篡改、无决策执行、拒绝后执行判定为 `policy_bypassed`，写入 `tool.governance_anomaly` 审计事件（critical），但不触发 kill switch 自锁。
 - 沙箱 critical 漂移可经准入网关加 `SessionLock(source=admission_gate)`；critical 运行时告警触发 `KillSwitchAction` 并吊销会话（Docker 动作默认关闭）。
 - `assess_session` 将意图、决策、执行、沙箱事件、发现与锁 / 熔断动作合成风险状态与时间线，供 `/api/closed-loop` 与控制台展示。
+
+### 4.8 Prompt / Skill 资产注入与请求级版本固定
+
+`POST /v1/chat/completions` 在同一解析与注入链路中处理受管指令资产与版本路由：
+
+```mermaid
+sequenceDiagram
+    participant C as Client / Agent
+    participant G as Gateway
+    participant R as Prompt Routing
+    participant T as Trace / asset_usage
+    participant U as Upstream / Mock
+    C->>G: POST /v1/chat/completions<br/>X-ModelGuard-Prompt / -Prompt-Version / -Skill / -Skill-Version
+    G->>R: plan_gateway_injection(prompt_ref, prompt_version, skill_refs, skill_versions, session_id, user_id)
+    R->>R: _resolve_once：紧急覆盖 > 固定版本(pinned) > 会话绑定 > 灰度分桶 / Stable
+    R-->>G: 渲染后的受管系统消息 + response_headers + trace_fields + usage_rows
+    G->>U: 按 SYSTEM_MERGE（prepend / replace）合并后转发
+    U-->>G: 响应（非流式 / SSE）
+    G->>T: Trace 写 prompt_* / skills_loaded / skill_versions / skill_token_overhead；逐资产写 asset_usage
+    G-->>C: 响应 + X-ModelGuard-Prompt-Version / -Variant 等头
+```
+
+- 固定请求（`X-ModelGuard-Prompt-Version` / `X-ModelGuard-Skill-Version` / 内联 `X-ModelGuard-Skill: name@v1`）返回 `variant="pinned"`，不写或改 `prompt_session_bindings`、`experiment_id` 为空；未知版本、指向未请求 Skill 的固定、子句语法错误返回 422。
+- 离线评测与实验：`eval_runs` 冻结实验快照（数据集修订、模型、工具与 `tool_schema_bindings`、Skill 候选绑定），`eval_trial_results` 保存逐 Trial 轨迹；Skill 包按 `prompt_versions.package_ref` 物化到试用执行环境 `.skills/<asset>/<version>/`，`load_skill` 后可执行脚本并把 `declared_tools` 并入 ToolGate 允许集合。
+- 详细语义见 [PROMPT_SKILL_AB_GOVERNANCE.md](PROMPT_SKILL_AB_GOVERNANCE.md) 与 [TOOL_GOVERNANCE.md](TOOL_GOVERNANCE.md)。
 
 ## 5. 权限与安全机制
 

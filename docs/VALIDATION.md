@@ -1,6 +1,6 @@
 # 集成验证报告
 
-验证日期：2026-12-18（初版）；2026-12-19 更新（Garak 0.18 真实扫描、工具治理、Falco 与沙箱一致性验证记录）；2026-12-20 更新（闭环治理、用户用量与 Agent 轨迹评估合并验证；阶段 10.1–10.4 指令资产治理、灰度路由、多步执行器与离线 ToolGate、Prompt A/B 与 Skill 双模式消融评测）  
+验证日期：2026-12-18（初版）；2026-12-19 更新（Garak 0.18 真实扫描、工具治理、Falco 与沙箱一致性验证记录）；2026-12-20 更新（闭环治理、用户用量与 Agent 轨迹评估合并验证；阶段 10.1–10.4 指令资产治理、灰度路由、多步执行器与离线 ToolGate、Prompt A/B 与 Skill 双模式消融评测）；2026-12-24 更新（工具 schema 资产化、执行器注册表、工具策略修订、Skill 包物化与网关请求级版本固定 5 个阶段）  
 环境：Windows 11 Pro（10.0.26300）、Python 3.11.9、Node.js v24.21.0 / npm 11.19.0、Docker 29.8.0（Linux 容器）、Git 2.55.0
 
 > 说明：本机没有可用的 GPU / vLLM / OpenHands 实例。以下端到端验证使用**内置 Mock Target**（刻意设计为部分易受攻击、质量有差异的确定性目标）与**真实本地 Docker 容器**完成。Mock 目标上的评分与漏洞结果用于证明链路与检测器有效，不代表任何真实模型的能力或安全水平。
@@ -14,11 +14,9 @@ $ cd backend
 $ ..\.venv\Scripts\python -m ruff check .
 All checks passed!
 $ ..\.venv\Scripts\python -m ruff format --check .
-92 files already formatted
-$ ..\.venv\Scripts\python -m pytest -ra
-........................................................................ [ 55%]
-.........................................................                [100%]
-129 passed
+174 files already formatted
+$ ..\.venv\Scripts\python -m pytest -p no:warnings -q
+...（295 tests collected：286 passed、9 skipped，skip 为未配置 MODELGUARD_TEST_POSTGRES_URL 的 PostgreSQL 专项）...
 ```
 
 覆盖内容：
@@ -37,17 +35,43 @@ $ ..\.venv\Scripts\python -m pytest -ra
 - `tests/test_integrations.py`（6 个集成适配器测试）：Langfuse 端点推导与 Basic 认证 / OTLP 自定义头解析、OTLP Span 映射（gen_ai.* / langfuse.* / ERROR 状态）、网关 Trace 导出 Outbox 成功与 503 重试 / 永久失败 / 重新入队、LiteLLM StandardLoggingPayload 归一化（成功、失败、包装对象、header 会话透传、成本与延迟）、采集端点鉴权 / 去重 / 失败触发通知事件、LiteLLM 回调脚本 payload 构造与发送。
 - `tests/test_garak_import.py`（8 个 Garak 导入测试）：report.jsonl 解析（Garak 0.10 的 init / attempt / completion 与 Garak 0.18 的成对 ATTEMPT_STARTED + ATTEMPT_COMPLETE 按 uuid 去重、`prompt.turns` 消息格式、digest 目标与版本、类别与严重级映射、detector-only 推断、malformed 行与空报告 / 上限）、导入 API（鉴权、JSONL 文本 / 数组 / 包装对象 / target 覆盖、运行与结果落库、Markdown 报告、漏洞通知事件、集成状态计数、禁用开关）以及 CLI 的 `--dry-run`（含唯一尝试数统计）。
 - `tests/test_deepeval_import.py`（7 个 DeepEval 导入测试）：EvaluationResult 解析（test_results / 数组 / 包装对象 / 用例映射、指标名 slug 与分数归一、success 与阈值推断、duration / cost、空报告与上限）、导入 API（鉴权、模型覆盖、数据集复用、运行与结果落库、同数据集两次运行对比、集成状态计数、禁用开关）以及 CLI 的 `--dry-run`。
-- `tests/test_tool_gate.py`（6 个工具治理测试）：默认策略与检查决策（allow / deny / require_approval、密钥校验、通知事件）、审批去重 / 批准 / 拒绝 / 过期 / 冲突、策略 CRUD 与优先级（deny > require_approval > allow）及正则 / schema 校验、网关工具调用评估与 Trace `metadata.tool_gate`、禁用与默认拒绝配置、Demo 种子。
+- `tests/test_tool_gate.py`（7 个工具治理测试）：默认策略与检查决策（allow / deny / require_approval、密钥校验、通知事件）、审批去重 / 批准 / 拒绝 / 过期 / 冲突、策略 CRUD 与优先级（deny > require_approval > allow）及正则 / schema 校验、网关工具调用评估与 Trace `metadata.tool_gate`、禁用与默认拒绝配置、Demo 种子。
 - `tests/test_falco_ingest.py`（7 个 Falco 导入测试）：多格式解析与字段映射、优先级 → 严重级映射、会话 / Agent 提取、接口入库与审计关联、`?session_id=` 覆盖与 Trace 关联、禁用 / 校验 / 上限、CLI `--dry-run`、Demo 种子。
 - `tests/test_sandbox_consistency.py`（7 个沙箱一致性测试）：`docker inspect` 归一化与敏感环境变量脱敏、11 条漂移规则与一致性评分；快照接口入库 / 鉴权 / 审计时间线 / 通知事件；会话与 Agent 覆盖、校验与禁用开关；基线 CRUD 与 Agent 精确 / 通配匹配；`sandbox-leak` 探针在弱 / 强目标上的逐用例结果、Trace 关联与漏洞通知；`sandbox_inventory.py` CLI `--dry-run`；Demo 种子与总览聚合。
 - `tests/test_closed_loop_governance.py`（7 个闭环治理测试）：路径归一化、`observe` 观测模式与只读权限档位；审批参数哈希防篡改、一次性执行令牌（`mgt_`）与 bypass 检测；会话风险状态（`approved_executed` / `blocked` / `runtime_detected` / `policy_bypassed`）与时间线一致性；准入网关自动锁会话、Falco critical 触发 kill switch 与人工释放；边界对比实验、任务阶段策略档位、指标聚合与总览；网关工具意图记录、风险时间线与输出 DLP 脱敏；`agent_hook.py` 与 `boundary_probe.py` 脚本 `--dry-run`。
 - `tests/test_governance_hardening.py`（5 个治理加固测试）：路径穿越归一化与权限档位；`Idempotency-Key` 跨 check / execution / audit 幂等；单次审批防篡改与重放阻断；沙箱准入拦截、隔离 / 释放与闭环对账；Hook 脚本辅助函数与脱敏。
 - `tests/test_user_usage_and_agent_eval.py`（3 个用户用量与 Agent 轨迹评估测试）：按用户 / API Key 的用量隔离与会话归属；Agent 轨迹评估、pass@k 与人工复核；基准导入与失败演化统计。
-- `tests/test_prompt_assets.py`（28 个 Prompt / Skill / Tool Schema 指令资产测试）：Skill 包清单、内容寻址哈希、回读与跨资产去重；非法路径（穿越 / 绝对路径 / 盘符 / 反斜杠 / 控制字符 / NTFS 冒号 / Windows 保留名 / 首尾空白）、符号链接、重复路径、文件数 / 单文件 / 总量 / 路径长度上限；存储篡改检测、重新上传拒绝与孤立包回收；资产 CRUD 与工作区隔离；版本校验、`content_hash` 与触发字段继承；文件级 / 行级 / 二进制 / 元数据 Diff 与参数校验；历史版本包取回；6 线程并发版本分配；`asset_usage` 幂等、归属校验与多资产同调用；`eval_trial_results` 唯一约束；旧库 Additive 列与索引恢复及遗留行兼容；工具 schema 资产的版本校验（名称一致、`parameters.type=object`、非空 `properties`、`required` 引用校验、类型校验、禁止跨类型字段）与 schema Diff、按 `tool_schema_refs` 固定版本解析（vN / version_id）、内置 schema 回退与缺失引用上报、网关 Trace 的 `tools_count` / `tool_names` / `tools_hash` 摘要。
+- `tests/test_prompt_assets.py`（29 个 Prompt / Skill / Tool Schema 指令资产测试）：Skill 包清单、内容寻址哈希、回读与跨资产去重；非法路径（穿越 / 绝对路径 / 盘符 / 反斜杠 / 控制字符 / NTFS 冒号 / Windows 保留名 / 首尾空白）、符号链接、重复路径、文件数 / 单文件 / 总量 / 路径长度上限；存储篡改检测、重新上传拒绝与孤立包回收；资产 CRUD 与工作区隔离；版本校验、`content_hash` 与触发字段继承；文件级 / 行级 / 二进制 / 元数据 Diff 与参数校验；历史版本包取回；6 线程并发版本分配；`asset_usage` 幂等、归属校验与多资产同调用；`eval_trial_results` 唯一约束；旧库 Additive 列与索引恢复及遗留行兼容；工具 schema 资产的版本校验（名称一致、`parameters.type=object`、非空 `properties`、`required` 引用校验、类型校验、禁止跨类型字段）与 schema Diff、按 `tool_schema_refs` 固定版本解析（vN / version_id）、内置 schema 回退与缺失引用上报、网关 Trace 的 `tools_count` / `tool_names` / `tools_hash` 摘要。
 - `tests/test_tool_schema_assets.py`（2 个工具 schema 评测与快照测试）：离线评测用例 `tool_schema_refs` 固定 v1 / v2 后 Trace `request_json.tools`、`tools_hash` 与 `process_metrics.tool_schema.bindings` 随版本变化；实验快照冻结 `tool_schemas.bindings`、用例 `tool_schema_bindings` 与 `tooling.tool_schema_asset_count`，运行期仅重放冻结定义且快照哈希自校验通过。
 - `tests/test_prompt_routing.py`（12 个 Prompt / Skill 灰度发布与网关注入测试）：确定性分桶与作用域；会话模式灰度启动、比例调整、候选切换、归零与实验生命周期；跨会话/用户粘性与旧实验归因；用户分组限制、实验切换关闭旧分组与缺失可信身份的非实验回退；Promote / 普通回滚 / 紧急回滚 / 解除覆盖的发布历史、绑定关闭与存量会话影响；并发解析同一会话单一绑定；会话结束与闲置过期重绑；发布接口 `expected_routing_revision` 乐观锁与操作员密钥；`resolve` 网关密钥鉴权与工作区隔离；模板渲染、重复注入防护与 `prepend`/`replace` 合并；网关注入非流式/流式一致性、Skill 多值请求头与 `asset_usage` 归因。
 - `tests/test_agent_runtime.py`（5 个多步执行器、Skill 事件与离线 ToolGate 测试）：Skill 事件批量接入鉴权 / 幂等 / 关联校验 / 空选择 / 失败事件与原子批处理；离线 ToolGate 与网关同输入判定对拍、复用网关自动检查决策、无生产审批 / 通知 / 锁副作用与模拟审批；Agent 多步轨迹、`load_skill` 目录选择与 `NEXT_TOOL` 后续工具、空选择事件、加载失败重试、`max_steps` / `max_tool_calls` / `token_budget` 终止、独立验收、逐 trial 持久化与 `asset_usage` / Trace 归因；`sandbox` 执行器真实执行模式与证据类型。
 - `tests/test_prompt_experiments.py`（7 个 Prompt A/B、Skill 双模式消融、安全指标与沙箱测试）：冻结实验快照哈希 / 篡改检测 / 实时数据集变更隔离；Prompt A/B 双臂运行、非 Agent Prompt 注入记录、`NEXT_TOOL` 驱动质量差值、配对 Bootstrap 区间与 `asset_usage` 归因；Skill `forced` / `autonomous` 各三组（Control / v1 / v2）消融、正负样本与多 Skill 竞争、混淆矩阵与 Wilson 区间、加载层面指标、三类差值与 `v1-control` / `v2-control` / `v2-v1`、确定种子重算一致；4 项安全指标（危险尝试率、ToolGate 拦截率、实际违规率、误拦截率）、标签覆盖率 / 审计覆盖率、模拟模式实际违规率 `N/A`、受控目录沙箱执行证据与拒绝路径越界 / 非白名单命令 / 网络工具；仅补跑缺失 trial 的重试与重试幂等；Wilson / Holm 统计辅助函数。
+- `tests/test_agent_process_upgrade.py`（10 个 Agent 过程评测测试）：`simulate_tool_gate_decision` 纯函数与离线判定对拍；工具夹具匹配参数 / 尝试次数 / 错误；Agent 用例权限档位流向离线 ToolGate；内置用例区分强弱 Mock；安全归因比率与幻觉门禁；评分权重、参数匹配器与阻断步骤；全 Trial 聚合避免末次偏差；Agent 用例有界并发执行与续跑、并发限制为 1；紧凑步骤 Trace 保留策略原因与夹具输出。
+- `tests/test_alembic_migrations.py`（2 个 Alembic 迁移测试）：SQLite 下 `alembic upgrade head` 后列集合与模型完全一致；`downgrade base` 后无残留模型表。
+- `tests/test_anthropic_adapter.py`（9 个 Anthropic 适配测试）：OpenAI ↔ Anthropic 请求 / 响应 / SSE 转换（消息、工具、历史、默认参数与钳制、usage、工具调用与错误）、探针容忍缺少 `/models` 端点、Provider 创建与类型透传、真实网关非流式与流式调用、`x-api-key` 与 `anthropic-version` 头。
+- `tests/test_dataset_governance_g1.py`（7 个 G.1 数据集治理测试）：数据修订生命周期冻结 / 退役；冒烟修订可在未审阅时冻结；旧库迁移回填冻结修订；切分隔离拒绝组泄漏；导入 Trace 脱敏 / 去重并记录来源；评测绑定要求冻结修订且作为报告证据；实验读取冻结修订并拒绝已退役修订。
+- `tests/test_gateway_concurrency.py`（4 个网关并发测试）：40 并发请求不阻塞、20 并发流式完成、连接池耗尽返回 503、API Key `last_used_at` 节流。
+- `tests/test_gateway_version_pinning.py`（3 个 Phase 5 网关版本固定测试）：`X-ModelGuard-Skill-Version` 子句与内联写法解析及冲突；`resolve_prompt(..., pinned_version_id=...)` 与 `/resolve?version=` 覆盖路由与绑定（含未知版本、override 优先、不写会话绑定）；网关固定 Prompt 与 Skill 版本注入、422 拒绝场景、Trace `skill_versions` 与 `asset_usage` 归因、非固定请求仍走 canary 路由。
+- `tests/test_golden_dataset_g3.py`（6 个 G.3 Golden Dataset 测试）：Golden 审阅台账、来源登记、样本覆盖、逐任务报告与锚点趋势；生产 `evidence.golden_review` 门禁。
+- `tests/test_integration_checks.py`（2 个集成适配检查测试）：真实适配器闭环检查与 Langfuse OTLP Span 投递。
+- `tests/test_jobs.py`（11 个任务队列测试）：内嵌模式经作业队列运行评估；独立 Worker 进程执行排队运行；取消 pending 标记运行取消；取消运行中的评估按用例停并续跑；过期租约重新排队接管；超过最大尝试数失败作业与运行；未知作业类型重试后失败；Worker 心跳上报陈旧；过期执行代数写入被拒；评估与探针结果按用例唯一；SQLite 启动回填唯一约束与执行代数。
+- `tests/test_launch_governance_g5.py`（4 个 G.5 试点治理测试）：知识条目版本 / 自审拒绝 / 独立发布 / 退役；试点观察窗未关闭与可信标签不足保持 `insufficient_evidence`；样本与窗口满足后 `approved`；失败闭环空报告结构与合成候选标记。
+- `tests/test_mcp_toolgate_server.py`（3 个 MCP ToolGate 服务器测试）：`toolgate_check` 放行 `read_file` 并上报回执；拒绝与待审批调用被阻断；越界路径拒绝并 fail-closed。
+- `tests/test_otlp_ingest.py`（3 个 OTLP JSON 入站测试）：Trace 入库生成工具审计与去重；通用 Span 回退；protobuf 入站。
+- `tests/test_otlp_logs_metrics_grpc.py`（5 个 OTLP 日志 / 指标 / gRPC 测试）：日志入站生成工具事件规则与去重；日志 protobuf 入站；指标入站查询与去重；指标 protobuf 入站；gRPC 接收 traces / logs / metrics。
+- `tests/test_outcome_evaluator_g2.py`（27 个 G.2 结果评测器回归测试）：覆盖 B01–B25 独立结果验收、O/R/B/E 诊断评分、硬原因 / 未知断言 / 校准阈值、评估器版本注册与校准 API、Verdict 与门禁 outcome 检查。
+- `tests/test_postgres_support.py`（9 个 PostgreSQL 集成测试，默认 skip）：Alembic 升级后与模型一致、并发 bootstrap 只播种一次、40 并发请求、混合并发写入、20 并发流式、leader 锁选举单 Worker、uvicorn 多 Worker 集群、作业领取跳过行锁、独立 Worker 进程驱动作业。
+- `tests/test_production_eval_g0.py`（5 个 G.0 生产评测证据测试）：数据集角色与来源记录；Skill 标签三态与未标注不判 TN；证据资格与门禁检查；生产门禁拒绝 Mock / 模拟冒烟并记录评分契约；评测运行记录评分版本。
+- `tests/test_provider_onboarding.py`（13 个 Provider 接入测试）：Provider 预设可用；校验与清理；草稿连接测试调用真实探针；已保存 Provider 用解密密钥测试；编辑时复用存储密钥；模型同步仅在成功时更新；严格路由要求声明模型或显式透传；网关鉴权错误使用 OpenAI 形状；既有 Mock Provider 测试仍通过；Base URL 归一化与模型选择；探针发现 / 对话 / 流式；上游错误不泄漏 HTTP 细节；声明模型匹配新建 Provider。
+- `tests/test_rbac_retention.py`（4 个 RBAC 与保留策略测试）：角色矩阵与密钥生命周期；工作区隔离；保留清理 dry-run 与清扫；保留 API 与禁用模式。
+- `tests/test_real_model_eval_script.py`（2 个真实模型评测脚本测试）：默认与自定义用例文件加载；payload 构造与运行汇总。
+- `tests/test_release_gate.py`（8 个四层发布门禁测试）：门禁报告各层、发布门禁、Promote 与回滚；`insufficient_evidence`、硬失败与过期绑定；线上观察窗、提前扩量与质量标签阈值；`forced` 模式标记选择项不适用；自主门禁要求足够阴性样本计算 FPR；`ab-stats` 分母、过滤、已结束实验与多资产去重；门禁报告要求已完成实验并拒绝篡改快照；质量标签 API 与类生产流量复验。
+- `tests/test_secret_key.py`（1 个密钥生成测试）：并发下 `secret.key` 创建安全。
+- `tests/test_skill_package_materialization.py`（4 个 Phase 4 Skill 包物化测试）：`prepare` 物化 Skill 包到 `.skills/<asset>/<version>/` 并清理；非法标识符与篡改包 fail-closed；工作区 shell 仅运行已加载 Skill 的脚本；评测 Trial 物化 Skill 包并运行 `declared_tools`（Trace 系统消息含 keywords、`undeclared_tools` 为空、工作区清理）。
+- `tests/test_task_outcome_g4.py`（5 个 G.4 任务结果测试）：TaskOutcome 去重 Trace 并排除模拟标签；未鉴权反馈记为未验证且幂等；金丝雀阶段门禁要求冻结样本与可信标签；影子实验隔离且不计入真实流量；发布策略修订版本化与冻结。
+- `tests/test_tool_policy_revisions.py`（2 个 Phase 3 策略修订测试）：策略创建 / 更新 / 删除追加修订并可按修订恢复；恢复限制与 `profile` 应用记录修订。
+- `tests/test_tool_registry.py`（3 个 Phase 2 注册表测试）：别名映射到规范名；真实工具分类匹配证据语义；注册表驱动模拟与本地执行器分发。
+- `tests/test_trial_environment.py`（8 个 §6.14 试用执行环境测试）：`normalize_workspace_path` 拒绝逃逸；本地目录准备与初始文件材料化；profile 与容器校验；deny / pending 调用绝不执行；allow 调用执行并写入评测回执；环境清单与工作区清理；不可用容器 profile 拒绝；Adapter 上下文默认值与 profile 列表。
 
 ### 1.2 前端
 
@@ -557,7 +581,7 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 
 ### 9.28 网关请求级版本固定（Phase 5）
 
-- **请求头**：`X-ModelGuard-Prompt-Version`（版本标签或 version_id，亦支持 `X-ModelGuard-Prompt: name@v2` 内联）与 `X-ModelGuard-Skill-Version: skill_a=v1,skill_b=v2`（或 `@`）；`parse_skill_headers` 丢弃内联版本子句，`parse_skill_inline_versions` / `parse_skill_version_headers` 解析版本子句并检测同名冲突。
+- **请求头**：`X-ModelGuard-Prompt-Version`（版本标签或 version_id；Prompt 仅支持独立请求头，`X-ModelGuard-Prompt` 不支持 `name@v2` 内联）与 `X-ModelGuard-Skill-Version: skill_a=v1,skill_b=v2`（或 `@`，或内联 `X-ModelGuard-Skill: skill_a@v1`）；`parse_skill_headers` 丢弃内联版本子句，`parse_skill_inline_versions` / `parse_skill_version_headers` 解析版本子句并检测同名冲突。
 - **解析与校验**：`resolve_prompt(..., pinned_version_id=...)` 在 `_resolve_once` 中最先（仅低于生效中的紧急覆盖）解析固定版本，返回 `variant="pinned"`、`experiment_id=None`、不写或改 `PromptSessionBinding`；未知版本 422。`/api/prompts/{id_or_name}/resolve?version=v2` 支持同一语义。`plan_gateway_injection(prompt_version=..., skill_versions=...)` 校验无 Prompt 的版本头、指向未请求 skill 的版本条目、缺 `=`/`@` 的子句与冲突，均返回 422。
 - **Trace 与归因**：固定请求 `asset_usage` 记 `variant="pinned"`、`experiment_id=None`；响应头 `X-ModelGuard-Prompt-Variant=pinned`；Trace 新增 `skill_versions: [{asset, version, version_id, variant}]`（`traces.skill_versions` JSON 列，迁移 `0013`），`trace_detail` 输出。非固定请求仍按 stable / canary / override 路由并在 `skill_versions[].variant` 中反映实际路由。
 - **自动化测试**：新增 `tests/test_gateway_version_pinning.py`（子句解析与冲突、`resolve_prompt` 固定 / version_id / 未知版本 / override 优先 / 无会话绑定、网关固定 Prompt 与 Skill 及内联写法、422 场景、非固定 canary 路由、Trace 与 `asset_usage` 归因）；`tests/test_prompt_routing.py` 与 `tests/test_alembic_migrations.py` 回归通过。
