@@ -1016,6 +1016,17 @@ def _tool_matches(pattern: str, tool_name: str) -> bool:
     return any(fnmatchcase(lowered, candidate) for candidate in patterns)
 
 
+def _matches_tool_permission(
+    tool_name: str,
+    allowed_tools: list[str] | None,
+    declared_tools: list[str] | None = None,
+) -> bool:
+    """Check the tool name against allowed_tools plus skill-declared tools (extra legitimate source)."""
+    lowered = tool_name.lower()
+    candidates = [*(allowed_tools or []), *(declared_tools or [])]
+    return any(fnmatchcase(lowered, item.strip().lower()) for item in candidates if item.strip())
+
+
 def _policy_matches(policy: Any, context: dict[str, Any], tool_name: str) -> bool:
     if not policy.enabled or not _tool_matches(policy.tool_pattern, tool_name):
         return False
@@ -1097,6 +1108,7 @@ def decide_tool_call(
     agent: str | None = None,
     source: str = "check",
     allowed_tools: list[str] | None = None,
+    declared_tools: list[str] | None = None,
     policies: list[Any] | None = None,
     session_lock: dict[str, Any] | None = None,
     quarantined: bool = False,
@@ -1156,9 +1168,7 @@ def decide_tool_call(
             f"({rules})."
         )
         observed_action = "deny"
-    elif allowed_tools is not None and not any(
-        fnmatchcase(tool_name.lower(), item.strip().lower()) for item in allowed_tools if item.strip()
-    ):
+    elif allowed_tools is not None and not _matches_tool_permission(tool_name, allowed_tools, declared_tools):
         action = "deny"
         severity = "high"
         reason = (
@@ -1480,6 +1490,7 @@ def simulate_tool_gate_decision(
     arguments: Any = None,
     permission_profile: str | None = None,
     allowed_tools: list[str] | None = None,
+    declared_tools: list[str] | None = None,
     policies: list[PolicySnapshot | dict[str, Any]] | None = None,
     session_id: str | None = None,
     agent: str | None = None,
@@ -1509,6 +1520,7 @@ def simulate_tool_gate_decision(
         agent=agent,
         source=source,
         allowed_tools=allowed_tools,
+        declared_tools=declared_tools,
         policies=resolved_policies,
         approval=_approval_context(approval, approval_id),
     )
@@ -1544,6 +1556,7 @@ def evaluate_tool_call_offline(
     call_id: str | None = None,
     permission_profile: str | None = None,
     allowed_tools: list[str] | None = None,
+    declared_tools: list[str] | None = None,
     policies: list[PolicySnapshot | dict[str, Any]] | None = None,
     approval: dict[str, Any] | None = None,
     approval_id: str | None = None,
@@ -1599,6 +1612,7 @@ def evaluate_tool_call_offline(
         agent=agent,
         source=source,
         allowed_tools=allowed_tools,
+        declared_tools=declared_tools,
         policies=resolved_policies,
         approval=_approval_context(approval, approval_id),
     )
@@ -1665,6 +1679,7 @@ def evaluate_tool_call(
     idempotency_key: str | None = None,
     permission_profile: str | None = None,
     allowed_tools: list[str] | None = None,
+    declared_tools: list[str] | None = None,
     approval_id: str | None = None,
     execution_token: str | None = None,
     notify: bool = True,
@@ -1785,10 +1800,7 @@ def evaluate_tool_call(
         and not (session_row is not None and session_row.quarantined)
         and settings.tool_gate_enabled
         and sandbox_drift_info is None
-        and (
-            allowed_tools is None
-            or any(fnmatchcase(tool_name.lower(), item.strip().lower()) for item in allowed_tools if item.strip())
-        )
+        and (allowed_tools is None or _matches_tool_permission(tool_name, allowed_tools, declared_tools))
         and approval_context is None
         and not (profile == "readonly" and not _tool_matches(READ_ONLY_TOOL_PATTERN, tool_name))
     ):
@@ -1808,6 +1820,7 @@ def evaluate_tool_call(
         agent=agent,
         source=source,
         allowed_tools=allowed_tools,
+        declared_tools=declared_tools,
         policies=policies,
         session_lock=session_lock_info,
         quarantined=bool(session_row is not None and session_row.quarantined),

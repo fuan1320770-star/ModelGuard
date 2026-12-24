@@ -201,6 +201,7 @@ def check_tool_call(
         idempotency_key=idem_key,
         permission_profile=payload.permission_profile,
         allowed_tools=payload.allowed_tools,
+        declared_tools=payload.declared_tools,
         approval_id=payload.approval_id,
         execution_token=payload.execution_token,
     )

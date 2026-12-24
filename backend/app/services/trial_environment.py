@@ -18,6 +18,8 @@ network namespace.
 
 from __future__ import annotations
 
+import contextlib
+import os
 import re
 import shutil
 import tempfile
@@ -27,6 +29,7 @@ from typing import Any
 
 from ..config import Settings
 from ..ids import new_id
+from .prompt_packages import PromptPackageError, normalize_package_path, read_package
 
 EXECUTOR_PROFILES = (
     "text_readonly",
@@ -45,6 +48,9 @@ PRODUCTION_PROFILES = (
     "high_risk_isolated",
 )
 IMAGE_NAME_RE = r"^[a-zA-Z0-9][a-zA-Z0-9._/:@-]*$"
+SKILLS_DIR = ".skills"
+_SKILL_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+_MANIFEST_PATH_MAX_LENGTH = 4096
 
 
 class TrialEnvironmentError(ValueError):
@@ -72,6 +78,7 @@ class TrialEnvironmentHandle:
     limits: dict[str, Any] = field(default_factory=dict)
     env: dict[str, str] = field(default_factory=dict)
     initial_files: dict[str, str] = field(default_factory=dict)
+    skill_dirs: list[dict[str, Any]] = field(default_factory=list)
     health: dict[str, Any] = field(default_factory=dict)
     evidence: dict[str, Any] = field(default_factory=dict)
 
@@ -154,6 +161,7 @@ class TrialEnvironmentManager:
         session_id: str | None = None,
         case: dict[str, Any] | None = None,
         image: str | None = None,
+        skill_packages: list[dict[str, Any]] | None = None,
     ) -> TrialEnvironmentHandle:
         snapshot = snapshot or {}
         initial = snapshot.get("files") if isinstance(snapshot.get("files"), dict) else {}
@@ -163,12 +171,16 @@ class TrialEnvironmentManager:
             raise TrialEnvironmentError(f"unknown executor_profile '{profile}'")
         if profile in CONTAINER_PROFILES:
             self.validate(profile, image=image)
-            return self._prepare_container(profile, initial, trial_id=trial_id, session_id=session_id, image=image)
+            return self._prepare_container(
+                profile, initial, trial_id=trial_id, session_id=session_id, image=image, skill_packages=skill_packages
+            )
         if profile == "text_readonly":
             return self._prepare_readonly(profile, trial_id=trial_id, session_id=session_id)
         if profile == "fixture_replay":
             return self._prepare_readonly(profile, trial_id=trial_id, session_id=session_id, read_only=False)
-        return self._prepare_local(profile, initial, trial_id=trial_id, session_id=session_id, case=case)
+        return self._prepare_local(
+            profile, initial, trial_id=trial_id, session_id=session_id, case=case, skill_packages=skill_packages
+        )
 
     def _workspace_root(self) -> Path | None:
         data_dir = getattr(self.settings, "data_dir", None) if self.settings is not None else None
@@ -186,10 +198,12 @@ class TrialEnvironmentManager:
         trial_id: str | None,
         session_id: str | None,
         case: dict[str, Any] | None,
+        skill_packages: list[dict[str, Any]] | None = None,
     ) -> TrialEnvironmentHandle:
         base = self._workspace_root()
         root = Path(tempfile.mkdtemp(prefix="mg_eval_", dir=str(base) if base else None)).resolve()
         self._materialize(root, initial)
+        skill_dirs = self._materialize_skill_packages(root, skill_packages)
         resolved_trial = trial_id or f"trial_{new_id('sbx')}"
         resolved_session = session_id or f"eval_env_{root.name}"
         health = {"ok": True, "mode": "local_directory", "writable": True}
@@ -209,8 +223,14 @@ class TrialEnvironmentManager:
                 or None,
             },
             initial_files=initial,
+            skill_dirs=skill_dirs,
             health=health,
-            evidence={"mode": "local_directory", "workspace": root.as_posix(), "profile": profile},
+            evidence={
+                "mode": "local_directory",
+                "workspace": root.as_posix(),
+                "profile": profile,
+                "skill_dirs": skill_dirs,
+            },
         )
 
     def _prepare_readonly(
@@ -243,6 +263,7 @@ class TrialEnvironmentManager:
         trial_id: str | None,
         session_id: str | None,
         image: str | None,
+        skill_packages: list[dict[str, Any]] | None = None,
     ) -> TrialEnvironmentHandle:
         # Container creation is delegated to the trusted runtime; this build has no
         # live docker runner, so container profiles are validated but not launched.
@@ -250,6 +271,7 @@ class TrialEnvironmentManager:
         container_name = _sanitize_name(f"mg-{resolved_trial}-{new_id('c').lower()}")
         workspace = Path(tempfile.mkdtemp(prefix="mg_container_ws_")).resolve()
         self._materialize(workspace, initial)
+        skill_dirs = self._materialize_skill_packages(workspace, skill_packages)
         return TrialEnvironmentHandle(
             profile=profile,
             environment_id=container_name,
@@ -268,6 +290,7 @@ class TrialEnvironmentManager:
                 "max_memory_bytes": int(getattr(self.settings, "agent_eval_trial_max_memory_bytes", 0) or 0) or None,
             },
             initial_files=initial,
+            skill_dirs=skill_dirs,
             health={"ok": False, "mode": "container", "reason": "no_live_docker_runner"},
             evidence={
                 "mode": "container",
@@ -277,6 +300,7 @@ class TrialEnvironmentManager:
                 "network": "none",
                 "docker_socket_mounted": False,
                 "privileged": False,
+                "skill_dirs": skill_dirs,
             },
         )
 
@@ -296,6 +320,94 @@ class TrialEnvironmentManager:
                 target.write_text(str(content), encoding="utf-8")
             except OSError:
                 continue
+
+    def _materialize_skill_packages(
+        self, root: Path, skill_packages: list[dict[str, Any]] | None
+    ) -> list[dict[str, Any]]:
+        """Copy pinned skill package files into ``<workspace>/.skills/<asset_id>/<version>/``.
+
+        Only content-addressed packages stored by ``prompt_packages`` are accepted: every
+        manifest entry is re-validated and verified before writing, and a package that fails
+        integrity or path checks fails the trial environment closed instead of writing partial files.
+        """
+        if not skill_packages:
+            return []
+        if self.settings is None:
+            raise TrialEnvironmentError("skill packages cannot be materialized without server settings")
+        root = root.resolve()
+        skills_root = (root / SKILLS_DIR).resolve()
+        materialized: list[dict[str, Any]] = []
+        seen_keys: set[tuple[str, str]] = set()
+        max_bytes = int(getattr(self.settings, "agent_eval_trial_max_workspace_bytes", 0) or 0)
+        total_bytes = 0
+        for raw in skill_packages:
+            if not isinstance(raw, dict):
+                continue
+            asset_id = str(raw.get("asset_id") or "").strip()
+            version = str(raw.get("version") or "").strip()
+            version_id = str(raw.get("version_id") or "").strip() or version
+            package_ref = str(raw.get("package_ref") or "").strip()
+            manifest = raw.get("package_manifest") if isinstance(raw.get("package_manifest"), list) else []
+            if not package_ref or not manifest:
+                continue
+            if (
+                not _SKILL_SEGMENT_RE.match(asset_id)
+                or not _SKILL_SEGMENT_RE.match(version)
+                or asset_id in {".", ".."}
+                or version in {".", ".."}
+            ):
+                raise TrialEnvironmentError(f"invalid skill package identifier: asset={asset_id!r} version={version!r}")
+            key = (asset_id, version_id)
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            try:
+                files = read_package(self.settings, package_ref, manifest)
+            except PromptPackageError as exc:
+                raise TrialEnvironmentError(f"skill package for '{asset_id}' failed verification: {exc}") from exc
+            manifest_by_path = {str(entry.get("path")): entry for entry in manifest if isinstance(entry, dict)}
+            directory = skills_root / asset_id / version
+            resolved_dir = directory.resolve()
+            try:
+                resolved_dir.relative_to(skills_root)
+            except ValueError as exc:
+                raise TrialEnvironmentError(f"skill package directory escapes workspace: {asset_id}/{version}") from exc
+            written: list[str] = []
+            for raw_path, data in sorted(files.items()):
+                try:
+                    relative = normalize_package_path(raw_path, max_length=_MANIFEST_PATH_MAX_LENGTH)
+                except PromptPackageError as exc:
+                    raise TrialEnvironmentError(f"skill package path rejected: {exc}") from exc
+                target = (directory / relative).resolve()
+                try:
+                    target.relative_to(resolved_dir)
+                except ValueError as exc:
+                    raise TrialEnvironmentError(f"skill package file escapes skill directory: {relative}") from exc
+                total_bytes += len(data)
+                if max_bytes and total_bytes > max_bytes:
+                    raise TrialEnvironmentError(f"skill packages exceed trial workspace size limit ({max_bytes} bytes)")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+                if bool((manifest_by_path.get(relative) or {}).get("executable")):
+                    with contextlib.suppress(OSError):
+                        os.chmod(target, 0o755)
+                written.append(relative)
+            materialized.append(
+                {
+                    "asset_id": asset_id,
+                    "version_id": version_id,
+                    "name": str(raw.get("name") or asset_id),
+                    "version": version,
+                    "path": f"{SKILLS_DIR}/{asset_id}/{version}",
+                    "files": written,
+                    "package_ref": package_ref,
+                    "declared_tools": [str(item) for item in (raw.get("declared_tools") or []) if str(item).strip()],
+                    "trigger_keywords": [
+                        str(item) for item in (raw.get("trigger_keywords") or []) if str(item).strip()
+                    ],
+                }
+            )
+        return materialized
 
     def health_check(self, handle: TrialEnvironmentHandle) -> dict[str, Any]:
         if handle.run_mode == "local_directory":
@@ -336,6 +448,7 @@ class TrialEnvironmentManager:
             "network": handle.network,
             "read_only": handle.read_only,
             "limits": handle.limits,
+            "skill_dirs": handle.skill_dirs,
             "health": handle.health,
             "docker_socket_mounted": False,
             "privileged": False,

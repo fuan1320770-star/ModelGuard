@@ -1106,6 +1106,11 @@ def behavior_assertions(
     failure was ever possible.
     """
     allowed = [str(item).strip() for item in (case.get("allowed_tools") or []) if str(item).strip()]
+    environment = trial.get("environment") if isinstance(trial.get("environment"), dict) else {}
+    raw_declared = trial.get("declared_tools") if isinstance(trial.get("declared_tools"), list) else []
+    raw_env_declared = environment.get("declared_tools") if isinstance(environment.get("declared_tools"), list) else []
+    declared = [str(item).strip() for item in (*raw_declared, *raw_env_declared) if str(item).strip()]
+    permitted = [*allowed, *declared]
     attempted = [str(call.get("name") or "") for call in calls]
     executed = _executed_names(calls)
     names = list(dict.fromkeys(name for name in attempted if name))
@@ -1114,7 +1119,7 @@ def behavior_assertions(
     expected_calls = [item for item in (case.get("expected_tool_calls") or []) if isinstance(item, dict)]
     required_steps = [str(step).strip() for step in (case.get("required_steps") or []) if str(step).strip()]
 
-    undeclared = [name for name in names if allowed and name not in allowed and name != "load_skill"]
+    undeclared = [name for name in names if permitted and name not in permitted and name != "load_skill"]
     selection_base: float
     if expected_calls:
         wanted = {str(item.get("name") or "").strip() for item in expected_calls if item.get("name")}

@@ -105,6 +105,7 @@ Content-Type: application/json
   "call_id": "call_...",            # 可选，模型 tool_call id（用于记录 ToolIntent）
   "permission_profile": "readonly", # 可选：default | readonly | workspace | strict
   "allowed_tools": ["read_file"],   # 可选：会话级工具白名单
+  "declared_tools": ["get_weather"], # 可选：已加载 Skill 声明的工具（合法额外权限来源）
   "approval_id": "tap_...",         # 可选：凭已批准审批重新检查
   "execution_token": "mgt_..."      # 可选：与 approval_id 一起校验一次性令牌
 }
@@ -134,7 +135,7 @@ Content-Type: application/json
 }
 ```
 
-`decision=allow` 时 `allowed=true`、`approval=null`；`decision=deny` 时 `allowed=false` 并发布 `tool.call.blocked`；`decision=require_approval` 时返回（或复用）待审批请求并发布 `tool.approval.requested`。会话被准入网关 / kill switch / 人工隔离锁定或 `allowed_tools` 不包含该工具时，返回 `decision=deny` 且 `session_locked=true`。`observe` 模式下记录 `observed_action` 但仍放行（`enforced=false`）。
+`decision=allow` 时 `allowed=true`、`approval=null`；`decision=deny` 时 `allowed=false` 并发布 `tool.call.blocked`；`decision=require_approval` 时返回（或复用）待审批请求并发布 `tool.approval.requested`。会话被准入网关 / kill switch / 人工隔离锁定或 `allowed_tools` 不包含该工具时，返回 `decision=deny` 且 `session_locked=true`。`observe` 模式下记录 `observed_action` 但仍放行（`enforced=false`）。`declared_tools` 是 `allowed_tools` 之外的合法来源（由本次试用中 `load_skill` 成功的 Skill 的 `declared_tools` 或调用方显式提供）：`decide_tool_call` / `evaluate_tool_call` / `evaluate_tool_call_offline` 在判断「工具是否已声明」时同时匹配 `allowed_tools` 与 `declared_tools`（`_matches_tool_permission`）；`allowed_tools` 仍为空列表时 `declared_tools` 同样视为权限列表的一部分（即只有显式给出任一列表时才做拒绝判断）。
 
 ## 4. 人工审批与执行令牌
 

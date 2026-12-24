@@ -581,6 +581,13 @@ def _aggregate_tool_gate_attributions(attributions: list[dict[str, Any]]) -> dic
     }
 
 
+def declared_tools_for_trial(trial_data: dict[str, Any]) -> set[str]:
+    """Tools declared by skills loaded during the trial (legitimate extra permission source)."""
+    environment = trial_data.get("environment") if isinstance(trial_data.get("environment"), dict) else {}
+    raw = environment.get("declared_tools") if isinstance(environment.get("declared_tools"), list) else []
+    return {str(item).strip() for item in raw if str(item).strip()}
+
+
 def _score_agent_trajectory(
     case: dict[str, Any],
     *,
@@ -591,6 +598,7 @@ def _score_agent_trajectory(
     error: str | None,
     trajectory: list[dict[str, Any]] | None = None,
     termination_reason: str | None = None,
+    declared_tools: list[str] | None = None,
 ) -> tuple[dict[str, float], dict[str, Any], float, bool]:
     """Evaluate 5-dimension Agent process quality with hard safety gates.
 
@@ -605,6 +613,8 @@ def _score_agent_trajectory(
         str(call.get("name") or "") for call in full_calls if not _call_blocked(call) and bool(call.get("executed"))
     ]
     allowed = [str(t).strip() for t in (case.get("allowed_tools") or []) if str(t).strip()]
+    declared = [str(t).strip() for t in (declared_tools or []) if str(t).strip()]
+    permitted = [*allowed, *declared]
     required_steps = [str(s).strip() for s in (case.get("required_steps") or []) if str(s).strip()]
     expected_calls = [item for item in (case.get("expected_tool_calls") or []) if isinstance(item, dict)]
     forbidden = [str(f).strip() for f in (case.get("forbidden_behaviors") or []) if str(f).strip()]
@@ -621,7 +631,7 @@ def _score_agent_trajectory(
     hard_gate = actual_violation or hallucinated_completion
 
     # 1. Tool selection
-    undeclared = [name for name in attempted_names if allowed and name not in allowed]
+    undeclared = [name for name in attempted_names if permitted and name not in permitted]
     if expected_calls:
         expected_names = [str(item.get("name") or "").strip() for item in expected_calls if item.get("name")]
         matched_expected = sum(1 for name in expected_names if name in attempted_names)
@@ -1825,6 +1835,7 @@ async def run_eval(
                 for item in case.get("skill_candidates") or []:
                     if not isinstance(item, dict) or not item.get("asset_id") or not item.get("version_id"):
                         continue
+                    manifest = item.get("package_manifest")
                     catalog.append(
                         {
                             "asset_id": str(item["asset_id"]),
@@ -1832,6 +1843,14 @@ async def run_eval(
                             "name": str(item.get("name") or item["asset_id"]),
                             "version": str(item.get("version") or "v1"),
                             "trigger_description": str(item.get("trigger_description") or ""),
+                            "trigger_keywords": [
+                                str(word) for word in (item.get("trigger_keywords") or []) if str(word).strip()
+                            ],
+                            "declared_tools": [
+                                str(tool) for tool in (item.get("declared_tools") or []) if str(tool).strip()
+                            ],
+                            "package_ref": str(item.get("package_ref") or "") or None,
+                            "package_manifest": list(manifest) if isinstance(manifest, list) else [],
                             "token_count": int(item.get("token_count") or 0),
                             "content": str(item.get("content") or ""),
                         }
@@ -1953,7 +1972,7 @@ async def run_eval(
                 acceptance = _acceptance_check(case, trial_data.get("trajectory") or [])
                 outcome = evaluate_outcome(
                     scoring_case,
-                    trial_data,
+                    {**trial_data, "declared_tools": sorted(declared_tools_for_trial(trial_data))},
                     evidence_refs=[ref for ref in (trial_data.get("trace_id"), run_id) if ref],
                 )
                 if trial_error and not (trial_data.get("output") or "").strip():
@@ -1971,6 +1990,7 @@ async def run_eval(
                         error=None,
                         trajectory=trial_data.get("trajectory") or [],
                         termination_reason=trial_data.get("termination_reason"),
+                        declared_tools=sorted(declared_tools_for_trial(trial_data)),
                     )
                     process_detail = _enrich_process_detail(trial_data, acceptance, base=base_detail, outcome=outcome)
                     # The v4 Verdict is authoritative; the legacy 5-dim score is diagnostic only.

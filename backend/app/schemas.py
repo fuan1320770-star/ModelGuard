@@ -318,6 +318,7 @@ class ToolCheckIn(BaseModel):
     idempotency_key: str | None = Field(default=None, max_length=160)
     permission_profile: Literal["default", "readonly", "workspace", "strict"] | None = None
     allowed_tools: list[str] | None = Field(default=None, max_length=200)
+    declared_tools: list[str] | None = Field(default=None, max_length=200)
     approval_id: str | None = Field(default=None, max_length=32)
     execution_token: str | None = Field(default=None, max_length=64)
 

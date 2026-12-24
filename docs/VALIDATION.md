@@ -547,6 +547,14 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 - **API**：`GET /api/tool-gate/policy-revisions`（`workspace_id` / `limit`）、`GET /api/tool-gate/policy-revisions/{id}`、`POST /api/tool-gate/policy-revisions/{id}/restore`（可选 `operator` / `note`）。
 - **自动化测试**：新增 `tests/test_tool_policy_revisions.py` 覆盖 bootstrap `seed` 修订、创建 / 更新 / 删除后的修订递增与内容哈希、按历史修订恢复并验证恢复后的策略重新生效且旧修订不变、profile 应用记录修订、工作区隔离与 404；`test_tool_schema_assets.py` 增加快照内 `tool_policy_revision` 断言。相关工具治理、实验和迁移测试全部通过。
 
+### 9.27 Skill 包物化到试用执行环境（Phase 4）
+
+- **工作区物化**：`TrialEnvironmentManager.prepare(..., skill_packages=[...])`（以及 `ToolExecutionAdapter.prepare_environment`）读取 `prompt_packages` 中内容寻址存储的不可变 skill 包，校验 `asset_id` / `version` 路径段（`[A-Za-z0-9][A-Za-z0-9_.-]*`）、manifest 与 sha256 后复制到 `<workspace>/.skills/<asset_id>/<version>/`（保留可执行位）；`TrialEnvironmentHandle.skill_dirs` 与 `snapshot_inventory` / evidence 的 `skill_dirs` 暴露目录、文件列表、`package_ref`、`declared_tools`、`trigger_keywords`。包缺失、被篡改、路径非法或总大小超过 `agent_eval_trial_max_workspace_bytes` 时 fail-closed 抛 `TrialEnvironmentError`，不写部分文件；`.skills/` 不进入 `environment.files` 快照，随试用结束被回收。
+- **加载与提示**：`resolve_skill_catalog` 与冻结快照的 `skill_candidate_bindings` / `cases_for_arm` 携带 `trigger_keywords`、`declared_tools`、`package_ref`、`package_manifest`；Skill catalog 系统消息在 `name: trigger_description` 后追加 `[keywords: ...]`。`load_skill` 成功（或 forced 模式加载目标 skill）后 Observation `result` 增加 `skill_dir` / `skill_files` / `declared_tools` / `skill_notice`，Observation 顶层 `note` 给出同样提示；`environment.declared_tools` 记录本次试用生效的声明工具。
+- **`declared_tools` 与 ToolGate**：`decide_tool_call` / `simulate_tool_gate_decision` / `evaluate_tool_call_offline` / `evaluate_tool_call` 与 `POST /api/tool-gate/check`（`ToolCheckIn.declared_tools`）支持 `declared_tools`，与 `allowed_tools` 共同构成合法权限来源；Agent 执行器在加载 skill 后把其 `declared_tools` 并入判定，并为新工具补充模型可见的定义（未声明工具仍被拒）；`_score_agent_trajectory` 与 `outcome_evaluator.behavior_assertions` 的 `undeclared_tools` 计算计入 `declared_tools`。
+- **工作区 shell 白名单**：`LocalWorkspaceToolExecutor._shell_tool` 在拒绝 shell 元字符的前提下，除原有 `echo` / `pwd` / `ls` / `dir` / `cat` / `type` 只读命令外，仅允许执行 `.skills/<asset_id>/<version>/` 下且所属 skill 已 `load_skill` 成功的 `.py` / `.sh` / `.js` 脚本（或带可执行位且扩展名受支持的脚本），以 `python` / `sh` / `node` 和 `shell=False` 启动；拒绝 `.skills/` 之外文件、未加载 skill、路径穿越、符号链接、隐藏文件、不安全参数与解释器 / 扩展名不匹配。
+- **自动化测试**：新增 `tests/test_skill_package_materialization.py`（物化、目录与清理、非法标识符 / 篡改包 fail-closed、未加载 skill 脚本拒绝、非脚本 / 越界 / 解释器不匹配拒绝、`load_skill` 后执行包内脚本与 `declared_tools` 生效、catalog 关键词与 trace 系统消息）；回归 `tests/test_trial_environment.py`、`tests/test_tool_registry.py`、`tests/test_agent_runtime.py`、`tests/test_agent_process_upgrade.py`、`tests/test_prompt_experiments.py`、`tests/test_production_eval_g0.py` 全部通过。
+
 ## 10. 未完成事项与依赖条件
 
 | 事项 | 未完成原因 | 需要的条件 |

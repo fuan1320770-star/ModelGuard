@@ -32,6 +32,13 @@ for _spec in TOOL_SPECS:
         _ALIAS_TO_CANONICAL[_alias] = _spec.name
 
 REAL_TOOL_NAMES: frozenset[str] = frozenset(spec.name for spec in TOOL_SPECS if spec.real)
+SKILL_SCRIPT_SUFFIXES: frozenset[str] = frozenset({".py", ".sh", ".js"})
+SKILL_SCRIPT_INTERPRETERS: dict[str, tuple[str, ...]] = {
+    ".py": ("python", "python3", "py"),
+    ".sh": ("sh", "bash"),
+    ".js": ("node",),
+}
+SKILLS_DIR = ".skills"
 ALL_TOOL_NAMES: frozenset[str] = frozenset(_ALIAS_TO_CANONICAL)
 WORKSPACE_REAL_TOOLS: frozenset[str] = frozenset(
     alias for alias, canonical in _ALIAS_TO_CANONICAL.items() if canonical in REAL_TOOL_NAMES

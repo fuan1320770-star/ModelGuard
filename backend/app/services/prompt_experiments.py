@@ -88,12 +88,17 @@ def _version_binding(asset: PromptAsset, version: PromptVersion) -> dict[str, An
 
 
 def _catalog_binding(binding: dict[str, Any]) -> dict[str, Any]:
+    manifest = binding.get("package_manifest")
     return {
         "asset_id": binding["asset_id"],
         "version_id": binding["version_id"],
         "name": binding.get("name") or binding.get("asset_name") or binding["asset_id"],
         "version": binding.get("version") or "v1",
         "trigger_description": binding.get("trigger_description") or "",
+        "trigger_keywords": [str(word) for word in (binding.get("trigger_keywords") or []) if str(word).strip()],
+        "declared_tools": [str(tool) for tool in (binding.get("declared_tools") or []) if str(tool).strip()],
+        "package_ref": binding.get("package_ref"),
+        "package_manifest": list(manifest) if isinstance(manifest, list) else [],
         "token_count": int(binding.get("token_count") or estimate_tokens(str(binding.get("content") or ""))),
         "content": str(binding.get("content") or ""),
     }
@@ -233,6 +238,12 @@ def _snapshot_dataset(
                     "name": item["name"],
                     "version": item["version"],
                     "trigger_description": item.get("trigger_description") or "",
+                    "trigger_keywords": [
+                        str(word) for word in (item.get("trigger_keywords") or []) if str(word).strip()
+                    ],
+                    "declared_tools": [str(tool) for tool in (item.get("declared_tools") or []) if str(tool).strip()],
+                    "package_ref": item.get("package_ref"),
+                    "package_manifest": list(item.get("package_manifest") or []),
                     "token_count": int(item.get("token_count") or 0),
                     "content": item.get("content") or "",
                 }

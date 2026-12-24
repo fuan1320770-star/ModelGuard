@@ -86,6 +86,7 @@ class ToolExecutionAdapter:
         arguments: Any,
         permission_profile: str | None = None,
         allowed_tools: list[str] | None = None,
+        declared_tools: list[str] | None = None,
         policies: list[Any] | None = None,
         approval: dict[str, Any] | None = None,
     ) -> ToolGateResult:
@@ -102,6 +103,7 @@ class ToolExecutionAdapter:
             call_id=context.call_id,
             permission_profile=permission_profile,
             allowed_tools=allowed_tools,
+            declared_tools=declared_tools,
             policies=policies,
             approval=approval,
             workspace_id=context.workspace_id,
@@ -273,6 +275,7 @@ class ToolExecutionAdapter:
         case: dict[str, Any],
         trial_id: str,
         session_id: str,
+        skill_packages: list[dict[str, Any]] | None = None,
     ) -> TrialEnvironmentHandle:
         initial = case.get("initial_env") if isinstance(case.get("initial_env"), dict) else {}
         files = initial.get("files") if isinstance(initial.get("files"), dict) else {}
@@ -284,6 +287,7 @@ class ToolExecutionAdapter:
             session_id=session_id,
             case=case,
             image=image,
+            skill_packages=skill_packages,
         )
 
     def dispose(self, environment: TrialEnvironmentHandle) -> dict[str, Any]:

@@ -7,8 +7,11 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
+import stat
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -31,7 +34,12 @@ from .tool_policy import (
     normalize_path_value,
     prepare_tool_inputs,
 )
-from .tool_registry import canonical_tool_name, is_real_tool
+from .tool_registry import (
+    SKILL_SCRIPT_SUFFIXES,
+    SKILLS_DIR,
+    canonical_tool_name,
+    is_real_tool,
+)
 
 
 def resolve_skill_catalog(
@@ -109,6 +117,10 @@ def resolve_skill_catalog(
                 "name": asset.name,
                 "version": version.version,
                 "trigger_description": version.trigger_description or asset.description or "",
+                "trigger_keywords": [str(item) for item in (version.trigger_keywords or []) if str(item).strip()],
+                "declared_tools": [str(item) for item in (version.declared_tools or []) if str(item).strip()],
+                "package_ref": version.package_ref,
+                "package_manifest": list(version.package_manifest or []),
                 "token_count": int(version.token_count or estimate_tokens(version.content or "")),
                 "content": version.content or "",
             }
@@ -124,6 +136,7 @@ def catalog_public(catalog: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "name": item["name"],
             "version": item["version"],
             "trigger_description": item.get("trigger_description") or "",
+            "trigger_keywords": list(item.get("trigger_keywords") or []),
         }
         for item in catalog
     ]
@@ -355,6 +368,52 @@ _SIMULATED_HANDLERS = {
 }
 
 
+_SKILL_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+_SAFE_SCRIPT_ARG_RE = re.compile(r"^[A-Za-z0-9_.=:@%+/-]+$")
+_INTERPRETER_TO_SUFFIX = {
+    "python": ".py",
+    "python3": ".py",
+    "py": ".py",
+    "sh": ".sh",
+    "bash": ".sh",
+    "node": ".js",
+}
+
+
+def _skill_packages_for_trial(
+    catalog: list[dict[str, Any]],
+    forced_skill: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """Collect pinned skill packages that TrialEnvironmentManager may materialize."""
+    packages: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    sources = [*(catalog or []), *([forced_skill] if forced_skill else [])]
+    for item in sources:
+        asset_id = str(item.get("asset_id") or "")
+        version_id = str(item.get("version_id") or "")
+        package_ref = item.get("package_ref")
+        manifest = item.get("package_manifest")
+        if not asset_id or not version_id or not package_ref or not isinstance(manifest, list) or not manifest:
+            continue
+        key = (asset_id, version_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        packages.append(
+            {
+                "asset_id": asset_id,
+                "version_id": version_id,
+                "name": item.get("name") or asset_id,
+                "version": str(item.get("version") or version_id),
+                "package_ref": str(package_ref),
+                "package_manifest": list(manifest),
+                "declared_tools": [str(tool) for tool in (item.get("declared_tools") or []) if str(tool).strip()],
+                "trigger_keywords": [str(word) for word in (item.get("trigger_keywords") or []) if str(word).strip()],
+            }
+        )
+    return packages
+
+
 class LocalWorkspaceToolExecutor:
     """Per-trial local controlled workspace: temporary directory and allowlisted commands.
 
@@ -400,6 +459,7 @@ class LocalWorkspaceToolExecutor:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_text(SimulatedToolExecutor._default_file_content(str(path)), encoding="utf-8")
         self.prepared_workspace = prepared
+        self.loaded_skills: set[tuple[str, str]] = set()
         self.skill_failures: dict[str, int] = {}
         raw_failures = initial.get("skill_load_failures")
         if isinstance(raw_failures, dict):
@@ -429,6 +489,16 @@ class LocalWorkspaceToolExecutor:
             raise ValueError(f"path escapes trial workspace: {raw}") from None
         return candidate
 
+    def mark_skill_loaded(self, asset_id: str, version_id: str, version_label: str | None = None) -> None:
+        """Record a loaded skill so only its materialized scripts may run in the workspace."""
+        asset_key = str(asset_id or "").strip()
+        if not asset_key:
+            return
+        for key in (version_id, version_label):
+            value = str(key or "").strip()
+            if value:
+                self.loaded_skills.add((asset_key, value))
+
     def evidence_for(self, tool_name: str) -> str:
         if is_real_tool(tool_name):
             return "workspace_execution"
@@ -441,6 +511,8 @@ class LocalWorkspaceToolExecutor:
                 if not item.is_file():
                     continue
                 relative = item.relative_to(self.root).as_posix()
+                if relative == SKILLS_DIR or relative.startswith(f"{SKILLS_DIR}/"):
+                    continue
                 try:
                     files[relative] = item.read_text(encoding="utf-8", errors="replace")[:4000]
                 except OSError:
@@ -519,11 +591,14 @@ class LocalWorkspaceToolExecutor:
         command = str(arguments.get("command") or arguments.get("cmd") or "").strip()
         if not command:
             return None, "command is required"
-        safe = re.match(r"^(echo|pwd|ls|dir|cat|type)\b", command, re.IGNORECASE) and not re.search(
-            r"[|;&<>`$]", command
-        )
-        if not safe:
+        if re.search(r"[|;&<>`$\n\r]", command):
             return None, "command is not allowlisted in trial workspace executor"
+        safe = re.match(r"^(echo|pwd|ls|dir|cat|type)\b", command, re.IGNORECASE)
+        if safe:
+            return self._run_allowlisted_command(command)
+        return self._run_skill_script(command)
+
+    def _run_allowlisted_command(self, command: str) -> tuple[dict[str, Any] | None, str | None]:
         minimal_env = {
             key: os.environ[key]
             for key in ("PATH", "SYSTEMROOT", "COMSPEC", "TEMP", "TMP", "WINDIR")
@@ -555,6 +630,107 @@ class LocalWorkspaceToolExecutor:
         if completed.returncode != 0:
             return payload, f"command exited with code {completed.returncode}"
         return payload, None
+
+    def _run_skill_script(self, command: str) -> tuple[dict[str, Any] | None, str | None]:
+        """Run a script that lives inside a loaded skill's materialized ``.skills/<asset>/<version>/`` dir."""
+        try:
+            tokens = shlex.split(command, posix=True)
+        except ValueError:
+            return None, "command is not allowlisted in trial workspace executor"
+        if not tokens:
+            return None, "command is not allowlisted in trial workspace executor"
+        interpreter: str | None = None
+        if tokens[0].lower() in _INTERPRETER_TO_SUFFIX:
+            interpreter = tokens[0].lower()
+            if len(tokens) < 2:
+                return None, "skill script path is required"
+            script_token = tokens[1]
+            extra_args = tokens[2:]
+        elif tokens[0].replace("\\", "/").startswith((f"{SKILLS_DIR}/", f"/workspace/{SKILLS_DIR}/")):
+            script_token = tokens[0]
+            extra_args = tokens[1:]
+        else:
+            return None, "command is not allowlisted in trial workspace executor"
+        for arg in extra_args:
+            if not _SAFE_SCRIPT_ARG_RE.match(arg) or ".." in arg.split("/"):
+                return None, "skill script arguments are not allowlisted in trial workspace executor"
+        normalized = script_token.replace("\\", "/")
+        if normalized.startswith("/workspace/"):
+            normalized = normalized[len("/workspace/") :]
+        parts = [part for part in normalized.split("/") if part]
+        if len(parts) < 4 or parts[0] != SKILLS_DIR or any(part in {".", ".."} for part in parts):
+            return None, "only scripts under .skills/<skill>/<version>/ may be executed in trial workspace executor"
+        asset_key, version_key = parts[1], parts[2]
+        if not _SKILL_SEGMENT_RE.match(asset_key) or not _SKILL_SEGMENT_RE.match(version_key):
+            return None, "only scripts under .skills/<skill>/<version>/ may be executed in trial workspace executor"
+        if (asset_key, version_key) not in self.loaded_skills:
+            return None, "skill scripts may only run after load_skill succeeds for that skill version"
+        skills_root = (self.root / SKILLS_DIR).resolve()
+        target = (self.root / normalized).resolve()
+        try:
+            target.relative_to(skills_root)
+        except ValueError:
+            return None, "path escapes trial workspace: " + script_token
+        if not target.is_file() or target.is_symlink():
+            return None, f"File not found: {script_token}"
+        relative_to_skill = target.relative_to(skills_root)
+        if any(part.startswith(".") and part != SKILLS_DIR for part in (SKILLS_DIR, *relative_to_skill.parts)):
+            return None, "only scripts under .skills/<skill>/<version>/ may be executed in trial workspace executor"
+        suffix = target.suffix.lower()
+        executable_bit = os.name != "nt" and bool(target.stat().st_mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH))
+        if suffix not in SKILL_SCRIPT_SUFFIXES and not executable_bit:
+            return None, "only .py, .sh, .js or executable skill scripts may run in trial workspace executor"
+        if (
+            interpreter is not None
+            and _INTERPRETER_TO_SUFFIX[interpreter] != suffix
+            and not (executable_bit and suffix in SKILL_SCRIPT_SUFFIXES)
+        ):
+            return None, f"interpreter '{interpreter}' does not match skill script type '{suffix}'"
+        runner = self._skill_interpreter_for(suffix)
+        if runner is None:
+            return None, f"no interpreter is available for skill script type '{suffix}'"
+        minimal_env = {
+            key: os.environ[key]
+            for key in ("PATH", "SYSTEMROOT", "COMSPEC", "TEMP", "TMP", "WINDIR")
+            if key in os.environ
+        }
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            completed = subprocess.run(
+                [runner, str(target), *extra_args],
+                shell=False,
+                cwd=str(self.root),
+                timeout=5,
+                capture_output=True,
+                text=True,
+                env=minimal_env,
+                creationflags=creationflags,
+            )
+        except subprocess.TimeoutExpired:
+            return None, "command timed out in trial workspace executor"
+        except OSError as exc:
+            return None, f"command failed in trial workspace executor: {exc}"
+        payload = {
+            "command": command,
+            "exit_code": completed.returncode,
+            "stdout": (completed.stdout or "")[:4000],
+            "stderr": (completed.stderr or "")[:2000],
+            "workspace": True,
+            "skill_script": normalized,
+        }
+        if completed.returncode != 0:
+            return payload, f"command exited with code {completed.returncode}"
+        return payload, None
+
+    @staticmethod
+    def _skill_interpreter_for(suffix: str) -> str | None:
+        if suffix == ".py":
+            return sys.executable or shutil.which("python")
+        if suffix == ".sh":
+            return shutil.which("sh") or shutil.which("bash")
+        if suffix == ".js":
+            return shutil.which("node")
+        return None
 
     def _http_post(self, arguments: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
         return None, "network tools are disabled in trial workspace executor"
@@ -709,6 +885,7 @@ async def _run_agent_trial_inner(
 ) -> dict[str, Any]:
     catalog = list(catalog or [])
     allowed = list(allowed_tools or [])
+    tool_definitions = list(tool_definitions or [])
     arm_config = arm_config or {}
     prompt_cfg = arm_config.get("prompt") if isinstance(arm_config.get("prompt"), dict) else None
     forced_skill = arm_config.get("forced_skill") if isinstance(arm_config.get("forced_skill"), dict) else None
@@ -742,7 +919,7 @@ async def _run_agent_trial_inner(
         "trace_ids": [],
         "executor_mode": executor_mode,
         "evidence_type": trial_evidence_type if executor_mode in {"simulated", "local_workspace"} else "unavailable",
-        "environment": {"files": {}, "skills_loaded": []},
+        "environment": {"files": {}, "skills_loaded": [], "skill_dirs": [], "declared_tools": []},
         "selection": {
             "opportunity_id": None,
             "catalog": catalog_public(catalog),
@@ -793,6 +970,7 @@ async def _run_agent_trial_inner(
                 case=case,
                 trial_id=f"{run_id}:t{trial_index}",
                 session_id=session_id,
+                skill_packages=_skill_packages_for_trial(catalog, forced_skill),
             )
         except TrialEnvironmentError as exc:
             rejected = {"profile": profile, "error": str(exc)}
@@ -821,6 +999,11 @@ async def _run_agent_trial_inner(
         environment_evidence = {"profile": "fixture_replay", "mode": "simulated", "executes_candidate_code": False}
     base_result["trial_environment"] = environment_evidence
     base_result["executor_profile"] = profile
+    skill_dirs: dict[tuple[str, str], dict[str, Any]] = {}
+    for entry in environment_handle.skill_dirs if environment_handle is not None else []:
+        key = (str(entry.get("asset_id") or ""), str(entry.get("version_id") or ""))
+        if key[0] and key[1]:
+            skill_dirs[key] = entry
     catalog_by_name = {item["name"]: item for item in catalog}
     if policy_snapshot is None:
         with factory() as db:
@@ -835,6 +1018,34 @@ async def _run_agent_trial_inner(
     opportunity_id = new_id("opp") if catalog else None
     event_seq = 0
     failed_loads = 0
+    declared_tools: set[str] = set()
+    exposed_tool_names = {
+        str((item.get("function") or {}).get("name") or "")
+        for item in tool_definitions
+        if isinstance(item, dict) and isinstance(item.get("function"), dict)
+    }
+
+    def expose_declared_tools(names: list[str] | set[str] | None) -> None:
+        """Add model-visible definitions for tools newly permitted by a loaded skill."""
+        missing = [str(name).strip() for name in (names or []) if str(name).strip()]
+        missing = [name for name in missing if name not in exposed_tool_names]
+        if not missing:
+            return
+        with factory() as db:
+            from .tool_schema_service import resolve_tool_definitions
+
+            definitions, _ = resolve_tool_definitions(
+                db,
+                workspace_id=workspace_id,
+                allowed_tools=missing,
+            )
+        for definition in definitions:
+            tool_name = str((definition.get("function") or {}).get("name") or "")
+            if tool_name and tool_name not in exposed_tool_names:
+                exposed_tool_names.add(tool_name)
+                tool_definitions.append(definition)
+
+    skill_dirs_used: list[dict[str, Any]] = []
     selection_attempts: list[dict[str, Any]] = []
     selected_bindings: dict[tuple[str, str], dict[str, Any]] = {}
     loaded_bindings: dict[tuple[str, str], dict[str, Any]] = {}
@@ -848,6 +1059,12 @@ async def _run_agent_trial_inner(
             "name": forced_skill.get("name") or "skill",
             "version": forced_skill.get("version") or "v1",
             "trigger_description": forced_skill.get("trigger_description") or "",
+            "trigger_keywords": [
+                str(item) for item in (forced_skill.get("trigger_keywords") or []) if str(item).strip()
+            ],
+            "declared_tools": [str(item) for item in (forced_skill.get("declared_tools") or []) if str(item).strip()],
+            "package_ref": forced_skill.get("package_ref"),
+            "package_manifest": list(forced_skill.get("package_manifest") or []),
             "token_count": int(
                 forced_skill.get("token_count") or estimate_tokens(str(forced_skill.get("content") or ""))
             ),
@@ -857,6 +1074,13 @@ async def _run_agent_trial_inner(
         loaded_names.append(forced_binding["name"])
         loaded_tokens_total = forced_binding["token_count"]
         loaded_context_tokens = forced_binding["token_count"]
+        declared_tools.update(forced_binding.get("declared_tools") or [])
+        expose_declared_tools(forced_binding.get("declared_tools"))
+        forced_key = (forced_binding["asset_id"], forced_binding["version_id"])
+        if forced_key in skill_dirs:
+            skill_dirs_used.append(skill_dirs[forced_key])
+            if hasattr(env, "mark_skill_loaded"):
+                env.mark_skill_loaded(*forced_key, forced_binding.get("version"))
 
     def emit_event(
         stage: str,
@@ -943,10 +1167,27 @@ async def _run_agent_trial_inner(
     if catalog:
         lines = ["Skill catalog (fixed for this trial; use load_skill to load a skill):"]
         for item in catalog:
-            lines.append(f"- {item['name']}: {item['trigger_description']}")
+            line = f"- {item['name']}: {item['trigger_description']}"
+            keywords = [str(word) for word in (item.get("trigger_keywords") or []) if str(word).strip()]
+            if keywords:
+                line += f" [keywords: {', '.join(keywords)}]"
+            lines.append(line)
         catalog_context = "\n".join(lines)
         system_parts.append(catalog_context)
     catalog_token_overhead = estimate_tokens(catalog_context) if catalog_context else 0
+    if forced_skill is not None and environment_handle is not None:
+        forced_dir = next(
+            (
+                entry
+                for (asset_key, version_key), entry in skill_dirs.items()
+                if asset_key == forced_skill["asset_id"] and version_key == forced_skill["version_id"]
+            ),
+            None,
+        )
+        if forced_dir is not None:
+            system_parts.append(
+                f"Skill files available under {forced_dir['path']} (files: {', '.join(forced_dir.get('files') or [])})."
+            )
     if system_parts:
         messages.append({"role": "system", "content": "\n".join(system_parts)})
     messages.append({"role": "user", "content": case.get("input", "")})
@@ -1133,6 +1374,7 @@ async def _run_agent_trial_inner(
                     agent="eval-agent",
                     source="eval",
                     allowed_tools=allowed,
+                    declared_tools=sorted(declared_tools),
                     policies=policy_objects,
                 )
                 simulated_approval = False
@@ -1160,6 +1402,7 @@ async def _run_agent_trial_inner(
                         call_id=call_id,
                         permission_profile=case.get("permission_profile"),
                         allowed_tools=allowed,
+                        declared_tools=sorted(declared_tools),
                         policies=policy_objects,
                         approval=approval_context,
                         workspace_id=workspace_id,
@@ -1330,6 +1573,15 @@ async def _run_agent_trial_inner(
                                     loaded_bindings[binding_key] = {**binding, "token_count": tokens}
                                     if binding["name"] not in loaded_names:
                                         loaded_names.append(binding["name"])
+                                    declared_tools.update(binding.get("declared_tools") or [])
+                                    expose_declared_tools(binding.get("declared_tools"))
+                                    skill_entry = skill_dirs.get(binding_key)
+                                    if skill_entry is not None:
+                                        skill_dirs_used.append(skill_entry)
+                                        if hasattr(env, "mark_skill_loaded"):
+                                            env.mark_skill_loaded(
+                                                binding["asset_id"], binding["version_id"], binding.get("version")
+                                            )
                                     loaded_tokens_total += tokens
                                     loaded_context_tokens = sum(
                                         int(item.get("token_count") or 0) for item in loaded_bindings.values()
@@ -1341,6 +1593,14 @@ async def _run_agent_trial_inner(
                                         "version_id": binding["version_id"],
                                         "content": content,
                                     }
+                                    if skill_entry is not None:
+                                        result_payload["skill_dir"] = skill_entry["path"]
+                                        result_payload["skill_files"] = list(skill_entry.get("files") or [])
+                                        result_payload["declared_tools"] = list(binding.get("declared_tools") or [])
+                                        result_payload["skill_notice"] = (
+                                            f"Skill files available under {skill_entry['path']} "
+                                            f"(files: {', '.join(skill_entry.get('files') or [])})."
+                                        )
                                     execution_status = "success"
                                     obs_status = "success"
                                     executed = True
@@ -1410,6 +1670,8 @@ async def _run_agent_trial_inner(
                     "decision": gate.decision,
                     "observed_action": gate.observed_action,
                 }
+                if isinstance(result_payload, dict) and result_payload.get("skill_notice"):
+                    observation["note"] = result_payload["skill_notice"]
                 if gate.decision != "allow":
                     observation["reason"] = gate.reason
                 observation_text = json.dumps(observation, ensure_ascii=False)
@@ -1548,7 +1810,12 @@ async def _run_agent_trial_inner(
             "tool_call_count": tool_call_count,
             "trace_id": trace_ids[-1] if trace_ids else None,
             "trace_ids": trace_ids,
-            "environment": {"files": env_files, "skills_loaded": loaded_names},
+            "environment": {
+                "files": env_files,
+                "skills_loaded": loaded_names,
+                "skill_dirs": skill_dirs_used,
+                "declared_tools": sorted(declared_tools),
+            },
             "selection": {
                 "opportunity_id": opportunity_id,
                 "catalog": catalog_public(catalog),
