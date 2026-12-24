@@ -135,6 +135,7 @@ class Trace(Base):
     prompt_version: Mapped[str | None] = mapped_column(String(32))
     prompt_variant: Mapped[str | None] = mapped_column(String(20))
     skills_loaded: Mapped[list[str] | None] = mapped_column(JSON, default=list)
+    skill_versions: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, default=list)
     skill_token_overhead: Mapped[int] = mapped_column(Integer, default=0)
     # Tool schema summary of the request payload (auditability of what the model saw).
     tools_count: Mapped[int | None] = mapped_column(Integer)

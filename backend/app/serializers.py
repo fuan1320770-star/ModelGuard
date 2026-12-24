@@ -119,6 +119,7 @@ def trace_detail(trace: Trace) -> dict[str, Any]:
             "prompt_version": trace.prompt_version,
             "prompt_variant": trace.prompt_variant,
             "skills_loaded": trace.skills_loaded or [],
+            "skill_versions": trace.skill_versions or [],
             "skill_token_overhead": trace.skill_token_overhead or 0,
             "tools_count": trace.tools_count or 0,
             "tool_names": trace.tool_names or [],

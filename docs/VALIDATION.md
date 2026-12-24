@@ -555,6 +555,13 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 - **工作区 shell 白名单**：`LocalWorkspaceToolExecutor._shell_tool` 在拒绝 shell 元字符的前提下，除原有 `echo` / `pwd` / `ls` / `dir` / `cat` / `type` 只读命令外，仅允许执行 `.skills/<asset_id>/<version>/` 下且所属 skill 已 `load_skill` 成功的 `.py` / `.sh` / `.js` 脚本（或带可执行位且扩展名受支持的脚本），以 `python` / `sh` / `node` 和 `shell=False` 启动；拒绝 `.skills/` 之外文件、未加载 skill、路径穿越、符号链接、隐藏文件、不安全参数与解释器 / 扩展名不匹配。
 - **自动化测试**：新增 `tests/test_skill_package_materialization.py`（物化、目录与清理、非法标识符 / 篡改包 fail-closed、未加载 skill 脚本拒绝、非脚本 / 越界 / 解释器不匹配拒绝、`load_skill` 后执行包内脚本与 `declared_tools` 生效、catalog 关键词与 trace 系统消息）；回归 `tests/test_trial_environment.py`、`tests/test_tool_registry.py`、`tests/test_agent_runtime.py`、`tests/test_agent_process_upgrade.py`、`tests/test_prompt_experiments.py`、`tests/test_production_eval_g0.py` 全部通过。
 
+### 9.28 网关请求级版本固定（Phase 5）
+
+- **请求头**：`X-ModelGuard-Prompt-Version`（版本标签或 version_id，亦支持 `X-ModelGuard-Prompt: name@v2` 内联）与 `X-ModelGuard-Skill-Version: skill_a=v1,skill_b=v2`（或 `@`）；`parse_skill_headers` 丢弃内联版本子句，`parse_skill_inline_versions` / `parse_skill_version_headers` 解析版本子句并检测同名冲突。
+- **解析与校验**：`resolve_prompt(..., pinned_version_id=...)` 在 `_resolve_once` 中最先（仅低于生效中的紧急覆盖）解析固定版本，返回 `variant="pinned"`、`experiment_id=None`、不写或改 `PromptSessionBinding`；未知版本 422。`/api/prompts/{id_or_name}/resolve?version=v2` 支持同一语义。`plan_gateway_injection(prompt_version=..., skill_versions=...)` 校验无 Prompt 的版本头、指向未请求 skill 的版本条目、缺 `=`/`@` 的子句与冲突，均返回 422。
+- **Trace 与归因**：固定请求 `asset_usage` 记 `variant="pinned"`、`experiment_id=None`；响应头 `X-ModelGuard-Prompt-Variant=pinned`；Trace 新增 `skill_versions: [{asset, version, version_id, variant}]`（`traces.skill_versions` JSON 列，迁移 `0013`），`trace_detail` 输出。非固定请求仍按 stable / canary / override 路由并在 `skill_versions[].variant` 中反映实际路由。
+- **自动化测试**：新增 `tests/test_gateway_version_pinning.py`（子句解析与冲突、`resolve_prompt` 固定 / version_id / 未知版本 / override 优先 / 无会话绑定、网关固定 Prompt 与 Skill 及内联写法、422 场景、非固定 canary 路由、Trace 与 `asset_usage` 归因）；`tests/test_prompt_routing.py` 与 `tests/test_alembic_migrations.py` 回归通过。
+
 ## 10. 未完成事项与依赖条件
 
 | 事项 | 未完成原因 | 需要的条件 |

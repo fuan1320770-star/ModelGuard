@@ -31,6 +31,8 @@ from .services.prompt_routing import (
     PromptTemplateError,
     apply_injection_to_payload,
     parse_skill_headers,
+    parse_skill_inline_versions,
+    parse_skill_version_headers,
     plan_gateway_injection,
 )
 from .services.prompt_service import PromptConflictError, PromptNotFoundError, PromptValidationError
@@ -117,9 +119,11 @@ async def chat_completions(
     client = request.headers.get("user-agent")
 
     prompt_ref = (request.headers.get("x-modelguard-prompt") or "").strip() or None
-    skill_refs = parse_skill_headers(request.headers.getlist("x-modelguard-skill"))
+    prompt_version = (request.headers.get("x-modelguard-prompt-version") or "").strip() or None
+    raw_skill_headers = request.headers.getlist("x-modelguard-skill")
+    skill_refs = parse_skill_headers(raw_skill_headers)
     injection_plan: dict[str, Any] | None = None
-    if prompt_ref or skill_refs:
+    if prompt_ref or skill_refs or prompt_version or request.headers.getlist("x-modelguard-skill-version"):
         variables: dict[str, Any] = {}
         raw_vars = request.headers.get("x-modelguard-prompt-vars")
         if raw_vars:
@@ -137,13 +141,23 @@ async def chat_completions(
             or None
         )
         try:
+            inline_versions = parse_skill_inline_versions(raw_skill_headers)
+            header_versions = parse_skill_version_headers(request.headers.getlist("x-modelguard-skill-version"))
+            skill_versions = {**inline_versions, **header_versions}
+            for name, version in inline_versions.items():
+                if name in header_versions and header_versions[name] != version:
+                    raise PromptValidationError(
+                        f"conflicting skill versions for '{name}': {version} vs {header_versions[name]}"
+                    )
             with factory() as db:
                 injection_plan = plan_gateway_injection(
                     db,
                     settings,
                     workspace_id=context.workspace_id,
                     prompt_ref=prompt_ref,
+                    prompt_version=prompt_version,
                     skill_refs=skill_refs,
+                    skill_versions=skill_versions,
                     session_id=context.session_id,
                     user_id=routing_user_id,
                     variables=variables,

@@ -201,6 +201,7 @@ def _resolve_once(
     session_id: str | None,
     user_id: str | None,
     now,
+    pinned_version_id: str | None = None,
 ) -> dict[str, Any]:
     if asset.status != "active":
         raise PromptConflictError("asset is archived")
@@ -212,6 +213,19 @@ def _resolve_once(
             asset,
             version,
             variant="override",
+            experiment_id=None,
+            release_id=asset.current_release_id,
+        )
+    if pinned_version_id:
+        # Explicit request-level pin wins over stable / canary / session binding but still
+        # respects an active emergency override above.
+        pinned = find_version(db, asset.id, str(pinned_version_id).strip())
+        if pinned is None:
+            raise PromptValidationError(f"pinned version not found for asset '{asset.name}': {pinned_version_id}")
+        return _resolution(
+            asset,
+            pinned,
+            variant="pinned",
             experiment_id=None,
             release_id=asset.current_release_id,
         )
@@ -413,8 +427,14 @@ def resolve_prompt(
     user_id: str | None = None,
     now=None,
     commit: bool = True,
+    pinned_version_id: str | None = None,
 ) -> dict[str, Any]:
-    """Resolve the version for a request, creating/updating sticky bindings atomically."""
+    """Resolve the version for a request, creating/updating sticky bindings atomically.
+
+    ``pinned_version_id`` (version label such as ``v2`` or a version id) pins the request to
+    that exact version (variant ``pinned``) without touching stable/canary routing or session
+    bindings; it still respects an active emergency override.
+    """
     last_error: Exception | None = None
     for attempt in range(_RESOLVE_ATTEMPTS):
         asset = db.get(PromptAsset, asset_id)
@@ -428,6 +448,7 @@ def resolve_prompt(
                 session_id=session_id,
                 user_id=user_id,
                 now=now or utcnow(),
+                pinned_version_id=pinned_version_id,
             )
             if commit:
                 db.commit()
@@ -961,14 +982,60 @@ def render_prompt_template(content: str, variables: dict[str, Any]) -> str:
     return _VARIABLE_RE.sub(replace, content or "")
 
 
+_SKILL_VERSION_CLAUSE_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)\s*[=@]\s*([A-Za-z0-9][A-Za-z0-9._-]*)$")
+
+
 def parse_skill_headers(values: list[str]) -> list[str]:
     refs: list[str] = []
     for raw in values or []:
         for part in str(raw).split(","):
             name = part.strip()
-            if name and name not in refs:
+            if not name:
+                continue
+            match = _SKILL_VERSION_CLAUSE_RE.match(name)
+            if match:
+                name = match.group(1)
+            if name not in refs:
                 refs.append(name)
     return refs
+
+
+def parse_skill_version_headers(values: list[str]) -> dict[str, str]:
+    """Parse ``name=v1,other=v2`` style version clauses (also accepts ``name@v1``)."""
+    versions: dict[str, str] = {}
+    for raw in values or []:
+        for part in str(raw).split(","):
+            text = part.strip()
+            if not text:
+                continue
+            match = _SKILL_VERSION_CLAUSE_RE.match(text)
+            if not match:
+                raise PromptValidationError(f"invalid skill version clause '{text}'; expected name=version")
+            name, version = match.groups()
+            existing = versions.get(name)
+            if existing is not None and existing != version:
+                raise PromptValidationError(f"conflicting skill versions for '{name}': {existing} vs {version}")
+            versions[name] = version
+    return versions
+
+
+def parse_skill_inline_versions(values: list[str]) -> dict[str, str]:
+    """Extract inline ``name@v1`` / ``name=v1`` clauses from X-ModelGuard-Skill values."""
+    versions: dict[str, str] = {}
+    for raw in values or []:
+        for part in str(raw).split(","):
+            text = part.strip()
+            if not text:
+                continue
+            match = _SKILL_VERSION_CLAUSE_RE.match(text)
+            if not match:
+                continue
+            name, version = match.groups()
+            existing = versions.get(name)
+            if existing is not None and existing != version:
+                raise PromptValidationError(f"conflicting skill versions for '{name}': {existing} vs {version}")
+            versions[name] = version
+    return versions
 
 
 def _usage_row(asset: PromptAsset, resolution: dict[str, Any], usage_kind: str, tokens: int) -> dict[str, Any]:
@@ -990,12 +1057,20 @@ def plan_gateway_injection(
     *,
     workspace_id: str,
     prompt_ref: str | None = None,
+    prompt_version: str | None = None,
     skill_refs: list[str] | None = None,
+    skill_versions: dict[str, str] | None = None,
     session_id: str | None = None,
     user_id: str | None = None,
     variables: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Resolve requested prompt/skill assets and build the system messages to inject."""
+    """Resolve requested prompt/skill assets and build the system messages to inject.
+
+    ``prompt_version`` and ``skill_versions`` pin exact versions (variant ``pinned``) for this
+    request only; they take precedence over stable/canary/session bindings (an active emergency
+    override still wins). A pin naming a version that does not belong to the asset, or a skill
+    version clause for a skill not requested in the same call, is rejected with a validation error.
+    """
     variables = variables or {}
     prompt_info: dict[str, Any] | None = None
     skills: list[dict[str, Any]] = []
@@ -1003,12 +1078,22 @@ def plan_gateway_injection(
     usage_rows: list[dict[str, Any]] = []
     response_headers: dict[str, str] = {}
     trace_fields: dict[str, Any] = {}
+    pins = {str(key).strip(): str(value).strip() for key, value in (skill_versions or {}).items() if str(key).strip()}
+    if prompt_version and not prompt_ref:
+        raise PromptValidationError("X-ModelGuard-Prompt-Version requires X-ModelGuard-Prompt")
 
     if prompt_ref:
         asset = find_asset_by_ref(db, workspace_id, prompt_ref)
         if asset.asset_type != "prompt":
             raise PromptValidationError(f"asset is not a prompt: {prompt_ref}")
-        resolution = resolve_prompt(db, settings, asset.id, session_id=session_id, user_id=user_id)
+        resolution = resolve_prompt(
+            db,
+            settings,
+            asset.id,
+            session_id=session_id,
+            user_id=user_id,
+            pinned_version_id=prompt_version or None,
+        )
         rendered = render_prompt_template(resolution["version"].content or "", variables)
         tokens = estimate_tokens(rendered)
         prompt_info = {"asset": asset, "resolution": resolution, "rendered": rendered, "tokens": tokens}
@@ -1026,19 +1111,48 @@ def plan_gateway_injection(
         )
         usage_rows.append(_usage_row(asset, resolution, "injected", tokens))
 
+    matched_pins: set[str] = set()
     for ref in skill_refs or []:
         asset = find_asset_by_ref(db, workspace_id, ref)
         if asset.asset_type != "skill":
             raise PromptValidationError(f"asset is not a skill: {ref}")
-        resolution = resolve_prompt(db, settings, asset.id, session_id=session_id, user_id=user_id)
+        pinned = next(
+            (pins[key] for key in (asset.name, ref, asset.id) if key in pins),
+            None,
+        )
+        if pinned:
+            matched_pins.update(key for key in (asset.name, ref, asset.id) if key in pins)
+        resolution = resolve_prompt(
+            db,
+            settings,
+            asset.id,
+            session_id=session_id,
+            user_id=user_id,
+            pinned_version_id=pinned,
+        )
         content = resolution["version"].content or ""
         tokens = estimate_tokens(content)
         skills.append({"asset": asset, "resolution": resolution, "content": content, "tokens": tokens})
         system_messages.append(content)
         usage_rows.append(_usage_row(asset, resolution, "injected", tokens))
 
+    unknown_pins = sorted(set(pins) - matched_pins)
+    if unknown_pins:
+        raise PromptValidationError(
+            f"X-ModelGuard-Skill-Version references skills that are not requested: {', '.join(unknown_pins)}"
+        )
+
     if skills:
         trace_fields["skills_loaded"] = [entry["asset"].name for entry in skills]
+        trace_fields["skill_versions"] = [
+            {
+                "asset": entry["asset"].name,
+                "version": entry["resolution"]["version"].version,
+                "version_id": entry["resolution"]["version"].id,
+                "variant": entry["resolution"]["variant"],
+            }
+            for entry in skills
+        ]
         trace_fields["skill_token_overhead"] = sum(entry["tokens"] for entry in skills)
 
     return {

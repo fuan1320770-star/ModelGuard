@@ -253,6 +253,7 @@ def resolve_prompt_endpoint(
     session_id: str | None = None,
     user_id: str | None = None,
     workspace_id: str | None = None,
+    version: str | None = None,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_runtime_settings),
 ):
@@ -262,7 +263,14 @@ def resolve_prompt_endpoint(
     workspace = api_key_row.workspace_id if api_key_row else (workspace_id or "ws_default")
     try:
         asset = find_asset_by_ref(db, workspace, id_or_name)
-        resolution = resolve_prompt(db, settings, asset.id, session_id=session_id, user_id=user_id)
+        resolution = resolve_prompt(
+            db,
+            settings,
+            asset.id,
+            session_id=session_id,
+            user_id=user_id,
+            pinned_version_id=version or None,
+        )
     except PromptNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except PromptConflictError as exc:
