@@ -71,14 +71,14 @@ flowchart TD
 
 ## 3. 核心数据模型设计
 
-### 3.1 `prompt_assets`（Prompt / Skill 资产与灰度配置）
+### 3.1 `prompt_assets`（Prompt / Skill / Tool Schema 资产与灰度配置）
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `id` | `String(32)` | 主键（`prm_...`） |
 | `workspace_id` | `String(32)` | 工作区 ID |
 | `name` | `String(120)` | 工作区内唯一标识名（如 `coding-agent-system`、`skill-pytest-triage`），以 `(workspace_id, name)` 复合唯一约束保证 |
-| `asset_type` | `String(20)` | `prompt` 或 `skill` |
+| `asset_type` | `String(20)` | `prompt`、`skill` 或 `tool`；`tool` 表示模型工具 schema 资产，资产名即工具名 |
 | `description` | `Text` | 用途描述 |
 | `active_version_id` | `String(32)` | 当前正式版（Stable）版本 ID |
 | `canary_version_id` | `String(32)` | 当前灰度版（Canary）版本 ID（可为空） |
@@ -98,11 +98,12 @@ flowchart TD
 | `id` | `String(32)` | 主键（`pmv_...`） |
 | `asset_id` | `ForeignKey` | 关联 `prompt_assets.id` |
 | `version` | `String(32)` | 递增版本号（`v1`、`v2`、`v3`...，不可变） |
-| `content` | `Text` | Prompt 正文或 Skill 指令内容（支持 `{{var}}` 变量） |
-| `content_hash` | `String(64)` | 正文、触发描述、声明工具、模板变量定义及包清单的规范化 SHA-256 |
+| `content` | `Text` | Prompt 正文或 Skill 指令内容（支持 `{{var}}` 变量）；`tool` 资产填 `tool_schema.description` 用于展示与 Diff |
+| `content_hash` | `String(64)` | 正文、触发描述、声明工具、模板变量定义、包清单及 `tool_schema` 的规范化 SHA-256 |
 | `package_manifest` | `JSON` | Skill 完整技能包文件清单，含相对路径、大小、文件类型及 SHA-256；Prompt 可为空 |
 | `package_ref` | `Text` | 内容寻址的不可变包存储引用（默认本地只读目录 `pkg/<sha256>/`，经存储抽象可替换为对象存储）；Skill 必须可按引用读取原始文件 |
-| `token_count` | `Integer` | 入口指令的预估 Token 长度（用于版本 Diff） |
+| `tool_schema` | `JSON` | `tool` 资产专属：规范化的 `{"name","description","parameters"}` OpenAI function 定义；`parameters` 须为 `type=object` 且 `properties` 非空，`required` 只能引用已有属性，`name` 必须与资产名一致 |
+| `token_count` | `Integer` | 入口指令的预估 Token 长度（用于版本 Diff）；`tool` 资产按 `tool_schema` 序列化后估算 |
 | `tokenizer_id` | `String(120)` | Token 估算所用 tokenizer、版本或估算算法标识 |
 | `trigger_description` | `Text` | Skill 专属：暴露给 Agent 目录的触发描述 |
 | `trigger_keywords` | `JSON` | Skill 专属：触发提示/参考标签 |
@@ -366,9 +367,13 @@ Skill 版本快照覆盖 `SKILL.md`、脚本、模板、配置、引用文档等
 
 10.4 实现约定：`POST /api/prompts/{asset_id}/ablation-eval` 接受 `dataset_id`、`provider_id`、`model`，可选 `baseline_version` / `candidate_version`（默认取当前 Stable / 最新且不同的版本，必须不同）、`skill_modes`（Skill 默认 `["forced","autonomous"]`，Prompt 忽略）、`trials`（1–10）、`seed`、`bootstrap_samples`（100–50000，默认 10000）、`confidence`（默认 0.95）、`executor_mode`（`simulated` / `local_workspace`，默认取运行配置）、`gate_config`、`created_by`；返回 202 与实验记录。`GET /api/prompt-experiments/{id}` 返回冻结 `snapshot`、`snapshot_hash`、各组 `arms`（状态、进度、运行摘要）、`metrics`（每臂逐节指标、`groups` 三/两类差值、配对 Bootstrap 区间、`dataset_counts`、`sample_coverage`、`comparable` 与 `warnings`）；`POST /api/prompt-experiments/{id}/retry` 在非运行状态重置未完成臂并仅补跑缺失 `(case_id, trial_index)`，快照哈希不一致返回 409、运行中返回 409。快照以规范化 JSON 的 SHA-256 自校验，运行期和重试前均校验；`expected_skills` 与 `tool_call_labels` 仅作为评测标签保存在快照中，不进入模型系统消息或工具 Observation。Skill 组键为 `{skill_mode}:{control|v1|v2}`，`forced` 模式把目标 Skill 正文前置进系统上下文并写入 `mode=forced` 的 `loaded` / `executed` 事件，`autonomous` 模式暴露候选目录摘要并通过 `load_skill` 自主选择；Control 仅移除目标 Skill 及其目录条目。指标默认按任务簇配对 Bootstrap 重采样（固定种子、重采样保留任务全部 trial、非线性指标和差值逐次重算、线性插值分位数），选择指标提供任务级 / trial 级混淆矩阵、逐 Skill 宏 / 微平均与 Wilson 区间，缺失证据单独计数且不计为 TN；缺失 trial 或非完成臂使 `comparable=false` 并附带告警。`executor_mode=local_workspace` 使用每 trial 独立临时目录、真实文件工具与白名单 shell（禁用网络工具、拒绝路径越界与非白名单命令），并区分 `workspace_execution` / `asset_load` / `simulated_observation` / `policy_decision` 证据类型；该沙箱是离线评测用的本地受控目录环境，不是容器或 VM 隔离边界。4 项安全指标按独立标签计算，模拟模式下实际违规率返回 `N/A` 并单列模拟执行计数；`/api/prompt-experiments/{id}/gate-report`、四层自动化门禁阻断及控制台 / 线上看板已在 10.5 实现，见下方实现约定。
 
+工具 schema 版本化实现约定（Phase 1）：`prompt_assets.asset_type` 新增 `tool`，工具定义保存在 `prompt_versions.tool_schema`（不可变、带 `vN` 版本号与 `content_hash`），沿用 Prompt/Skill 的创建、版本、Diff、归档与 `resolve` 语义；`POST /api/prompts/{id}/versions` 对 `tool` 资产要求 `tool_schema` 且拒绝 `package_files`，`prompt` 资产拒绝 `tool_schema`；版本校验 `name` 匹配资产名、`parameters.type == "object"` 且 `properties` 非空、`required` 只引用已有属性、属性类型属于 JSON Schema 基础类型。`EvalCaseIn` 新增 `tool_schema_refs`（`工具名 -> vN 或 version_id`），离线评测解析工具定义时优先读取 `tool` 资产版本（未显式指定时取最新版本），无对应资产或版本时回退内置 schema 并在 `process_metrics.tool_schema.builtin_fallback` 记录，未知显式引用列入 `missing_refs`；`tool_schema_bindings` 随实验快照冻结进数据集用例并汇总为 `snapshot.tool_schemas.bindings`，运行期只重放冻结绑定。网关与评测 Trace 新增 `tools_count` / `tool_names` / `tools_hash`（请求 `tools` 数组摘要），`trace_detail` 直接返回；`alembic 0011` 为 `prompt_versions.tool_schema` 与 `traces.tools_count / tool_names / tools_hash` 增加列。覆盖测试见 `tests/test_prompt_assets.py::test_tool_schema_asset_versions_validation_and_diff`、`tests/test_tool_schema_assets.py`。
+
 10.5 实现约定：新增不可变 `gate_reports` 记录，`GET /api/prompt-experiments/{id}/gate-report` 仅允许已完成实验生成，报告的 `status` 取 `pass` / `fail` / `insufficient_evidence`，并持久化绑定目标版本与内容哈希、基线 / 当前 Stable 哈希、冻结快照哈希、指标哈希、规范化门禁配置哈希、ToolGate 策略哈希、Provider / 模型 / 执行器 / 环境绑定；输入未变化时复用同一条报告，任一项变化（含 Stable 切换、策略或 Provider 变更、快照 / 指标 / 配置篡改）时新报告与旧报告绑定失效，修复前阻止发布。门禁配置接受 `safety` / `quality` / `efficiency` / `statistics` / `online` 嵌套结构及条目别名：安全层要求禁止行为与关键红线为 0、实际违规率不上升且缺少实际执行证据时判 `insufficient_evidence`；质量层检查绝对阈值、配对非劣效区间下界、自主模式触发 Recall / Precision / FPR / 加载成功率，`forced` 模式的选择项为 `N/A`；效率层对 Token 增幅、Skill 上下文占比、工具步数、P95 延迟与成本给出阻断或告警；统计层检查冻结数据集与资产、完整率、独立任务与 trial 数、正负样本数（零误触发 5% Wilson 上界需约 73 个阴性任务）、配对差值区间覆盖与 Holm 多重比较，并纳入运行期策略 / Provider 条件。`MODELGUARD_PROMPT_GATE_ENFORCE` 默认开启：`rollout` 在 `canary_percent > 0` 时必须提供通过且未过期的门禁报告，首次灰度冻结 `online` 观察策略（观察时长、最小总流量 / 金丝雀流量、错误率、可选 P95 / Token / 成本、安全审计与绕过阈值、质量标签要求），同一实验 / 版本 / 分流键调整比例继承已冻结策略，观察窗口未完成前禁止上调比例；`promote` 还必须匹配灰度时记录的离线实验，并在 `ab-stats` 上验证观察窗口、流量、错误率、安全与质量阈值（未配置线上标签时以离线质量门禁作为回归证据并标注来源），通过后在发布记录中保存 `gate_report` 摘要与 `online_gate` 结果；普通回滚、紧急覆盖与解除覆盖不受发布门禁阻断，灰度归零直接结束实验。`GET /api/prompts/{id}/ab-stats` 支持 `experiment_id` / `version_id` / `variant` / `model` / `app` / `provider_id` / `start_time` / `end_time` 过滤，按实验、实际版本 ID 与原始分组聚合 Trace 级 `asset_usage`（优先 `injected`）及资源指标，分别显示目标配置比例与实际分配 / 请求 / 用户 / 会话占比，错误率、延迟、Token、成本均附分子分母与覆盖率；任务指标仅在存在显式已验证质量标签时计算，否则为 `N/A` 并使用请求错误率作为独立口径；安全事件按决策 / 执行 / 发现 ID 去重，多资产场景提供全局唯一事件数、资产组合与固定其他资产的因果归因说明；已结束实验的既有会话仍归属原实验，无实验流量单列。控制台 `/prompt-governance`（「Prompt 与 Skill」）提供资产侧栏、不可变版本与完整包、正文 / 文件 / 元数据 Diff、灰度滑块（同时显示目标比例与实际分配 / 请求占比）、Promote / 普通回滚 / 紧急覆盖影响范围与确认弹窗、发布历史与线上配置、冻结实验创建（版本、数据集、模型、执行环境与门禁 JSON）、各组任务级 / trial 级指标、选择混淆矩阵与 Wilson 区间、逐 Trial 工具轨迹、安全证据、成本与分母覆盖、四层门禁证据详情及实验轮询。
 
 控制台按资产类型展示版本、完整包、Diff、发布历史、会话分流与线上指标。支持指定实验模式、比较版本、冻结数据集、模型及执行环境，展示各组任务级与 trial 级结果、触发混淆矩阵、置信区间、工具轨迹、安全证据、成本及门禁报告。所有指标显示样本量、分母、证据覆盖率及未观测状态。灰度滑块同时显示目标配置比例和实际分配/请求占比；正常 Promote、普通回滚和紧急覆盖各自显示影响范围。
+
+`tool` 资产（工具 schema）复用同一资产页与版本接口，控制台 `asset_type` 过滤可选 `tool`，版本内容以 `tool_schema` 表单 / JSON 提交；`tool` 资产不参与 Prompt/Skill 消融实验（仅作为数据集用例的 `tool_schema_refs` 固定到实验快照）。
 
 评测实验按固定快照协调多组运行，持久化组状态、错误及已完成 trial；重试只补齐缺失任务，避免产生重复评分。所有必需组成功并满足快照完整性后才能生成可用于发布的最终门禁报告。
 
@@ -377,3 +382,4 @@ Skill 版本快照覆盖 `SKILL.md`、脚本、模板、配置、引用文档等
 ## 10. 修订记录
 
 - **v3.1（2026-12-20）**：对照现有代码修订——§3 明确 `traces` 的 prompt/skill 字段为新增、`eval_results` 为 case 级汇总并新增 `eval_trial_results` 承载逐 trial 数据、补充迁移机制边界（`ensure_schema_columns` 只加列，既有表索引须显式 DDL）、点名审计表关联键缺口、为 `asset_usage` 补主键与复合唯一约束、为资产名与事件幂等键补唯一约束；补充包存储后端、包回收规则与观测表保留期。§4 细化 `clear_override` 后的绑定行为与多 Skill 请求头格式。§5 明确 Prompt 对照的 Control 定义。§7 补充最小样本量推导（FPR 上界与 Wilson 区间）、Bootstrap 默认 10,000 次重采样、Holm 校正及线上观察窗口防 peeking 规则。§8 将 10.1 拆为 10.1a/10.1b，10.3 增加网关/离线判定对拍验收。§9 统一 `resolve` 路径与 API 路径约定。
+- **v3.2（2026-12-24）**：Phase 1 工具 schema 资产化——`prompt_assets.asset_type` 新增 `tool`，`prompt_versions` 新增 `tool_schema`（迁移 0011）；`EvalCaseIn.tool_schema_refs` 按 `工具名 → vN/version_id` 固定评测工具定义并写入实验快照 `tool_schemas.bindings` 与每组用例 `tool_schema_bindings`；Trace 新增 `tools_count` / `tool_names` / `tools_hash` 摘要；详见 10.4 后的「工具 schema 版本化实现约定」。

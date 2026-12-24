@@ -79,8 +79,8 @@ def list_prompts(
     status: str | None = None,
     db: Session = Depends(get_db),
 ):
-    if asset_type is not None and asset_type not in ("prompt", "skill"):
-        raise HTTPException(status_code=422, detail="asset_type must be 'prompt' or 'skill'")
+    if asset_type is not None and asset_type not in ("prompt", "skill", "tool"):
+        raise HTTPException(status_code=422, detail="asset_type must be 'prompt', 'skill' or 'tool'")
     if status is not None and status not in ("active", "archived"):
         raise HTTPException(status_code=422, detail="status must be 'active' or 'archived'")
     stmt = select(PromptAsset).where(PromptAsset.workspace_id == workspace_id)

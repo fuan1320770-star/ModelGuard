@@ -136,6 +136,10 @@ class Trace(Base):
     prompt_variant: Mapped[str | None] = mapped_column(String(20))
     skills_loaded: Mapped[list[str] | None] = mapped_column(JSON, default=list)
     skill_token_overhead: Mapped[int] = mapped_column(Integer, default=0)
+    # Tool schema summary of the request payload (auditability of what the model saw).
+    tools_count: Mapped[int | None] = mapped_column(Integer)
+    tool_names: Mapped[list[str] | None] = mapped_column(JSON, default=list)
+    tools_hash: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
 
 
@@ -888,7 +892,7 @@ class RetentionRun(Base):
 
 
 class PromptAsset(Base):
-    """Governed instruction asset: a system prompt / task template or a structured skill package."""
+    """Governed instruction asset: a system prompt / task template, a structured skill package or a tool schema."""
 
     __tablename__ = "prompt_assets"
     __table_args__ = (
@@ -915,7 +919,7 @@ class PromptAsset(Base):
 
 
 class PromptVersion(Base):
-    """Immutable snapshot of a prompt body or a skill package."""
+    """Immutable snapshot of a prompt body, a skill package or a tool JSON schema."""
 
     __tablename__ = "prompt_versions"
     __table_args__ = (
@@ -930,6 +934,7 @@ class PromptVersion(Base):
     content_hash: Mapped[str] = mapped_column(String(64), default="")
     package_manifest: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     package_ref: Mapped[str | None] = mapped_column(Text)
+    tool_schema: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     token_count: Mapped[int] = mapped_column(Integer, default=0)
     tokenizer_id: Mapped[str] = mapped_column(String(120), default="")
     trigger_description: Mapped[str] = mapped_column(Text, default="")

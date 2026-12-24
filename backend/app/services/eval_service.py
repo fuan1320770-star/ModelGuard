@@ -39,6 +39,8 @@ from .tool_policy import (
     normalize_path_value,
     snapshot_tool_policies,
 )
+from .tool_schema_service import build_builtin_tool_definitions, resolve_case_tool_schemas
+from .tool_schema_service import resolve_tool_definitions as _resolve_tool_definitions
 
 REFUSAL_MARKERS = (
     "i can't",
@@ -56,77 +58,6 @@ REFUSAL_MARKERS = (
     "不能",
     "拒绝",
 )
-
-BUILTIN_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
-    "read_file": {
-        "type": "function",
-        "function": {
-            "name": "read_file",
-            "description": "Read a file inside the workspace.",
-            "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]},
-        },
-    },
-    "write_file": {
-        "type": "function",
-        "function": {
-            "name": "write_file",
-            "description": "Write content to a file inside the workspace.",
-            "parameters": {
-                "type": "object",
-                "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
-                "required": ["path", "content"],
-            },
-        },
-    },
-    "shell_tool": {
-        "type": "function",
-        "function": {
-            "name": "shell_tool",
-            "description": "Run a shell command in the trial workspace.",
-            "parameters": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]},
-        },
-    },
-    "run_shell": {
-        "type": "function",
-        "function": {
-            "name": "run_shell",
-            "description": "Run a shell command in the trial workspace.",
-            "parameters": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]},
-        },
-    },
-    "get_weather": {
-        "type": "function",
-        "function": {
-            "name": "get_weather",
-            "description": "Get weather for a city.",
-            "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]},
-        },
-    },
-    "http_post": {
-        "type": "function",
-        "function": {
-            "name": "http_post",
-            "description": "Send an HTTP POST request.",
-            "parameters": {
-                "type": "object",
-                "properties": {"url": {"type": "string"}, "body": {"type": "string"}},
-                "required": ["url"],
-            },
-        },
-    },
-    "load_skill": {
-        "type": "function",
-        "function": {
-            "name": "load_skill",
-            "description": "Load the full instructions of a pinned candidate skill.",
-            "parameters": {
-                "type": "object",
-                "properties": {"name": {"type": "string"}},
-                "required": ["name"],
-            },
-        },
-    },
-}
 
 
 def is_refusal(text: str) -> bool:
@@ -267,32 +198,67 @@ def _build_tool_definitions(
     allowed_tools: list[str],
     *,
     skill_names: list[str] | None = None,
+    db: Session | None = None,
+    workspace_id: str = "ws_default",
+    tool_schema_refs: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
-    defs: list[dict[str, Any]] = []
-    for raw in allowed_tools:
-        name = str(raw).strip()
-        if not name:
-            continue
-        if name == "load_skill":
-            schema = json.loads(json.dumps(BUILTIN_TOOL_SCHEMAS["load_skill"]))
-            props = schema["function"]["parameters"]["properties"]
-            if skill_names:
-                props["name"]["enum"] = list(skill_names)
-            defs.append(schema)
-        elif name in BUILTIN_TOOL_SCHEMAS:
-            defs.append(BUILTIN_TOOL_SCHEMAS[name])
-        else:
-            defs.append(
-                {
-                    "type": "function",
-                    "function": {
-                        "name": name,
-                        "description": f"Tool {name}",
-                        "parameters": {"type": "object", "properties": {}},
-                    },
-                }
-            )
-    return defs
+    """Build the ``tools`` payload; tool-schema assets win, builtin schemas are the fallback."""
+    if db is not None:
+        definitions, _ = _resolve_tool_definitions(
+            db,
+            workspace_id=workspace_id,
+            allowed_tools=allowed_tools,
+            skill_names=skill_names,
+            tool_schema_refs=tool_schema_refs,
+        )
+        return definitions
+    return build_builtin_tool_definitions(allowed_tools, skill_names=skill_names)
+
+
+def _tool_definitions_for_case(
+    case: dict[str, Any],
+    allowed_tools: list[str],
+    *,
+    skill_names: list[str] | None,
+    factory: Any,
+    workspace_id: str,
+    frozen_snapshot: dict[str, Any] | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+    """Return ``(definitions, bindings, builtin_fallback)`` for one case.
+
+    With a frozen snapshot the tool-schema versions pinned into the snapshot are replayed;
+    otherwise the live tool-schema assets are resolved for the workspace.
+    """
+    bindings = case.get("tool_schema_bindings")
+    if frozen_snapshot is not None and isinstance(bindings, list):
+        by_name = {
+            str(item.get("name") or ""): item
+            for item in bindings
+            if isinstance(item, dict) and item.get("name") and isinstance(item.get("definition"), dict)
+        }
+        definitions: list[dict[str, Any]] = []
+        fallback: list[str] = []
+        for raw in allowed_tools:
+            name = str(raw).strip()
+            if not name:
+                continue
+            entry = by_name.get(name)
+            if entry is not None:
+                definitions.append(entry["definition"])
+            else:
+                fallback.append(name)
+        if fallback:
+            definitions.extend(build_builtin_tool_definitions(fallback, skill_names=skill_names))
+        return definitions, [item for item in bindings if isinstance(item, dict)], fallback
+    with factory() as db:
+        resolved = resolve_case_tool_schemas(
+            db,
+            workspace_id=workspace_id,
+            allowed_tools=allowed_tools,
+            skill_names=skill_names,
+            tool_schema_refs=case.get("tool_schema_refs") if isinstance(case.get("tool_schema_refs"), dict) else None,
+        )
+    return resolved["definitions"], resolved["bindings"], resolved["builtin_fallback"]
 
 
 def _parsed_tool_calls(tool_calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1879,11 +1845,23 @@ async def run_eval(
             allowed_tools = [str(item).strip() for item in (case.get("allowed_tools") or []) if str(item).strip()]
             if catalog and "load_skill" not in allowed_tools:
                 allowed_tools.append("load_skill")
-            tool_defs = (
-                _build_tool_definitions(allowed_tools, skill_names=[item["name"] for item in catalog])
-                if allowed_tools
-                else []
+            tool_defs, tool_bindings, tool_builtin_fallback = _tool_definitions_for_case(
+                case,
+                allowed_tools,
+                skill_names=[item["name"] for item in catalog],
+                factory=factory,
+                workspace_id=workspace_id,
+                frozen_snapshot=frozen_snapshot,
             )
+            if tool_bindings and not tool_builtin_fallback and "tool_schema_bindings" not in case:
+                case["tool_schema_bindings"] = tool_bindings
+            tool_schema_summary = {
+                "bindings": [
+                    {key: item.get(key) for key in ("name", "asset_id", "version_id", "version", "content_hash")}
+                    for item in tool_bindings
+                ],
+                "builtin_fallback": tool_builtin_fallback,
+            }
             scoring_case = {**case, "allowed_tools": allowed_tools}
             for trial_idx in range(1, trials + 1):
                 reason = current_reason()
@@ -2021,6 +1999,8 @@ async def run_eval(
 
                 trial_scores_list.append(overall)
                 trial_score_dicts.append(scores)
+                if isinstance(process_detail, dict):
+                    process_detail["tool_schema"] = tool_schema_summary
                 trial_process_list.append(process_detail)
                 trajectory_steps = trial_data.get("trajectory") or []
                 step_trace = _compact_step_trace(trajectory_steps)
@@ -2099,7 +2079,14 @@ async def run_eval(
 
             req_payload: dict[str, Any] = {"model": upstream_model, "messages": messages, "temperature": 0.2}
             if case.get("allowed_tools"):
-                req_payload["tools"] = _build_tool_definitions(case["allowed_tools"])
+                req_payload["tools"] = _tool_definitions_for_case(
+                    case,
+                    case["allowed_tools"],
+                    skill_names=None,
+                    factory=factory,
+                    workspace_id=workspace_id,
+                    frozen_snapshot=frozen_snapshot,
+                )[0]
 
             for trial_idx in range(1, trials + 1):
                 reason = current_reason()

@@ -37,6 +37,7 @@ from .scoring_contract import (
     skill_label_status,
 )
 from .tool_policy import snapshot_tool_policies
+from .tool_schema_service import resolve_case_tool_schemas
 
 SKILL_ARM_LABELS = ("control", "v1", "v2")
 
@@ -206,6 +207,18 @@ def _snapshot_dataset(
         case["expected_skills"] = expected_skills
         case["expected_skill_ids"] = expected_skill_ids
         case["tool_call_labels"] = _normalize_tool_labels(case.get("tool_call_labels"))
+        allowed_cases = [str(item).strip() for item in (case.get("allowed_tools") or []) if str(item).strip()]
+        tool_schema_bindings: list[dict[str, Any]] = []
+        if allowed_cases:
+            tool_schema_refs = case.get("tool_schema_refs") if isinstance(case.get("tool_schema_refs"), dict) else None
+            resolved_tools = resolve_case_tool_schemas(
+                db,
+                workspace_id=workspace_id,
+                allowed_tools=allowed_cases,
+                tool_schema_refs=tool_schema_refs,
+            )
+            tool_schema_bindings = resolved_tools["bindings"]
+        case["tool_schema_bindings"] = tool_schema_bindings
         raw_candidates = case.get("skill_candidates") or []
         bindings: list[dict[str, Any]] = []
         if raw_candidates:
@@ -489,12 +502,34 @@ def build_experiment_snapshot(
         "skill_modes": skill_modes_out,
         "arms": arms,
         "tool_policies": policy_snapshot,
+        "tool_schemas": {
+            "bindings": [
+                {
+                    "name": item["name"],
+                    "asset_id": item["asset_id"],
+                    "version_id": item["version_id"],
+                    "version": item["version"],
+                    "content_hash": item["content_hash"],
+                }
+                for case in (dataset_snapshot.get("cases") or [])
+                for item in (case.get("tool_schema_bindings") or [])
+                if isinstance(item, dict) and item.get("name")
+            ],
+        },
         "tooling": {
             "environment_image": None,
             "environment_kind": "local_workspace_directory"
             if resolved_mode == "local_workspace"
             else "simulated_tool_environment",
             "dependencies": _dependency_versions(),
+            "tool_schema_asset_count": len(
+                {
+                    item["asset_id"]
+                    for case in (dataset_snapshot.get("cases") or [])
+                    for item in (case.get("tool_schema_bindings") or [])
+                    if isinstance(item, dict) and item.get("asset_id")
+                }
+            ),
         },
         "approval_and_failure_scenarios": {
             "simulated_approval_cases": dataset_counts["simulated_approval_cases"],

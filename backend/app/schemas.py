@@ -107,6 +107,8 @@ class EvalCaseIn(BaseModel):
     # §6.14 trial execution environment profile selection and container image (whitelisted server-side).
     executor_profile: str | None = Field(default=None, max_length=40)
     runtime_image: str | None = Field(default=None, max_length=200)
+    # Tool schema pinning: tool name -> version label (vN) or version id; unset tools use the latest version.
+    tool_schema_refs: dict[str, str] = Field(default_factory=dict)
 
 
 DatasetRole = Literal["smoke", "public_benchmark", "replay_candidate", "golden", "regression", "challenge"]
@@ -438,7 +440,7 @@ class PackageFileIn(BaseModel):
 
 class PromptAssetCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
-    asset_type: Literal["prompt", "skill"] = "prompt"
+    asset_type: Literal["prompt", "skill", "tool"] = "prompt"
     description: str = Field(default="", max_length=4000)
     workspace_id: str = Field(default="ws_default", min_length=1, max_length=32)
 
@@ -451,6 +453,8 @@ class PromptVersionCreate(BaseModel):
     trigger_keywords: list[str] | None = Field(default=None, max_length=200)
     declared_tools: list[str] | None = Field(default=None, max_length=200)
     package_files: list[PackageFileIn] | None = Field(default=None, max_length=1000)
+    # Tool-schema versions only: {"name": "...", "description": "...", "parameters": {...}}
+    tool_schema: dict[str, Any] | None = None
 
 
 class PromptReleaseBase(BaseModel):

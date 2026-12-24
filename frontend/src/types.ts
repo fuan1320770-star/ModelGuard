@@ -1428,6 +1428,11 @@ export interface PromptVersion {
   trigger_description: string;
   trigger_keywords: string[];
   declared_tools: string[];
+  tool_schema?: {
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  } | null;
   change_note: string;
   created_by: string;
   created_at: string;
@@ -1437,7 +1442,7 @@ export interface PromptAsset {
   id: string;
   workspace_id: string;
   name: string;
-  asset_type: "prompt" | "skill";
+  asset_type: "prompt" | "skill" | "tool";
   description: string;
   active_version_id: string | null;
   canary_version_id: string | null;

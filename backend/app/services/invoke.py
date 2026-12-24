@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import time
 from dataclasses import dataclass, field
@@ -145,6 +146,23 @@ def compute_cost(provider: Provider | ProviderView, prompt_tokens: int, completi
     return round(cost, 8)
 
 
+def _tool_summary(payload: dict[str, Any]) -> tuple[int, list[str], str | None]:
+    """Summarize the ``tools`` array sent to the model: count, names and canonical hash."""
+    tools = payload.get("tools")
+    if not isinstance(tools, list) or not tools:
+        return 0, [], None
+    names: list[str] = []
+    for item in tools:
+        if not isinstance(item, dict):
+            continue
+        function = item.get("function") if isinstance(item.get("function"), dict) else {}
+        name = function.get("name") or item.get("name") or ""
+        if isinstance(name, str) and name:
+            names.append(name)
+    encoded = json.dumps(tools, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return len(tools), names, hashlib.sha256(encoded).hexdigest()
+
+
 def create_trace_row(
     session_factory: sessionmaker[Session],
     *,
@@ -164,6 +182,7 @@ def create_trace_row(
     prompt_injection: dict[str, Any] | None = None,
 ) -> str:
     trace_id = new_id("trc")
+    tools_count, tool_names, tools_hash = _tool_summary(payload)
     with session_factory() as db:
         trace = Trace(
             id=trace_id,
@@ -181,6 +200,9 @@ def create_trace_row(
             user_id=user_id,
             api_key_name=api_key_name,
             metadata_json={"source": source, **(source_meta or {})},
+            tools_count=tools_count,
+            tool_names=tool_names,
+            tools_hash=tools_hash,
             created_at=created_at or utcnow(),
         )
         if prompt_injection:

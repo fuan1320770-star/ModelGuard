@@ -119,6 +119,9 @@ def trace_detail(trace: Trace) -> dict[str, Any]:
             "prompt_variant": trace.prompt_variant,
             "skills_loaded": trace.skills_loaded or [],
             "skill_token_overhead": trace.skill_token_overhead or 0,
+            "tools_count": trace.tools_count or 0,
+            "tool_names": trace.tool_names or [],
+            "tools_hash": trace.tools_hash,
         }
     )
     return data
@@ -580,6 +583,7 @@ def prompt_version_public(version: PromptVersion, *, with_content: bool = True) 
         "trigger_description": version.trigger_description or "",
         "trigger_keywords": version.trigger_keywords or [],
         "declared_tools": version.declared_tools or [],
+        "tool_schema": version.tool_schema,
         "change_note": version.change_note or "",
         "created_by": version.created_by or "",
         "created_at": iso(version.created_at),

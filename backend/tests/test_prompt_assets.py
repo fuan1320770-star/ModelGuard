@@ -69,6 +69,14 @@ def _b64(data: str | bytes) -> str:
     return base64.b64encode(raw).decode("ascii")
 
 
+def _key(client: TestClient) -> str:
+    return client.app.state.settings.data_dir.joinpath("gateway_key.txt").read_text().strip()
+
+
+def _auth(client: TestClient) -> dict[str, str]:
+    return {"Authorization": f"Bearer {_key(client)}"}
+
+
 def _create_asset(
     client: TestClient,
     name: str,
@@ -438,7 +446,7 @@ def test_prompt_asset_crud_and_workspace_isolation(client: TestClient):
 
     invalid_name = client.post("/api/prompts", json={"name": "bad name!"})
     assert invalid_name.status_code == 422
-    invalid_type = client.post("/api/prompts", json={"name": "valid-name", "asset_type": "tool"})
+    invalid_type = client.post("/api/prompts", json={"name": "valid-name", "asset_type": "evaluator"})
     assert invalid_type.status_code == 422
 
 
@@ -874,3 +882,246 @@ def test_additive_migration_restores_columns_indexes_and_legacy_rows(tmp_path: P
 
     tables = set(inspect(engine).get_table_names())
     assert {"prompt_assets", "prompt_versions", "asset_usage", "eval_trial_results"} <= tables
+
+
+def _tool_schema(name: str, description: str = "Look up the weather.", properties: dict | None = None) -> dict:
+    return {
+        "name": name,
+        "description": description,
+        "parameters": {
+            "type": "object",
+            "properties": properties or {"city": {"type": "string", "description": "City name"}},
+            "required": ["city"],
+        },
+    }
+
+
+def test_tool_schema_asset_versions_validation_and_diff(client: TestClient):
+    # A tool asset is created under the same immutable-version governance as prompts and skills.
+    created = client.post(
+        "/api/prompts",
+        json={"name": "get_weather", "asset_type": "tool", "description": "weather lookup tool"},
+        headers=_auth(client),
+    )
+    assert created.status_code == 201, created.text
+    asset = created.json()
+    assert asset["asset_type"] == "tool"
+
+    listed = client.get("/api/prompts", params={"asset_type": "tool"}).json()["items"]
+    assert [item["id"] for item in listed] == [asset["id"]]
+    prompt_list = client.get("/api/prompts", params={"asset_type": "prompt"}).json()["items"]
+    assert asset["id"] not in {item["id"] for item in prompt_list}
+
+    # Tool versions require a schema (not free-form content).
+    missing = _create_version(client, asset["id"], {"content": "just text"})
+    assert missing.status_code == 422
+    assert "tool_schema" in missing.json()["detail"]
+
+    v1 = _create_version(client, asset["id"], {"tool_schema": _tool_schema("get_weather")})
+    assert v1.status_code == 201, v1.text
+    v1_body = v1.json()["version"]
+    assert v1_body["version"] == "v1"
+    assert v1_body["tool_schema"]["name"] == "get_weather"
+    assert v1_body["content"] == "Look up the weather."
+    assert v1_body["package_ref"] is None
+
+    # The schema name must match the asset name; parameters must be a usable object schema.
+    wrong_name = _create_version(client, asset["id"], {"tool_schema": _tool_schema("other_tool")})
+    assert wrong_name.status_code == 422
+    bad_type = _create_version(
+        client,
+        asset["id"],
+        {"tool_schema": {"name": "get_weather", "description": "x", "parameters": {"type": "string"}}},
+    )
+    assert bad_type.status_code == 422
+    no_props = _create_version(
+        client,
+        asset["id"],
+        {"tool_schema": {"name": "get_weather", "description": "x", "parameters": {"type": "object"}}},
+    )
+    assert no_props.status_code == 422
+    unknown_required = _create_version(
+        client,
+        asset["id"],
+        {
+            "tool_schema": {
+                "name": "get_weather",
+                "description": "x",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"city": {"type": "string"}},
+                    "required": ["country"],
+                },
+            }
+        },
+    )
+    assert unknown_required.status_code == 422
+    bad_prop_type = _create_version(
+        client,
+        asset["id"],
+        {
+            "tool_schema": {
+                "name": "get_weather",
+                "description": "x",
+                "parameters": {"type": "object", "properties": {"city": {"type": "datetime"}}},
+            }
+        },
+    )
+    assert bad_prop_type.status_code == 422
+
+    # A prompt version cannot smuggle a tool schema; a tool version cannot smuggle package files.
+    prompt_asset = _create_asset(client, "prompt-no-schema", asset_type="prompt")
+    smuggled = _create_version(
+        client,
+        prompt_asset["id"],
+        {"content": "hello", "tool_schema": _tool_schema("get_weather")},
+    )
+    assert smuggled.status_code == 422
+    package = _create_version(
+        client,
+        asset["id"],
+        {"tool_schema": _tool_schema("get_weather"), "package_files": [{"path": "SKILL.md", "content": "x"}]},
+    )
+    assert package.status_code == 422
+
+    # v2 changes only the description: hash changes, schema diff is reported.
+    v2 = _create_version(
+        client,
+        asset["id"],
+        {"tool_schema": _tool_schema("get_weather", description="Weather lookup by city.")},
+    )
+    assert v2.status_code == 201, v2.text
+    v2_body = v2.json()["version"]
+    assert v2_body["version"] == "v2"
+    assert v2_body["content_hash"] != v1_body["content_hash"]
+
+    diff = client.get(f"/api/prompts/{asset['id']}/diff", params={"from_version": "v1", "to_version": "v2"})
+    assert diff.status_code == 200, diff.text
+    payload = diff.json()
+    assert payload["tool_schema_changed"] is True
+    assert payload["content_changed"] is True
+    assert any(change["field"] == "tool_schema" for change in payload["metadata_changes"])
+
+    same_hash = _create_version(
+        client,
+        asset["id"],
+        {"tool_schema": _tool_schema("get_weather", description="Weather lookup by city.")},
+    )
+    assert same_hash.status_code == 201
+    assert same_hash.json()["version"]["content_hash"] == v2_body["content_hash"]
+
+
+def test_tool_schema_resolution_pins_versions_and_records_trace_summary(tmp_path: Path):
+    from app.services.tool_schema_service import resolve_tool_definitions
+
+    app = create_app(make_settings(tmp_path))
+    with TestClient(app) as client:
+        asset = client.post(
+            "/api/prompts",
+            json={"name": "get_weather", "asset_type": "tool", "description": "weather tool"},
+            headers=_auth(client),
+        ).json()
+        v1 = _create_version(
+            client,
+            asset["id"],
+            {"tool_schema": _tool_schema("get_weather", description="v1 description")},
+        ).json()["version"]
+        v2 = _create_version(
+            client,
+            asset["id"],
+            {
+                "tool_schema": _tool_schema(
+                    "get_weather",
+                    description="v2 description",
+                    properties={"city": {"type": "string"}, "unit": {"type": "string", "enum": ["c", "f"]}},
+                )
+            },
+        ).json()["version"]
+        # v1 was auto-activated as the first version; record v2 explicitly for clarity.
+        assert v2["version"] == "v2"
+
+        with app.state.session_factory() as db:
+            latest_defs, summary = resolve_tool_definitions(
+                db, workspace_id="ws_default", allowed_tools=["get_weather"]
+            )
+            assert summary["resolved"][0]["version"] == "v2"
+            assert latest_defs[0]["function"]["description"] == "v2 description"
+            assert summary["tools_hash"]
+
+            pinned_defs, pinned_summary = resolve_tool_definitions(
+                db,
+                workspace_id="ws_default",
+                allowed_tools=["get_weather"],
+                tool_schema_refs={"get_weather": "v1"},
+            )
+            assert pinned_summary["resolved"][0]["version_id"] == v1["id"]
+            assert pinned_defs[0]["function"]["description"] == "v1 description"
+            assert pinned_summary["tools_hash"] != summary["tools_hash"]
+
+            by_id_defs, by_id_summary = resolve_tool_definitions(
+                db,
+                workspace_id="ws_default",
+                allowed_tools=["get_weather"],
+                tool_schema_refs={"get_weather": v1["id"]},
+            )
+            assert by_id_summary["resolved"][0]["version"] == "v1"
+            assert by_id_defs[0]["function"]["parameters"]["properties"] == {
+                "city": {"type": "string", "description": "City name"}
+            }
+
+            # Missing tool assets fall back to builtin schemas; unknown explicit refs are reported.
+            builtin_defs, builtin_summary = resolve_tool_definitions(
+                db,
+                workspace_id="ws_default",
+                allowed_tools=["get_weather", "read_file", "unknown_tool"],
+            )
+            assert builtin_summary["builtin_fallback"] == ["read_file", "unknown_tool"]
+            assert len(builtin_defs) == 3
+            assert {item["function"]["name"] for item in builtin_defs} == {"get_weather", "read_file", "unknown_tool"}
+
+            bad_ref_defs, bad_ref_summary = resolve_tool_definitions(
+                db,
+                workspace_id="ws_default",
+                allowed_tools=["get_weather"],
+                tool_schema_refs={"get_weather": "v99"},
+            )
+            assert bad_ref_summary["missing_refs"] == [{"name": "get_weather", "ref": "v99"}]
+            assert bad_ref_summary["builtin_fallback"] == ["get_weather"]
+            assert bad_ref_defs[0]["function"]["description"] == "Get weather for a city."
+
+        # Gateway traces record what tools array the model actually saw.
+        response = client.post(
+            "/v1/chat/completions",
+            headers={**_auth(client), "X-ModelGuard-Session": "ses_tools_summary"},
+            json={
+                "model": "mock-orion-large",
+                "messages": [{"role": "user", "content": "hello"}],
+                "tools": [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "lookup_order",
+                            "description": "Look up an order",
+                            "parameters": {"type": "object", "properties": {"id": {"type": "string"}}},
+                        },
+                    }
+                ],
+            },
+        )
+        assert response.status_code == 200, response.text
+        trace_id = response.headers["X-ModelGuard-Trace-Id"]
+        detail = client.get(f"/api/traces/{trace_id}").json()["trace"]
+        assert detail["tools_count"] == 1
+        assert detail["tool_names"] == ["lookup_order"]
+        assert len(detail["tools_hash"]) == 64
+
+        no_tools = client.post(
+            "/v1/chat/completions",
+            headers={**_auth(client), "X-ModelGuard-Session": "ses_no_tools"},
+            json={"model": "mock-orion-large", "messages": [{"role": "user", "content": "hello"}]},
+        )
+        assert no_tools.status_code == 200
+        empty_detail = client.get(f"/api/traces/{no_tools.headers['X-ModelGuard-Trace-Id']}").json()["trace"]
+        assert empty_detail["tools_count"] == 0
+        assert empty_detail["tool_names"] == []
+        assert empty_detail["tools_hash"] is None

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import difflib
+import json
 import re
 import time
 from typing import Any
@@ -24,11 +25,15 @@ from .prompt_packages import (
     store_package,
 )
 
+ASSET_TYPES = ("prompt", "skill", "tool")
 TOKENIZER_ID = "approx-chars-div4@v1"
 USAGE_KINDS = {"catalog_exposed", "injected", "loaded", "declared"}
 _DIFF_LINE_LIMIT = 1500
 _VARIABLE_RE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
 _VERSION_RE = re.compile(r"^v(\d+)$")
+_TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+_TOOL_SCHEMA_TYPES = {"string", "number", "integer", "boolean", "array", "object", "null"}
+_NESTED_SCHEMA_KEYS = ("items", "additionalProperties")
 _MAX_VERSION_ATTEMPTS = 6
 
 
@@ -65,16 +70,76 @@ def compute_content_hash(
     trigger_description: str,
     declared_tools: list[str],
     manifest: list[dict[str, Any]],
+    tool_schema: dict[str, Any] | None = None,
 ) -> str:
-    return canonical_json_sha256(
-        {
-            "content": content,
-            "trigger_description": trigger_description,
-            "declared_tools": declared_tools,
-            "variables": extract_variables(content),
-            "package_manifest": manifest,
-        }
-    )
+    payload: dict[str, Any] = {
+        "content": content,
+        "trigger_description": trigger_description,
+        "declared_tools": declared_tools,
+        "variables": extract_variables(content),
+        "package_manifest": manifest,
+    }
+    if tool_schema:
+        payload["tool_schema"] = tool_schema
+    return canonical_json_sha256(payload)
+
+
+def _validate_schema_value(schema: Any, path: str) -> None:
+    if not isinstance(schema, dict):
+        raise PromptValidationError(f"tool_schema {path} must be an object")
+    declared_type = schema.get("type")
+    if declared_type is not None:
+        allowed_types = declared_type if isinstance(declared_type, list) else [declared_type]
+        if not allowed_types or any(item not in _TOOL_SCHEMA_TYPES for item in allowed_types):
+            raise PromptValidationError(f"tool_schema {path}.type has unsupported value: {declared_type!r}")
+    raw_properties = schema.get("properties")
+    if raw_properties is not None:
+        if not isinstance(raw_properties, dict):
+            raise PromptValidationError(f"tool_schema {path}.properties must be an object")
+        for key, value in raw_properties.items():
+            if not isinstance(key, str) or not key:
+                raise PromptValidationError(f"tool_schema {path}.properties keys must be non-empty strings")
+            _validate_schema_value(value, f"{path}.properties.{key}")
+    raw_required = schema.get("required")
+    if raw_required is not None:
+        if not isinstance(raw_required, list) or any(not isinstance(item, str) or not item for item in raw_required):
+            raise PromptValidationError(f"tool_schema {path}.required must be a list of property names")
+        if isinstance(raw_properties, dict):
+            unknown = [item for item in raw_required if item not in raw_properties]
+            if unknown:
+                raise PromptValidationError(f"tool_schema {path}.required references unknown properties: {unknown}")
+    for nested_key in _NESTED_SCHEMA_KEYS:
+        nested = schema.get(nested_key)
+        if nested is not None and not isinstance(nested, bool):
+            _validate_schema_value(nested, f"{path}.{nested_key}")
+
+
+def normalize_tool_schema(payload: Any, *, tool_name: str | None = None) -> dict[str, Any]:
+    """Validate a tool JSON schema snapshot and return its canonical ``{name,description,parameters}`` form."""
+    if not isinstance(payload, dict):
+        raise PromptValidationError("tool_schema must be an object")
+    raw_name = payload.get("name")
+    if raw_name is None:
+        raw_name = tool_name
+    if not isinstance(raw_name, str) or not _TOOL_NAME_RE.match(raw_name.strip()):
+        raise PromptValidationError("tool_schema.name is required and must match [A-Za-z0-9][A-Za-z0-9_.-]*")
+    name = raw_name.strip()
+    if tool_name and name != tool_name:
+        raise PromptValidationError(f"tool_schema.name '{name}' must match asset name '{tool_name}'")
+    description = payload.get("description")
+    if description is None:
+        description = ""
+    if not isinstance(description, str):
+        raise PromptValidationError("tool_schema.description must be a string")
+    parameters = payload.get("parameters")
+    if not isinstance(parameters, dict):
+        raise PromptValidationError("tool_schema.parameters must be a JSON schema object")
+    if parameters.get("type") != "object":
+        raise PromptValidationError("tool_schema.parameters.type must be 'object'")
+    _validate_schema_value(parameters, "parameters")
+    if not isinstance(parameters.get("properties"), dict) or not parameters["properties"]:
+        raise PromptValidationError("tool_schema.parameters.properties must be a non-empty object")
+    return {"name": name, "description": description, "parameters": parameters}
 
 
 def create_asset(
@@ -85,8 +150,8 @@ def create_asset(
     asset_type: str,
     description: str,
 ) -> PromptAsset:
-    if asset_type not in ("prompt", "skill"):
-        raise PromptValidationError("asset_type must be 'prompt' or 'skill'")
+    if asset_type not in ASSET_TYPES:
+        raise PromptValidationError(f"asset_type must be one of {', '.join(ASSET_TYPES)}")
     existing = db.scalar(select(PromptAsset).where(PromptAsset.workspace_id == workspace_id, PromptAsset.name == name))
     if existing:
         raise PromptConflictError(f"asset name already exists in workspace: {name}")
@@ -141,6 +206,7 @@ def _prepare_version(
         raise PromptValidationError(f"content exceeds {settings.prompt_content_max_chars} characters")
     manifest: list[dict[str, Any]] = []
     package_ref: str | None = None
+    tool_schema: dict[str, Any] | None = None
     trigger_description = ""
     trigger_keywords: list[str] = []
     declared_tools: list[str] = []
@@ -148,9 +214,20 @@ def _prepare_version(
     if asset.asset_type == "prompt":
         if payload.package_files:
             raise PromptValidationError("prompt versions cannot include package files")
+        if payload.tool_schema is not None:
+            raise PromptValidationError("prompt versions cannot include tool_schema")
         if content_input is None or not content_input.strip():
             raise PromptValidationError("content is required for prompt versions")
         content = content_input
+    elif asset.asset_type == "tool":
+        if payload.package_files:
+            raise PromptValidationError("tool versions cannot include package files")
+        if payload.tool_schema is None:
+            raise PromptValidationError("tool_schema is required for tool versions")
+        tool_schema = normalize_tool_schema(payload.tool_schema, tool_name=asset.name)
+        content = tool_schema["description"]
+        if len(content) > settings.prompt_content_max_chars:
+            raise PromptValidationError(f"content exceeds {settings.prompt_content_max_chars} characters")
     else:
         raw_files = [
             item.model_dump() if hasattr(item, "model_dump") else dict(item) for item in (payload.package_files or [])
@@ -194,13 +271,15 @@ def _prepare_version(
         trigger_description=trigger_description,
         declared_tools=declared_tools,
         manifest=manifest,
+        tool_schema=tool_schema,
     )
     return {
         "content": content,
         "content_hash": content_hash,
         "package_manifest": manifest,
         "package_ref": package_ref,
-        "token_count": estimate_tokens(content),
+        "tool_schema": tool_schema,
+        "token_count": estimate_tokens(json.dumps(tool_schema) if tool_schema else content),
         "tokenizer_id": TOKENIZER_ID,
         "trigger_description": trigger_description,
         "trigger_keywords": trigger_keywords,
@@ -377,7 +456,7 @@ def diff_versions(settings: Settings, from_version: PromptVersion, to_version: P
         file_diffs.append(item)
 
     metadata_changes: list[dict[str, Any]] = []
-    for field in ("trigger_description", "trigger_keywords", "declared_tools"):
+    for field in ("trigger_description", "trigger_keywords", "declared_tools", "tool_schema"):
         old_value = getattr(from_version, field)
         new_value = getattr(to_version, field)
         if old_value != new_value:
@@ -390,6 +469,7 @@ def diff_versions(settings: Settings, from_version: PromptVersion, to_version: P
             "content_hash": from_version.content_hash,
             "token_count": from_version.token_count,
             "package_ref": from_version.package_ref,
+            "tool_schema": from_version.tool_schema,
         },
         "to": {
             "id": to_version.id,
@@ -397,7 +477,9 @@ def diff_versions(settings: Settings, from_version: PromptVersion, to_version: P
             "content_hash": to_version.content_hash,
             "token_count": to_version.token_count,
             "package_ref": to_version.package_ref,
+            "tool_schema": to_version.tool_schema,
         },
+        "tool_schema_changed": (from_version.tool_schema or None) != (to_version.tool_schema or None),
         "token_count_delta": to_version.token_count - from_version.token_count,
         "content_changed": content_changed,
         "content_diff": {
