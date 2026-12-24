@@ -477,6 +477,30 @@ class ToolPolicy(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
 
+class ToolPolicyRevision(Base):
+    """Immutable snapshot of all enabled ToolPolicies after a policy mutation."""
+
+    __tablename__ = "tool_policy_revisions"
+    __table_args__ = (
+        Index("ix_tool_policy_revisions_workspace_created", "workspace_id", "created_at"),
+        Index("ix_tool_policy_revisions_workspace_revision", "workspace_id", "revision", unique=True),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(32), default="ws_default", index=True)
+    revision: Mapped[int] = mapped_column(Integer, default=0)
+    action: Mapped[str] = mapped_column(
+        String(30), default="manual"
+    )  # seed | create | update | delete | profile | restore
+    policy_id: Mapped[str | None] = mapped_column(String(32))
+    profile_id: Mapped[str | None] = mapped_column(String(64))
+    policies: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    content_hash: Mapped[str] = mapped_column(String(64), default="")
+    change_note: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(String(120), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
 class ToolApproval(Base):
     """Human-in-the-loop approval request for a tool call held by policy."""
 

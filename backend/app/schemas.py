@@ -303,6 +303,11 @@ class ToolPolicyUpdate(BaseModel):
     reason: str | None = Field(default=None, max_length=1000)
 
 
+class PolicyRevisionRestoreIn(BaseModel):
+    operator: str = Field(default="", max_length=120)
+    note: str = Field(default="", max_length=1000)
+
+
 class ToolCheckIn(BaseModel):
     tool: str = Field(min_length=1, max_length=160)
     arguments: Any = None

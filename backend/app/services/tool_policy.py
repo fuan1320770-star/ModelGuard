@@ -49,6 +49,7 @@ from ..models import (
     ToolExecution,
     ToolIntent,
     ToolPolicy,
+    ToolPolicyRevision,
     Trace,
     iso,
     utcnow,
@@ -490,6 +491,8 @@ def seed_default_tool_policies(db: Session) -> list[ToolPolicy]:
     ]
     db.add_all(rows)
     db.flush()
+    if db.scalar(select(ToolPolicyRevision.id).limit(1)) is None:
+        record_policy_revision(db, action="seed", change_note="seeded default tool policies")
     return rows
 
 
@@ -1282,6 +1285,129 @@ def snapshot_tool_policies(db: Session) -> list[dict[str, Any]]:
         }
         for row in rows
     ]
+
+
+def _policy_content_hash(policies: list[dict[str, Any]]) -> str:
+    payload = json.dumps(policies, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _workspace_id_for(db: Session) -> str:
+    """ToolPolicy rows are workspace-scoped; use the workspace of the current policy set."""
+    workspace = db.scalar(select(ToolPolicy.workspace_id).limit(1))
+    return str(workspace or "ws_default")
+
+
+def record_policy_revision(
+    db: Session,
+    *,
+    action: str,
+    policy_id: str | None = None,
+    profile_id: str | None = None,
+    change_note: str = "",
+    created_by: str = "",
+    workspace_id: str | None = None,
+) -> ToolPolicyRevision:
+    """Append an immutable revision capturing all enabled policies in runtime order."""
+    workspace = workspace_id or _workspace_id_for(db)
+    latest = db.scalar(
+        select(ToolPolicyRevision)
+        .where(ToolPolicyRevision.workspace_id == workspace)
+        .order_by(ToolPolicyRevision.revision.desc())
+        .limit(1)
+    )
+    policies = snapshot_tool_policies(db)
+    revision = ToolPolicyRevision(
+        id=new_id("tpr"),
+        workspace_id=workspace,
+        revision=int(latest.revision if latest is not None else 0) + 1,
+        action=action,
+        policy_id=policy_id,
+        profile_id=profile_id,
+        policies=policies,
+        content_hash=_policy_content_hash(policies),
+        change_note=change_note,
+        created_by=created_by,
+    )
+    db.add(revision)
+    db.flush()
+    return revision
+
+
+def latest_policy_revision(db: Session, workspace_id: str = "ws_default") -> ToolPolicyRevision | None:
+    return db.scalar(
+        select(ToolPolicyRevision)
+        .where(ToolPolicyRevision.workspace_id == workspace_id)
+        .order_by(ToolPolicyRevision.revision.desc())
+        .limit(1)
+    )
+
+
+def list_policy_revisions(
+    db: Session,
+    *,
+    workspace_id: str = "ws_default",
+    limit: int = 100,
+) -> list[ToolPolicyRevision]:
+    stmt = (
+        select(ToolPolicyRevision)
+        .where(ToolPolicyRevision.workspace_id == workspace_id)
+        .order_by(ToolPolicyRevision.revision.desc())
+        .limit(max(1, min(int(limit or 100), 500)))
+    )
+    return list(db.scalars(stmt))
+
+
+def restore_policy_revision(
+    db: Session,
+    revision_id: str,
+    *,
+    operator: str = "",
+    note: str = "",
+) -> tuple[list[ToolPolicy], list[ToolPolicy], ToolPolicyRevision]:
+    """Replace the live policy rows with a historical revision; history itself is append-only.
+
+    Returns ``(restored_policies, removed_policy_ids, new_revision)``.
+    """
+    source = db.get(ToolPolicyRevision, revision_id)
+    if source is None:
+        raise LookupError("Tool policy revision not found")
+    workspace = source.workspace_id
+    live = list(db.scalars(select(ToolPolicy).where(ToolPolicy.workspace_id == workspace)))
+    removed_ids = [row.id for row in live]
+    for row in live:
+        db.delete(row)
+    db.flush()
+
+    restored: list[ToolPolicy] = []
+    for entry in source.policies or []:
+        if not isinstance(entry, dict):
+            continue
+        policy = ToolPolicy(
+            id=new_id("tpl"),
+            workspace_id=workspace,
+            name=str(entry.get("name") or "")[:160],
+            description=str(entry.get("description") or ""),
+            enabled=bool(entry.get("enabled", True)),
+            priority=int(entry.get("priority") or 0),
+            action=str(entry.get("action") or "deny"),
+            tool_pattern=str(entry.get("tool_pattern") or "*"),
+            conditions=list(entry.get("conditions") or []),
+            severity=str(entry.get("severity") or "medium"),
+            reason=str(entry.get("reason") or ""),
+        )
+        db.add(policy)
+        restored.append(policy)
+    db.flush()
+    new_revision = record_policy_revision(
+        db,
+        action="restore",
+        policy_id=source.id,
+        change_note=note or f"restored from revision {source.revision}",
+        created_by=operator,
+        workspace_id=workspace,
+    )
+    return restored, removed_ids, new_revision
 
 
 def policies_from_snapshot(snapshot: list[dict[str, Any]]) -> list[PolicySnapshot]:

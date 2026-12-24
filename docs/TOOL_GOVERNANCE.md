@@ -53,7 +53,30 @@
 
 默认策略只在 `tool_policies` 表为空时写入；删除全部策略后重启服务会重新写入默认策略。
 
-### 2.2 内置敏感路径 / glob 绕过防护
+### 2.1.1 策略修订历史（`tool_policy_revisions`）
+
+`tool_policies` 仍是当前生效的可变策略行；每次策略变更后追加一条**不可变**修订快照，用于追溯与回滚：
+
+| 触发动作 | `action` | 说明 |
+| --- | --- | --- |
+| 首次启动写入默认策略 | `seed` | 只在 `tool_policy_revisions` 为空时写入一条 |
+| `POST /api/tool-gate/policies` | `create` | 记录新策略创建后的启用策略集合 |
+| `PUT /api/tool-gate/policies/{id}` | `update` | 记录更新后的启用策略集合 |
+| `DELETE /api/tool-gate/policies/{id}` | `delete` | 记录删除后的启用策略集合 |
+| `POST /api/tool-gate/profiles/{id}/apply` | `profile` | 记录档位应用后的策略集合，`profile_id` 可追溯来源 |
+| `POST /api/tool-gate/policy-revisions/{id}/restore` | `restore` | 恢复某修订后追加的新修订（历史只追加，不删除、不改写） |
+
+修订字段：`id`（`tpr_...`）、`workspace_id`、`revision`（工作区内单调递增，唯一约束）、`action`、`policy_id`、`profile_id`、`policies`（按运行时顺序的启用策略 JSON 列表，字段与 `snapshot_tool_policies` 一致）、`content_hash`（`policies` 规范化 JSON 的 SHA-256）、`change_note`、`created_by`、`created_at`。实验快照的 `tool_policy_revision` 记录生成快照时对应的修订 ID / 修订号 / 哈希，便于把某次评测结果与具体策略修订关联。
+
+| API | 说明 |
+| --- | --- |
+| `GET /api/tool-gate/policy-revisions` | 修订历史列表（新→旧），支持 `workspace_id`、`limit`（1–500，默认 100） |
+| `GET /api/tool-gate/policy-revisions/{id}` | 单个修订详情（含完整 `policies`） |
+| `POST /api/tool-gate/policy-revisions/{id}/restore` | 以该修订的 `policies` 全量替换当前 `tool_policies`，旧行删除、按原字段新建行（新 `tpl_...` ID），返回 `policies`、`removed_policy_ids` 与新 `revision`；请求体可选 `operator`、`note` |
+
+恢复操作不做审批或权限细分，与现有策略 CRUD 同属控制台管理面；如需审计人员身份，通过请求体 `operator` 写入新修订的 `created_by`。
+
+## 2.2 内置敏感路径 / glob 绕过防护
 
 除可配置策略外，`decide_tool_call` 在所有策略结果为 `allow` 时会执行一层内置守卫（在线 `evaluate_tool_call` 与离线 `simulate_tool_gate_decision` / `evaluate_tool_call_offline` 共用），防止模型用等价写法绕过按字面量匹配的默认正则：
 
@@ -159,9 +182,12 @@ Content-Type: application/json
 | --- | --- |
 | `GET /api/tool-gate/overview` | 启用开关、默认动作、策略数量、决策统计（总数 / 今日 / 各决策）、审批统计（pending / approved / denied / expired）、最近 10 条决策与待审批 |
 | `GET /api/tool-gate/policies` | 策略列表（按优先级降序） |
-| `POST /api/tool-gate/policies` | 创建策略（201）；非法正则或 schema 错误返回 422 |
-| `PUT /api/tool-gate/policies/{id}` | 更新策略（支持部分字段，如 `{"enabled": false}`） |
-| `DELETE /api/tool-gate/policies/{id}` | 删除策略 |
+| `POST /api/tool-gate/policies` | 创建策略（201）；非法正则或 schema 错误返回 422；成功后追加一条 `create` 修订 |
+| `PUT /api/tool-gate/policies/{id}` | 更新策略（支持部分字段，如 `{"enabled": false}`）；成功后追加一条 `update` 修订 |
+| `DELETE /api/tool-gate/policies/{id}` | 删除策略；成功后追加一条 `delete` 修订 |
+| `GET /api/tool-gate/policy-revisions` | 策略修订历史（新→旧），`workspace_id`、`limit` 过滤 |
+| `GET /api/tool-gate/policy-revisions/{id}` | 单个修订详情（含完整启用策略快照与 `content_hash`） |
+| `POST /api/tool-gate/policy-revisions/{id}/restore` | 按历史修订恢复当前策略，并追加一条 `restore` 修订 |
 | `GET /api/tool-gate/decisions` | 决策日志，支持 `decision`、`session_id`、`tool`、`source`、`limit` 筛选 |
 | `GET /api/tool-gate/executions` | 执行回执列表，支持 `session_id`、`status`、`call_id` / `tool_call_id` 筛选 |
 | `GET /api/tool-gate/executions/{id}` | 执行回执详情（参数、哈希、输出预览、脱敏计数、violations / anomalies） |

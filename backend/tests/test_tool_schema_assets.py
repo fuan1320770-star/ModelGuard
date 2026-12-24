@@ -282,5 +282,9 @@ def test_prompt_experiment_snapshot_pins_tool_schema_bindings(tmp_path: Path):
         assert bindings[0]["version"] == "v1"
         assert bindings[0]["version_id"] == versions[0]["id"]
         assert snapshot["tooling"]["tool_schema_asset_count"] == 1
+        policy_revision = snapshot["tool_policy_revision"]
+        assert policy_revision["id"]
+        assert policy_revision["revision"] >= 1
+        assert len(policy_revision["content_hash"]) == 64
         case_binding = snapshot["dataset"]["cases"][0]["tool_schema_bindings"][0]
         assert case_binding["definition"]["function"]["description"] == "Pinned v1 read description"

@@ -27,6 +27,7 @@ from .models import (
     ToolExecution,
     ToolIntent,
     ToolPolicy,
+    ToolPolicyRevision,
     Trace,
     User,
     iso,
@@ -424,6 +425,25 @@ def tool_policy_public(policy: ToolPolicy) -> dict[str, Any]:
         "created_at": iso(policy.created_at),
         "updated_at": iso(policy.updated_at),
     }
+
+
+def tool_policy_revision_public(revision: ToolPolicyRevision, *, with_policies: bool = True) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "id": revision.id,
+        "workspace_id": revision.workspace_id,
+        "revision": revision.revision,
+        "action": revision.action,
+        "policy_id": revision.policy_id,
+        "profile_id": revision.profile_id,
+        "policy_count": len(revision.policies or []),
+        "content_hash": revision.content_hash,
+        "change_note": revision.change_note or "",
+        "created_by": revision.created_by or "",
+        "created_at": iso(revision.created_at),
+    }
+    if with_policies:
+        data["policies"] = list(revision.policies or [])
+    return data
 
 
 def tool_approval_public(approval: ToolApproval) -> dict[str, Any]:

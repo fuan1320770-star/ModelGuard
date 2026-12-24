@@ -36,7 +36,7 @@ from .scoring_contract import (
     scoring_contract_snapshot,
     skill_label_status,
 )
-from .tool_policy import snapshot_tool_policies
+from .tool_policy import latest_policy_revision, snapshot_tool_policies
 from .tool_schema_service import resolve_case_tool_schemas
 
 SKILL_ARM_LABELS = ("control", "v1", "v2")
@@ -432,6 +432,7 @@ def build_experiment_snapshot(
     if evidence_environment not in {"development", "staging", "production"}:
         raise ExperimentValidationError("evidence.environment must be development, staging or production")
     policy_snapshot = snapshot_tool_policies(db)
+    policy_revision = latest_policy_revision(db, workspace_id)
     created_at = utcnow()
     execution = {
         "trials": int(requested_trials),
@@ -502,6 +503,11 @@ def build_experiment_snapshot(
         "skill_modes": skill_modes_out,
         "arms": arms,
         "tool_policies": policy_snapshot,
+        "tool_policy_revision": {
+            "id": policy_revision.id if policy_revision is not None else None,
+            "revision": policy_revision.revision if policy_revision is not None else None,
+            "content_hash": policy_revision.content_hash if policy_revision is not None else None,
+        },
         "tool_schemas": {
             "bindings": [
                 {

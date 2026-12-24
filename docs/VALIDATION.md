@@ -540,6 +540,13 @@ GET /api/overview?range=24h → requests=42, open_findings=10,
 - **执行器分发**：`SimulatedToolExecutor.execute` 与 `LocalWorkspaceToolExecutor.execute` 改为 `_SIMULATED_HANDLERS` / `_LOCAL_WORKSPACE_HANDLERS` 字典注册表分发（`read_file` / `write_file` / `get_weather` / `shell_tool` / `http_post`，工具名先经 `canonical_tool_name` 归一）；`LocalWorkspaceToolExecutor._REAL_TOOLS` 删除，`evidence_for` 使用注册表 `is_real_tool`；`_fixture_payload` 的 shell 行为分支改按规范名判断。新增工具只需在 `tool_registry.TOOL_SPECS` 登记并在两个 `_HANDLERS` 注册处理函数，行为与原有 `if` 分支等价。
 - **自动化测试**：新增 `tests/test_tool_registry.py`（别名归一、真实工具分类、两个执行器经注册表分发与未知工具行为、`eval_metrics._call_evidence` 用注册表分类）；原有 `test_trial_environment.py`、`test_agent_runtime.py`、`test_agent_process_upgrade.py`、`test_prompt_experiments.py` 回归通过。
 
+### 9.26 工具策略修订版本化（Phase 3）
+
+- **数据模型**：新增 `tool_policy_revisions`（`ToolPolicyRevision`，迁移 `alembic/versions/0012_tool_policy_revisions.py`）；字段 `id`（`tpr_...`）、`workspace_id`、`revision`（工作区内唯一递增）、`action`（`seed` / `create` / `update` / `delete` / `profile` / `restore`）、`policy_id`、`profile_id`、`policies`（运行时顺序的启用策略全量快照 JSON）、`content_hash`、`change_note`、`created_by`、`created_at`。
+- **写入点**：`tool_policy.record_policy_revision` 在 bootstrap 首次写入默认策略（`seed`）、`POST/PUT/DELETE /api/tool-gate/policies`（`create` / `update` / `delete`）与 `POST /api/tool-gate/profiles/{id}/apply`（`profile`）后追加修订；`restore_policy_revision` 全量替换 `tool_policies` 后追加 `restore` 修订，历史只追加不修改。实验快照新增 `tool_policy_revision`（最后一条修订的 `id` / `revision` / `content_hash`）。
+- **API**：`GET /api/tool-gate/policy-revisions`（`workspace_id` / `limit`）、`GET /api/tool-gate/policy-revisions/{id}`、`POST /api/tool-gate/policy-revisions/{id}/restore`（可选 `operator` / `note`）。
+- **自动化测试**：新增 `tests/test_tool_policy_revisions.py` 覆盖 bootstrap `seed` 修订、创建 / 更新 / 删除后的修订递增与内容哈希、按历史修订恢复并验证恢复后的策略重新生效且旧修订不变、profile 应用记录修订、工作区隔离与 404；`test_tool_schema_assets.py` 增加快照内 `tool_policy_revision` 断言。相关工具治理、实验和迁移测试全部通过。
+
 ## 10. 未完成事项与依赖条件
 
 | 事项 | 未完成原因 | 需要的条件 |

@@ -9,8 +9,9 @@ from sqlalchemy.orm import Session
 from ..config import Settings
 from ..gateway import authorize_request
 from ..ids import new_id
-from ..models import ToolApproval, ToolDecision, ToolExecution, ToolPolicy
+from ..models import ToolApproval, ToolDecision, ToolExecution, ToolPolicy, ToolPolicyRevision
 from ..schemas import (
+    PolicyRevisionRestoreIn,
     ToolApprovalActionIn,
     ToolApprovalClaimIn,
     ToolCheckIn,
@@ -23,17 +24,22 @@ from ..serializers import (
     tool_decision_public,
     tool_execution_public,
     tool_policy_public,
+    tool_policy_revision_public,
 )
 from ..services.notifications import kick_dispatchers
 from ..services.tool_execution import ApprovalNotApproved, claim_approval_token, report_tool_execution
 from ..services.tool_policy import (
     ApprovalConflict,
     ApprovalNotFound,
+    _workspace_id_for,
     apply_tool_profile,
     decide_tool_approval,
     evaluate_tool_call,
     expire_overdue_approvals,
+    list_policy_revisions,
     list_tool_profiles,
+    record_policy_revision,
+    restore_policy_revision,
     tool_gate_overview,
     validate_conditions,
 )
@@ -73,6 +79,14 @@ def create_policy(payload: ToolPolicyIn, db: Session = Depends(get_db)):
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     policy = ToolPolicy(id=new_id("tpl"), **data)
     db.add(policy)
+    db.flush()
+    record_policy_revision(
+        db,
+        action="create",
+        policy_id=policy.id,
+        change_note=f"created policy {policy.name}",
+        workspace_id=policy.workspace_id,
+    )
     db.commit()
     db.refresh(policy)
     return tool_policy_public(policy)
@@ -93,6 +107,14 @@ def update_policy(policy_id: str, payload: ToolPolicyUpdate, db: Session = Depen
         if value is None:
             continue
         setattr(policy, key, value)
+    db.flush()
+    record_policy_revision(
+        db,
+        action="update",
+        policy_id=policy.id,
+        change_note=f"updated policy {policy.name}",
+        workspace_id=policy.workspace_id,
+    )
     db.commit()
     db.refresh(policy)
     return tool_policy_public(policy)
@@ -103,9 +125,54 @@ def delete_policy(policy_id: str, db: Session = Depends(get_db)):
     policy = db.get(ToolPolicy, policy_id)
     if not policy:
         raise HTTPException(status_code=404, detail="Tool policy not found")
+    workspace = policy.workspace_id
+    name = policy.name
     db.delete(policy)
+    db.flush()
+    record_policy_revision(
+        db,
+        action="delete",
+        policy_id=policy_id,
+        change_note=f"deleted policy {name}",
+        workspace_id=workspace,
+    )
     db.commit()
     return {"deleted": policy_id}
+
+
+@router.get("/policy-revisions")
+def get_policy_revisions(
+    workspace_id: str = "ws_default",
+    limit: int = Query(default=100, ge=1, le=500),
+    db: Session = Depends(get_db),
+):
+    rows = list_policy_revisions(db, workspace_id=workspace_id, limit=limit)
+    return {"items": [tool_policy_revision_public(row) for row in rows]}
+
+
+@router.get("/policy-revisions/{revision_id}")
+def get_policy_revision(revision_id: str, db: Session = Depends(get_db)):
+    row = db.get(ToolPolicyRevision, revision_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Tool policy revision not found")
+    return tool_policy_revision_public(row, with_policies=True)
+
+
+@router.post("/policy-revisions/{revision_id}/restore")
+def restore_policy(revision_id: str, payload: PolicyRevisionRestoreIn | None = None, db: Session = Depends(get_db)):
+    payload = payload or PolicyRevisionRestoreIn()
+    try:
+        restored, removed_ids, revision = restore_policy_revision(
+            db, revision_id, operator=payload.operator, note=payload.note
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    db.commit()
+    return {
+        "policies": [tool_policy_public(policy) for policy in restored],
+        "removed_policy_ids": removed_ids,
+        "revision": tool_policy_revision_public(revision),
+    }
 
 
 @router.post("/check")
@@ -172,10 +239,19 @@ def apply_profile(profile_id: str, db: Session = Depends(get_db)):
         policies = apply_tool_profile(db, profile_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=f"Unknown tool profile: {profile_id}") from exc
+    workspace = policies[0].workspace_id if policies else _workspace_id_for(db)
+    revision = record_policy_revision(
+        db,
+        action="profile",
+        profile_id=profile_id,
+        change_note=f"applied tool profile {profile_id}",
+        workspace_id=workspace,
+    )
     db.commit()
     return {
         "profile_id": profile_id,
         "policies": [tool_policy_public(policy) for policy in policies],
+        "revision": tool_policy_revision_public(revision),
     }
 
 
