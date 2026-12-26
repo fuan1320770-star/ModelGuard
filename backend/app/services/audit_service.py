@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..config import Settings
@@ -48,14 +49,26 @@ def ingest_event(
             return existing_event, []
     session = db.get(AuditSession, session_id)
     if not session:
-        session = AuditSession(
-            id=session_id,
-            agent=agent or "unknown-agent",
-            status="active",
-            started_at=ts,
-            last_event_at=ts,
-        )
-        db.add(session)
+        try:
+            with db.begin_nested():
+                session = AuditSession(
+                    id=session_id,
+                    agent=agent or "unknown-agent",
+                    status="active",
+                    started_at=ts,
+                    last_event_at=ts,
+                )
+                db.add(session)
+                db.flush()
+        except IntegrityError:
+            session = db.get(AuditSession, session_id)
+            if session is None:
+                raise
+            if agent:
+                session.agent = agent
+            if status:
+                session.status = status
+            session.last_event_at = max(session.last_event_at, ts)
     else:
         if agent:
             session.agent = agent

@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     db_pool_size: int | None = None
     db_max_overflow: int | None = None
     db_pool_timeout_seconds: float = 5.0
+    db_pool_pre_ping: bool = False
+    db_pool_recycle_seconds: int = 1800
     # Throttle api_keys.last_used_at writes to at most once per interval.
     api_key_last_used_interval_seconds: float = 60.0
     # Background jobs: embedded mode runs outbox loops in the API process and executes

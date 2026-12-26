@@ -136,9 +136,9 @@ async def chat_completions(
             or str(payload.get("user") or "").strip()
             or None
         )
-        try:
+        def _plan_injection() -> dict[str, Any]:
             with factory() as db:
-                injection_plan = plan_gateway_injection(
+                return plan_gateway_injection(
                     db,
                     settings,
                     workspace_id=context.workspace_id,
@@ -148,6 +148,9 @@ async def chat_completions(
                     user_id=routing_user_id,
                     variables=variables,
                 )
+
+        try:
+            injection_plan = await run_in_threadpool(_plan_injection)
         except PromptNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except PromptConflictError as exc:

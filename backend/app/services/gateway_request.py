@@ -71,7 +71,10 @@ def authenticate_api_key(
         if user is not None:
             if user.status != "active":
                 raise HTTPException(status_code=403, detail="User is disabled")
-            user.last_seen_at = utcnow()
+            now = utcnow()
+            interval = max(0.0, float(settings.api_key_last_used_interval_seconds))
+            if user.last_seen_at is None or interval == 0 or (now - user.last_seen_at).total_seconds() >= interval:
+                user.last_seen_at = now
     touch_api_key_usage(db, key, settings)
     return key
 

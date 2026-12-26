@@ -16,6 +16,7 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from ..config import Settings
 from ..models import ApiKey, User
@@ -144,14 +145,17 @@ async def rbac_middleware(request: Request, call_next, *, settings: Settings, fa
         or not (path.startswith("/api") or path.startswith("/v1"))
     ):
         return await call_next(request)
-    try:
+    def _resolve() -> AuthContext:
         with factory() as db:
-            context = resolve_auth(
+            return resolve_auth(
                 db,
                 settings,
                 authorization=request.headers.get("authorization"),
                 x_api_key=request.headers.get("x-api-key"),
             )
+
+    try:
+        context = await run_in_threadpool(_resolve)
     except Exception as exc:  # HTTPException carries 401/403 detail
         detail = getattr(exc, "detail", str(exc))
         status_code = int(getattr(exc, "status_code", 401))

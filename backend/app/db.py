@@ -14,12 +14,14 @@ def make_engine(settings: Settings | None = None) -> Engine:
     is_sqlite = url.startswith("sqlite")
     pool_size = settings.db_pool_size if settings.db_pool_size is not None else (20 if is_sqlite else 5)
     max_overflow = settings.db_max_overflow if settings.db_max_overflow is not None else (40 if is_sqlite else 10)
-    pool_options = {
-        "pool_pre_ping": True,
+    pool_options: dict[str, object] = {
+        "pool_pre_ping": bool(settings.db_pool_pre_ping),
         "pool_size": max(0, int(pool_size)),
         "max_overflow": max(0, int(max_overflow)),
         "pool_timeout": max(0.1, float(settings.db_pool_timeout_seconds)),
     }
+    if not is_sqlite and settings.db_pool_recycle_seconds > 0:
+        pool_options["pool_recycle"] = int(settings.db_pool_recycle_seconds)
     if is_sqlite:
         settings.data_dir.mkdir(parents=True, exist_ok=True)
         engine = create_engine(
